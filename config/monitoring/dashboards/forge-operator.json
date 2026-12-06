@@ -331,14 +331,14 @@
             "indexByName": {
               "namespace": 0,
               "name": 1,
-              "forge": 2,
+              "flavor": 2,
               "version": 3,
               "image": 4
             },
             "renameByName": {
               "namespace": "Namespace",
               "name": "Name",
-              "forge": "Forge",
+              "flavor": "Forge",
               "version": "Version",
               "image": "Image"
             }

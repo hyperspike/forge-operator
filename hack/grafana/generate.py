@@ -380,7 +380,7 @@ def operator_dashboard():
                 description="Run kubectl describe on these for the reason."), 12, 8)
     l.add(table("Forges", [
         target(f"forge_operator_forge_info{{{ns}}}", instant=True, fmt="table"),
-    ], columns={"namespace": "Namespace", "name": "Name", "forge": "Forge", "version": "Version", "image": "Image"}),
+    ], columns={"namespace": "Namespace", "name": "Name", "flavor": "Forge", "version": "Version", "image": "Image"}),
         12, 8)
 
     l.row("Reconciles")

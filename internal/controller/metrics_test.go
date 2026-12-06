@@ -123,10 +123,10 @@ forge_operator_backups{name="new",namespace="b",phase="Completed"} 0
 forge_operator_backups{name="new",namespace="b",phase="Failed"} 0
 forge_operator_backups{name="new",namespace="b",phase="Pending"} 0
 forge_operator_backups{name="new",namespace="b",phase="Running"} 0
-# HELP forge_operator_forge_info A Forge's forge (gitea or forgejo), running version and image.
+# HELP forge_operator_forge_info A Forge's flavor (gitea or forgejo), running version and image.
 # TYPE forge_operator_forge_info gauge
-forge_operator_forge_info{forge="forgejo",image="codeberg.org/forgejo/forgejo:13",name="web",namespace="a",version="13.0.1"} 1
-forge_operator_forge_info{forge="gitea",image="",name="new",namespace="b",version=""} 1
+forge_operator_forge_info{flavor="forgejo",image="codeberg.org/forgejo/forgejo:13",name="web",namespace="a",version="13.0.1"} 1
+forge_operator_forge_info{flavor="gitea",image="",name="new",namespace="b",version=""} 1
 # HELP forge_operator_resource_ready 1 when the resource's Ready condition is True, 0 otherwise.
 # TYPE forge_operator_resource_ready gauge
 forge_operator_resource_ready{kind="Forge",name="web",namespace="a"} 1

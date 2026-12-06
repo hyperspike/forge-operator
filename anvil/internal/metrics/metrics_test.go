@@ -69,3 +69,16 @@ func TestBackupCompleted(t *testing.T) {
 		t.Errorf("last success = %v", got)
 	}
 }
+
+// Every result is exported before it happens, so increase() sees the first.
+func TestResultsStartAtZero(t *testing.T) {
+	if got := testutil.CollectAndCount(backups); got != 2 {
+		t.Errorf("backups series = %d, want 2", got)
+	}
+	if got := testutil.CollectAndCount(restarts); got != 2 {
+		t.Errorf("restarts series = %d, want 2", got)
+	}
+	if got := testutil.CollectAndCount(adminSyncs); got != 3 {
+		t.Errorf("admin sync series = %d, want 3", got)
+	}
+}

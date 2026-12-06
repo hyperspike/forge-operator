@@ -54,7 +54,7 @@ var (
 		Name: "anvil_backup_duration_seconds",
 		Help: "How long completed backups took to write.",
 		// 10 seconds to about 11 hours.
-		Buckets: prometheus.ExponentialBuckets(10, 2, 12),
+		Buckets: prometheus.ExponentialBuckets(10, 2, 13),
 	})
 
 	backupSize = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -80,6 +80,18 @@ var (
 
 func init() {
 	ctrlmetrics.Registry.MustRegister(backups, backupDuration, backupSize, backupLastSuccess, restarts, adminSyncs)
+	// Export every result at 0 from the start: increase() can't see a
+	// counter's first value, so a series that first appears at 1 would hide
+	// the failure that made it.
+	for vec, results := range map[*prometheus.CounterVec][]string{
+		backups:    {ResultCompleted, ResultFailed},
+		restarts:   {ResultRestarted, ResultFailed},
+		adminSyncs: {ResultOK, ResultReset, ResultFailed},
+	} {
+		for _, r := range results {
+			vec.WithLabelValues(r)
+		}
+	}
 }
 
 // BackupCompleted records a backup of size bytes that ran from started to

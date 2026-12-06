@@ -59,10 +59,11 @@ func init() {
 }
 
 // observeObjectKey records when the Forge's access key was made, or forgets
-// it when the Forge has none that rotates.
+// it and its rotation failures when the Forge has none that rotates.
 func observeObjectKey(forge *hyperv1.Forge, created time.Time) {
 	if created.IsZero() {
 		objectKeyCreated.DeleteLabelValues(forge.Namespace, forge.Name)
+		objectKeyRotationFailures.DeleteLabelValues(forge.Namespace, forge.Name)
 		return
 	}
 	objectKeyCreated.WithLabelValues(forge.Namespace, forge.Name).Set(float64(created.Unix()))
@@ -79,8 +80,8 @@ var (
 		"1 when the resource's Ready condition is True, 0 otherwise.",
 		[]string{"kind", labelNamespace, labelName}, nil)
 	forgeInfoDesc = prometheus.NewDesc("forge_operator_forge_info",
-		"A Forge's forge (gitea or forgejo), running version and image.",
-		[]string{labelNamespace, labelName, labelForge, "version", "image"}, nil)
+		"A Forge's flavor (gitea or forgejo), running version and image.",
+		[]string{labelNamespace, labelName, "flavor", "version", "image"}, nil)
 	backupLastScheduleDesc = prometheus.NewDesc("forge_operator_backup_last_schedule_timestamp_seconds",
 		"When a Forge's backup schedule last created a Backup. Absent without a schedule or while suspended.",
 		[]string{labelNamespace, labelName}, nil)

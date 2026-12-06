@@ -153,12 +153,17 @@ spec:
           The resources it fails on report it in their Ready condition and
           events; the manager's log gives the error.
     - alert: ForgeOperatorNoLeader
-      expr: max(leader_election_master_status{name="2eaf144b.hyperspike.io"}) < 1
+      # absent() covers no replica running: the leader's series goes stale
+      # with it, and the others never set one.
+      expr: |
+        max(leader_election_master_status{name="2eaf144b.hyperspike.io"}) < 1
+        or absent(leader_election_master_status{name="2eaf144b.hyperspike.io"})
       for: 10m
       labels:
         severity: critical
       annotations:
         summary: No forge-operator replica holds the lease.
         description: >-
-          No manager replica has been the leader for 10 minutes, so nothing is
-          reconciled. Check the manager pods and their access to Leases.
+          No manager replica has been the leader, or been scraped, for 10
+          minutes, so nothing is reconciled. Check the manager pods, their
+          access to Leases, and the operator's ServiceMonitor.

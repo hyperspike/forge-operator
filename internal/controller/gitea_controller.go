@@ -1492,7 +1492,7 @@ func (r *ForgeReconciler) upsertMetricsService(ctx context.Context, gitea *hyper
 			return err
 		}
 		r.Recorder.Eventf(gitea, svc, corev1.EventTypeNormal, "Creating",
-			"MetricsServiceCreate", "Metrics Service %s is being created", gitea.Name)
+			"MetricsServiceCreate", "Metrics Service %s is being created", name)
 		return nil
 	}
 	if err != nil {

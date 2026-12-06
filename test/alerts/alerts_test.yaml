@@ -92,3 +92,74 @@ tests:
           more than once in three hours. The Forge keeps working on its key;
           the RotationFailed events on it (kubectl describe forge -n a k)
           give the cloud's error, usually a permission the operator lacks.
+
+# anvil exports each result at 0 when it starts; one failure at 31m.
+- interval: 1m
+  input_series:
+  - series: anvil_backups_total{namespace="a",pod="w-0",forge="w",result="failed"}
+    values: 0x30 1x150
+  - series: anvil_forge_restarts_total{namespace="a",pod="w-0",forge="w",result="failed"}
+    values: 0x30 1x150
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: ForgeBackupFailed
+  - eval_time: 35m
+    alertname: ForgeBackupFailed
+    exp_alerts:
+    - exp_labels: {namespace: a, pod: w-0, forge: w, result: failed, severity: warning}
+      exp_annotations:
+        summary: A backup of Forge a/w failed.
+        description: >-
+          anvil failed to write a backup in the past two hours. The failed
+          Backup's status.message says why: kubectl get backups -n a.
+  - eval_time: 155m
+    alertname: ForgeBackupFailed
+  - eval_time: 30m
+    alertname: ForgeAnvilRestartFailed
+  - eval_time: 35m
+    alertname: ForgeAnvilRestartFailed
+    exp_alerts:
+    - exp_labels: {namespace: a, pod: w-0, forge: w, result: failed, severity: warning}
+      exp_annotations:
+        summary: anvil couldn't restart Forge a/w.
+        description: >-
+          anvil changed a login source and failed to restart the forge to load
+          it. Delete the pod w-0 to apply the change.
+  - eval_time: 95m
+    alertname: ForgeAnvilRestartFailed
+
+# The only replica leads until 20m, then stops being scraped.
+- interval: 1m
+  input_series:
+  - series: leader_election_master_status{name="2eaf144b.hyperspike.io",pod="m-0"}
+    values: 1x20
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: ForgeOperatorNoLeader
+  - eval_time: 45m
+    alertname: ForgeOperatorNoLeader
+    exp_alerts:
+    - exp_labels: {name: 2eaf144b.hyperspike.io, severity: critical}
+      exp_annotations:
+        summary: No forge-operator replica holds the lease.
+        description: >-
+          No manager replica has been the leader, or been scraped, for 10
+          minutes, so nothing is reconciled. Check the manager pods, their
+          access to Leases, and the operator's ServiceMonitor.
+
+# A replica that is scraped but not leading.
+- interval: 1m
+  input_series:
+  - series: leader_election_master_status{name="2eaf144b.hyperspike.io",pod="m-0"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ForgeOperatorNoLeader
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: No forge-operator replica holds the lease.
+        description: >-
+          No manager replica has been the leader, or been scraped, for 10
+          minutes, so nothing is reconciled. Check the manager pods, their
+          access to Leases, and the operator's ServiceMonitor.

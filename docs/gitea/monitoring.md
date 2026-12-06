@@ -114,7 +114,7 @@ Useful series:
 | `controller_runtime_reconcile_time_seconds` | Reconcile duration. |
 | `workqueue_depth` | Work waiting, per controller. |
 | `forge_operator_resource_ready{kind, namespace, name}` | 1 when the resource's `Ready` condition is True, for every Forge, User, Org, Repo, MigrateRepo, Runner, Auth, OAuthApp, Woodpecker and WoodpeckerAgent. |
-| `forge_operator_forge_info{namespace, name, forge, version, image}` | A Forge's forge (`gitea` or `forgejo`) and the version it runs. |
+| `forge_operator_forge_info{namespace, name, flavor, version, image}` | A Forge's flavor (`gitea` or `forgejo`) and the version it runs. |
 | `forge_operator_backups{namespace, name, phase}` | A Forge's Backups by phase. |
 | `forge_operator_backup_last_success_timestamp_seconds` | When its latest Backup completed; 0 while none has. Only with `spec.backup`. |
 | `forge_operator_backup_last_schedule_timestamp_seconds` | When its schedule last created a Backup. Not while suspended. |

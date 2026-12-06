@@ -250,6 +250,8 @@ func (r *ForgeReconciler) upsertObjectKey(ctx context.Context, gitea *hyperv1.Fo
 	}
 	created := parseTime(data[objectCreatedKey], made)
 	current := objectAccess{access: data[objectAccessKey], secret: data[objectSecretKey], created: created}
+	// The failures series starts at 0, so increase() sees the first one.
+	objectKeyRotationFailures.WithLabelValues(gitea.Namespace, gitea.Name)
 	// Rotation failing leaves Gitea on a working key, so it warns and retries
 	// rather than failing the reconcile.
 	retry := func(what string, err error) (objectAccess, error) {
