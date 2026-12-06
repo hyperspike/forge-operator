@@ -5,8 +5,10 @@
 # the tests don't catch "lives", and points at behaviour no test checks.
 #
 # It's slow (the controller suite runs once per mutant, about 30 seconds),
-# so it isn't part of make test or CI. make mutation-test runs it; see
-# CLAUDE.md for when to.
+# so it isn't part of make test or CI. make mutation-test runs it: run it
+# when changing tests for the files it mutates. A mutant that lives is a
+# behaviour no test checks: add a test, unless the mutant can't change
+# behaviour (such as < to <= inside an a != b guard).
 #
 #   hack/mutation-test.sh [gremlins unleash flags...]
 #
