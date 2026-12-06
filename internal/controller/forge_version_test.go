@@ -51,6 +51,30 @@ func TestImageVersion(t *testing.T) {
 	}
 }
 
+func TestForgeVersionString(t *testing.T) {
+	for v, want := range map[forgeVersion]string{
+		{1, 20, 0}:  "1.20",
+		{1, 20, 3}:  "1.20.3",
+		{11, 0, 0}:  "11.0",
+		{11, 0, 12}: "11.0.12",
+	} {
+		if got := v.String(); got != want {
+			t.Errorf("forgeVersion%v.String() = %q, want %q", [3]int{v.major, v.minor, v.patch}, got, want)
+		}
+	}
+}
+
+func TestMarkForgeVersionMessage(t *testing.T) {
+	r := &ForgeReconciler{Recorder: events.NewFakeRecorder(10)}
+	gitea := &hyperv1.Forge{Spec: hyperv1.ForgeSpec{Image: "gitea/gitea:1.19.4"}}
+	r.markForgeVersion(gitea)
+	c := meta.FindStatusCondition(gitea.Status.Conditions, conditionForgeVersionSupported)
+	want := "Gitea 1.19.4 is older than 1.20, the oldest release the operator supports; creating the admin may fail"
+	if c == nil || c.Message != want {
+		t.Errorf("condition %v, want message %q", c, want)
+	}
+}
+
 func TestMarkForgeVersion(t *testing.T) {
 	rec := events.NewFakeRecorder(10)
 	r := &ForgeReconciler{Recorder: rec}

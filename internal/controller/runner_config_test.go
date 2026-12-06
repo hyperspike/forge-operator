@@ -150,6 +150,11 @@ var _ = Describe("Repo settings helpers", func() {
 		Expect(sshKeyBody(`no-pty ssh-rsa BBBB`)).To(Equal("ssh-rsa BBBB"))
 	})
 
+	It("keeps a malformed SSH key with no key after its type as given", func() {
+		Expect(sshKeyBody("ssh-ed25519")).To(Equal("ssh-ed25519"))
+		Expect(sshKeyBody(" ssh-ed25519 ")).To(Equal("ssh-ed25519"))
+	})
+
 	It("normalises label colours as the forge returns them", func() {
 		Expect(labelColor("#EE0701")).To(Equal("ee0701"))
 		Expect(labelColor("ee0701")).To(Equal("ee0701"))
