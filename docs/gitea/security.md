@@ -127,7 +127,12 @@ referenced key is missing or can't be used, `SigningReady` is False and the
 pod goes on signing with the key it has.
 
 SSH signing needs Gitea 1.25 or later; every Forgejo release the operator
-supports has it. On an older Gitea, use `format: openpgp`.
+supports has it. On an older Gitea, use `format: openpgp`: with `ssh`,
+`SigningReady` is False and the forge doesn't sign, since it can't use the
+SSH key it has.
+
+A generated OpenPGP key takes `name` and `email` as its user ID, so they
+can't contain `(`, `)`, `<` or `>`; with one, `SigningReady` is False.
 
 Which commits are signed, and when, is the forge's own `[repository.signing]`
 policy (`INITIAL_COMMIT`, `CRUD_ACTIONS`, `MERGES`, `WIKI`), which

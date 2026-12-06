@@ -181,10 +181,19 @@ func withNewline(b []byte) []byte {
 	return b
 }
 
+// openPGPUserIDChars can't be in an OpenPGP user ID's name or email:
+// go-crypto, like gpg, refuses them, as they delimit its parts.
+const openPGPUserIDChars = "()<>\x00"
+
 // generateSigningKey makes an Ed25519 key of format, an OpenPGP one with
-// name and email as its user ID.
+// name and email as its user ID. A name or email an OpenPGP user ID can't
+// hold is an error wrapping errUserInput.
 func generateSigningKey(format, name, email string) ([]byte, error) {
 	if format == signingFormatOpenPGP {
+		if strings.ContainsAny(name, openPGPUserIDChars) || strings.ContainsAny(email, openPGPUserIDChars) {
+			return nil, fmt.Errorf("%w: an OpenPGP user ID can't have ( ) < > in its name or email: %q <%s>",
+				errUserInput, name, email)
+		}
 		e, err := openpgp.NewEntity(name, "", email, &packet.Config{
 			Algorithm: packet.PubKeyAlgoEdDSA,
 			Curve:     packet.Curve25519,
@@ -267,8 +276,10 @@ func signingSupported(gitea *hyperv1.Forge, format string) error {
 // <gitea>-signing Secret, and records the SigningReady condition. With no
 // secretRef the key is generated once and kept. It returns nil without
 // spec.signing, or when no key can be used yet. While the referenced key
-// can't be used, the key the Secret already holds in the same format is
-// kept, so the pod goes on signing with it. Other errors are returned.
+// or the identity can't be used, the key the Secret already holds in the
+// same format is kept, so the pod goes on signing with it. A forge that
+// can't sign in the format at all signs with nothing: the key it has is
+// of that format. Other errors are returned.
 func (r *ForgeReconciler) signing(ctx context.Context, gitea *hyperv1.Forge) (*signingKey, error) {
 	spec := gitea.Spec.Signing
 	if spec == nil {
@@ -305,9 +316,8 @@ func (r *ForgeReconciler) signing(ctx context.Context, gitea *hyperv1.Forge) (*s
 		private = existing.Data[signingKeyFile]
 	default:
 		name, email := signingIdentity(gitea, "", "")
-		if private, err = generateSigningKey(format, name, email); err != nil {
-			return nil, err
-		}
+		// A user error here is held like an unusable referenced key.
+		private, err = generateSigningKey(format, name, email)
 	}
 	var parsed parsedKey
 	if err == nil {
@@ -329,7 +339,13 @@ func (r *ForgeReconciler) signing(ctx context.Context, gitea *hyperv1.Forge) (*s
 		if herr != nil {
 			return nil, nil
 		}
+		// The identity can be the one just rejected, e.g. the key's user ID
+		// once a spec.signing name that overrode it is removed; a line break
+		// in it would add settings to app.ini.
 		name, email := signingIdentity(gitea, held.name, held.email)
+		if configValue("name", name) != nil || configValue("email", email) != nil {
+			return nil, nil
+		}
 		return &signingKey{format: format, data: held.data, keyID: held.keyID, name: name, email: email}, nil
 	}
 	if err != nil {

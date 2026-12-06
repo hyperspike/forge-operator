@@ -337,6 +337,12 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 			if !found || k == "" || ownedKey(gitea, section, strings.ToUpper(k)) != "" {
 				continue
 			}
+			if section == signingSection && slices.Contains(signingOwnedKeys, strings.ToUpper(k)) {
+				// Without spec.signing these can be spec.signing's leftovers,
+				// naming a key the pod no longer mounts. The user's own come
+				// back once their config applies.
+				continue
+			}
 			settings = append(settings, configSetting{section: section, key: k, value: v})
 		}
 	}

@@ -70,6 +70,11 @@ var _ = Describe("Gitea signing", func() {
 			Expect(p.data).NotTo(HaveKey(signingPubFile))
 		})
 
+		It("rejects an OpenPGP identity a user ID can't hold as the user's to fix", func() {
+			_, err := generateSigningKey(signingFormatOpenPGP, "Forge (bot)", signingEmail)
+			Expect(err).To(MatchError(errUserInput))
+		})
+
 		It("rejects an SSH key with a passphrase", func() {
 			_, priv, err := ed25519.GenerateKey(rand.Reader)
 			Expect(err).NotTo(HaveOccurred())
@@ -464,6 +469,32 @@ var _ = Describe("Gitea signing", func() {
 			Expect(condition().Status).To(Equal(metav1.ConditionFalse))
 			Expect(condition().Message).To(ContainSubstring("not an OpenSSH private key"))
 			Expect(stored().Data[signingKeyFile]).To(Equal(private))
+		})
+
+		It("reports an identity a generated OpenPGP key can't hold instead of failing the reconcile", func() {
+			withSigning(&hyperspikeiov1.SigningSpec{Format: signingFormatOpenPGP, Name: "Forge (bot)"})
+			k, err := r.signing(ctx, gitea)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k).To(BeNil())
+			Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+			Expect(condition().Reason).To(Equal(reasonSigningKeyInvalid))
+		})
+
+		It("doesn't hold an identity it just rejected", func() {
+			private, err := generateSigningKey(signingFormatOpenPGP, "Key\nOWNER=x", "owner@example.com")
+			Expect(err).NotTo(HaveOccurred())
+			writeUserKey(private)
+			withSigning(&hyperspikeiov1.SigningSpec{Format: signingFormatOpenPGP, SecretRef: ref, Name: signingName})
+			good, err := r.signing(ctx, gitea)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(good.name).To(Equal(signingName))
+
+			// The key's own name, with its line break, now applies.
+			withSigning(&hyperspikeiov1.SigningSpec{Format: signingFormatOpenPGP, SecretRef: ref})
+			held, err := r.signing(ctx, gitea)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(held).To(BeNil())
+			Expect(condition().Message).To(ContainSubstring("line break"))
 		})
 
 		It("refuses SSH on a Gitea without SIGNING_FORMAT", func() {
