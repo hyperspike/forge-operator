@@ -34,6 +34,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(oldSelf.restore) && self.restore == oldSelf.restore)",message="restore can only be set when the Gitea is created, and can't change"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'mailer' && (c.section.lowerAscii() != 'service' || c.settings.all(k, k.upperAscii() != 'ENABLE_NOTIFY_MAIL')))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'mailer' && (e.section.lowerAscii() != 'service' || e.key.upperAscii() != 'ENABLE_NOTIFY_MAIL'))))",message="with smtp set, the operator owns [mailer] and [service] ENABLE_NOTIFY_MAIL"
 // +kubebuilder:validation:XValidation:rule="!has(self.prometheus) || !self.prometheus || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'metrics' || c.settings.all(k, !(k.upperAscii() in ['ENABLED', 'TOKEN'])))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'metrics' || !(e.key.upperAscii() in ['ENABLED', 'TOKEN']))))",message="with prometheus set, the operator owns [metrics] ENABLED and TOKEN"
+// +kubebuilder:validation:XValidation:rule="!has(self.signing) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'repository.signing' || c.settings.all(k, !(k.upperAscii() in ['SIGNING_KEY', 'SIGNING_NAME', 'SIGNING_EMAIL', 'SIGNING_FORMAT', 'FORMAT'])))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'repository.signing' || !(e.key.upperAscii() in ['SIGNING_KEY', 'SIGNING_NAME', 'SIGNING_EMAIL', 'SIGNING_FORMAT', 'FORMAT']))))",message="with signing set, the operator owns [repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL, SIGNING_FORMAT and FORMAT"
 // +kubebuilder:validation:XValidation:rule="!has(self.objectStorage) || !has(self.objectStorage.type) || self.objectStorage.type != 'azure' || !has(self.image) || !self.image.lowerAscii().matches('^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)')",message="Forgejo can't use objectStorage of type azure"
 type ForgeSpec struct {
 	// ingress for external access. Leave it unset when using gateway.
@@ -56,6 +57,16 @@ type ForgeSpec struct {
 	// +optional
 	SMTP *SMTPSpec `json:"smtp,omitempty"`
 
+	// signing has the forge sign the commits it makes itself (initial
+	// commits, web edits, merges, wiki pages) with an instance key. Set it,
+	// even empty, to turn signing on; unset, the forge doesn't sign. With no
+	// secretRef the operator generates the key and keeps it in the
+	// <name>-signing Secret. Which commits are signed is the forge's own
+	// [repository.signing] setting, e.g. INITIAL_COMMIT or MERGES, which
+	// config can set.
+	// +optional
+	Signing *SigningSpec `json:"signing,omitempty"`
+
 	// config sets app.ini values the operator doesn't model, one entry per
 	// section, e.g. {section: service, settings: {DISABLE_REGISTRATION:
 	// "true"}}. The root section, before any [section], is DEFAULT. Keys
@@ -68,7 +79,9 @@ type ForgeSpec struct {
 	// [repository] ROOT, the cache, session and queue backends (including
 	// [queue.*]), the indexer
 	// settings spec.indexer sets, [mailer] and [service] ENABLE_NOTIFY_MAIL
-	// with spec.smtp, and [metrics] ENABLED and TOKEN with spec.prometheus.
+	// with spec.smtp, [metrics] ENABLED and TOKEN with spec.prometheus, and
+	// [repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL,
+	// SIGNING_FORMAT and FORMAT with spec.signing.
 	// Section and key names are letters and digits joined by single
 	// underscores (sections also by . and -), and can't hold _0X.._
 	// escapes. Changing it rolls the Gitea pod; while a setting can't be
@@ -578,6 +591,41 @@ type IndexerSpec struct {
 	// rolls the Gitea pod.
 	// +optional
 	URL *corev1.SecretKeySelector `json:"url,omitempty"`
+}
+
+// SigningSpec configures the key the forge signs its own commits with.
+type SigningSpec struct {
+	// format of the key: ssh or openpgp. SSH signing needs Gitea 1.25 or
+	// later; every supported Forgejo release has it.
+	// +kubebuilder:validation:Enum=ssh;openpgp
+	// +kubebuilder:default:="ssh"
+	// +optional
+	Format string `json:"format,omitempty"`
+
+	// secretRef references a Secret key holding the private key, without a
+	// passphrase: an OpenSSH private key for ssh, or an armored OpenPGP
+	// secret key for openpgp. Unset, the operator generates an Ed25519 key.
+	// The Secret is watched: changing it rolls the Gitea pod. While it
+	// can't be used, the pod keeps the key it signs with and SigningReady
+	// is False.
+	// +optional
+	SecretRef *corev1.SecretKeySelector `json:"secretRef,omitempty"`
+
+	// name the forge commits as. Defaults to the OpenPGP key's user ID, or
+	// to Gitea or Forgejo.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// email the forge commits as. Defaults to the OpenPGP key's user ID,
+	// or to noreply@ the instance's host.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=254
+	// +kubebuilder:validation:Pattern=`^[^\s@]+@[^\s@]+$`
+	// +optional
+	Email string `json:"email,omitempty"`
 }
 
 // SMTPSpec configures Gitea's mailer.

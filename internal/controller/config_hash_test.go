@@ -65,14 +65,14 @@ var _ = Describe("config hash", func() {
 		})
 
 		It("rolls the pod template when the config changes, and only then", func() {
-			Expect(r.upsertGiteaSts(ctx, gitea, "aaaa")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "aaaa", nil)).To(Succeed())
 			sts := live()
 			Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue(configHashKey, "aaaa"))
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "aaaa")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "aaaa", nil)).To(Succeed())
 			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion))
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "bbbb")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "bbbb", nil)).To(Succeed())
 			updated := live()
 			Expect(updated.Spec.Template.Annotations).To(HaveKeyWithValue(configHashKey, "bbbb"))
 			Expect(updated.Spec.Template.Annotations[templateHashKey]).NotTo(Equal(sts.Spec.Template.Annotations[templateHashKey]))

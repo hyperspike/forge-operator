@@ -519,7 +519,8 @@ _Appears in:_
 | `gateway` _[GatewaySpec](#gatewayspec)_ | gateway exposes Gitea through the Gateway API instead of an Ingress:<br />the operator creates an HTTPRoute, and optionally a TCPRoute for SSH,<br />attached to existing Gateways. No Ingress is created while it is set.<br />Mutually exclusive with ingress. |  | Optional: \{\} <br /> |
 | `objectStorage` _[ObjectSpec](#objectspec)_ | objectStorage puts Gitea's attachments, LFS objects and packages in a bucket. |  | Optional: \{\} <br /> |
 | `smtp` _[SMTPSpec](#smtpspec)_ | smtp configures outgoing mail, used for notifications, password resets<br />and registration confirmation. Changing it restarts Gitea. |  | Optional: \{\} <br /> |
-| `config` _[ConfigSection](#configsection) array_ | config sets app.ini values the operator doesn't model, one entry per<br />section, e.g. \{section: service, settings: \{DISABLE_REGISTRATION:<br />"true"\}\}. The root section, before any [section], is DEFAULT. Keys<br />are upper-cased and passed to the forge unchanged, so Gitea and<br />Forgejo each take their own; a value here replaces the operator's<br />default for that key. Keys the operator owns can't be set: [database],<br />[storage] and [storage.*], STORAGE_TYPE, MINIO_* and AZURE_BLOB_* in<br />any section, [server]'s URLs, listen addresses, ports, SSH and TLS<br />settings, the secrets in [security], [oauth2] and [server],<br />[repository] ROOT, the cache, session and queue backends (including<br />[queue.*]), the indexer<br />settings spec.indexer sets, [mailer] and [service] ENABLE_NOTIFY_MAIL<br />with spec.smtp, and [metrics] ENABLED and TOKEN with spec.prometheus.<br />Section and key names are letters and digits joined by single<br />underscores (sections also by . and -), and can't hold _0X.._<br />escapes. Changing it rolls the Gitea pod; while a setting can't be<br />applied the pod keeps the ones it runs with. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `signing` _[SigningSpec](#signingspec)_ | signing has the forge sign the commits it makes itself (initial<br />commits, web edits, merges, wiki pages) with an instance key. Set it,<br />even empty, to turn signing on; unset, the forge doesn't sign. With no<br />secretRef the operator generates the key and keeps it in the<br /><name>-signing Secret. Which commits are signed is the forge's own<br />[repository.signing] setting, e.g. INITIAL_COMMIT or MERGES, which<br />config can set. |  | Optional: \{\} <br /> |
+| `config` _[ConfigSection](#configsection) array_ | config sets app.ini values the operator doesn't model, one entry per<br />section, e.g. \{section: service, settings: \{DISABLE_REGISTRATION:<br />"true"\}\}. The root section, before any [section], is DEFAULT. Keys<br />are upper-cased and passed to the forge unchanged, so Gitea and<br />Forgejo each take their own; a value here replaces the operator's<br />default for that key. Keys the operator owns can't be set: [database],<br />[storage] and [storage.*], STORAGE_TYPE, MINIO_* and AZURE_BLOB_* in<br />any section, [server]'s URLs, listen addresses, ports, SSH and TLS<br />settings, the secrets in [security], [oauth2] and [server],<br />[repository] ROOT, the cache, session and queue backends (including<br />[queue.*]), the indexer<br />settings spec.indexer sets, [mailer] and [service] ENABLE_NOTIFY_MAIL<br />with spec.smtp, [metrics] ENABLED and TOKEN with spec.prometheus, and<br />[repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL,<br />SIGNING_FORMAT and FORMAT with spec.signing.<br />Section and key names are letters and digits joined by single<br />underscores (sections also by . and -), and can't hold _0X.._<br />escapes. Changing it rolls the Gitea pod; while a setting can't be<br />applied the pod keeps the ones it runs with. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `configFrom` _[ConfigFromSource](#configfromsource) array_ | configFrom sets app.ini values from Secrets, for values that are<br />credentials. The same keys as config are reserved, and a key can't be<br />set in both. The Secrets are watched: changing one rolls the Gitea<br />pod. Until every referenced Secret and key that isn't optional exists,<br />the pod keeps the settings it runs with and ConfigReady is False. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `indexer` _[IndexerSpec](#indexerspec)_ | indexer picks the issue and code search backends. Unset, issues are<br />searched in the database and code search is off. |  | Optional: \{\} <br /> |
 | `externalSSH` _boolean_ | externalSSH creates a LoadBalancer Service named <name>-ssh exposing git-over-SSH on<br />port 22. SSH is always available in-cluster on the main Service. |  | Optional: \{\} <br /> |
@@ -1567,6 +1568,25 @@ _Appears in:_
 | `loadBalancerIP` _string_ | loadBalancerIP requests a specific IP from load balancers that support<br />it, giving the instance a stable public address. |  | Optional: \{\} <br /> |
 | `loadBalancerSourceRanges` _string array_ | loadBalancerSourceRanges restricts which client CIDRs can reach SSH. |  | Optional: \{\} <br /> |
 | `externalTrafficPolicy` _[ServiceExternalTrafficPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#serviceexternaltrafficpolicy-v1-core)_ | externalTrafficPolicy of the Service. Local preserves client source IPs<br />and only routes to nodes running Gitea. |  | Enum: [Cluster Local] <br />Optional: \{\} <br /> |
+
+
+#### SigningSpec
+
+
+
+SigningSpec configures the key the forge signs its own commits with.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `format` _string_ | format of the key: ssh or openpgp. SSH signing needs Gitea 1.25 or<br />later; every supported Forgejo release has it. | ssh | Enum: [ssh openpgp] <br />Optional: \{\} <br /> |
+| `secretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | secretRef references a Secret key holding the private key, without a<br />passphrase: an OpenSSH private key for ssh, or an armored OpenPGP<br />secret key for openpgp. Unset, the operator generates an Ed25519 key.<br />The Secret is watched: changing it rolls the Gitea pod. While it<br />can't be used, the pod keeps the key it signs with and SigningReady<br />is False. |  | Optional: \{\} <br /> |
+| `name` _string_ | name the forge commits as. Defaults to the OpenPGP key's user ID, or<br />to Gitea or Forgejo. |  | MaxLength: 256 <br />MinLength: 1 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
+| `email` _string_ | email the forge commits as. Defaults to the OpenPGP key's user ID,<br />or to noreply@ the instance's host. |  | MaxLength: 254 <br />MinLength: 1 <br />Pattern: `^[^\s@]+@[^\s@]+$` <br />Optional: \{\} <br /> |
 
 
 #### Team

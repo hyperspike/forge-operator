@@ -126,7 +126,7 @@ var _ = Describe("Gitea restore", func() {
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Reason).To(Equal("Restoring"))
 
-		Expect(r.upsertGiteaSts(ctx, g, "")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, g, "", nil)).To(Succeed())
 		Expect(initContainers()).To(Equal([]string{initDirsContainer, initAppIniContainer, restoreContainer, migrateContainer, configureContainer}))
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: DEFAULT}, sts)).To(Succeed())
@@ -149,7 +149,7 @@ var _ = Describe("Gitea restore", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mock.recorded()).To(ContainElement("RevokeRestore " + objectUserName(g) + " " + source.Bucket))
 		Expect(sa().Annotations).NotTo(HaveKey(restoreBucketAnnotation))
-		Expect(r.upsertGiteaSts(ctx, g, "")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, g, "", nil)).To(Succeed())
 		Expect(initContainers()).NotTo(ContainElement(restoreContainer))
 	})
 

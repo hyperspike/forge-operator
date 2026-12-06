@@ -105,6 +105,8 @@ func ownedKey(gitea *hyperv1.Forge, section, key string) string {
 		return fmt.Sprintf("the operator owns [%s] %s", section, key)
 	case gitea.Spec.SMTP != nil && (section == "mailer" || section == "service" && key == "ENABLE_NOTIFY_MAIL"):
 		return fmt.Sprintf("spec.smtp sets [%s] %s", section, key)
+	case gitea.Spec.Signing != nil && section == signingSection && slices.Contains(signingOwnedKeys, key):
+		return fmt.Sprintf("spec.signing sets [%s] %s", section, key)
 	case gitea.Spec.Prometheus && section == "metrics" && (key == "ENABLED" || key == "TOKEN"):
 		// The ServiceMonitor scrapes without a token.
 		return fmt.Sprintf("spec.prometheus sets [metrics] %s", key)

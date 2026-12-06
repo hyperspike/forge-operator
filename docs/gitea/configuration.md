@@ -76,6 +76,7 @@ field to use instead:
 | `[indexer]` | the backends and their addresses; use `spec.indexer` |
 | `[mailer]`, and `[service] ENABLE_NOTIFY_MAIL` | with `spec.smtp` set |
 | `[metrics]` `ENABLED`, `TOKEN` | with `spec.prometheus` set |
+| `[repository.signing]` `SIGNING_KEY`, `SIGNING_NAME`, `SIGNING_EMAIL`, `SIGNING_FORMAT`, `FORMAT` | with `spec.signing` set; see [commit signing](security.md#commit-signing) |
 
 Without `spec.smtp`, `[mailer]` is yours to configure through `config` and
 `configFrom`.

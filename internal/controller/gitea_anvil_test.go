@@ -77,7 +77,7 @@ var _ = Describe("anvil sidecar", func() {
 	})
 
 	It("mounts the admin password into the sidecar, so a changed Secret applies without a restart", func() {
-		Expect(r.upsertGiteaSts(ctx, gitea, "aaaa")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, gitea, "aaaa", nil)).To(Succeed())
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
 		var sidecar *corev1.Container
@@ -93,7 +93,7 @@ var _ = Describe("anvil sidecar", func() {
 	})
 
 	It("passes the admin account's ID to anvil, optional until the operator records it", func() {
-		Expect(r.upsertGiteaSts(ctx, gitea, "aaaa")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, gitea, "aaaa", nil)).To(Succeed())
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
 		id := corev1.EnvVar{Name: "GITEA_ADMIN_ID", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
@@ -118,7 +118,7 @@ var _ = Describe("anvil sidecar", func() {
 	})
 
 	It("tells the sidecar its instance and namespace", func() {
-		Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
 		var sidecar *corev1.Container

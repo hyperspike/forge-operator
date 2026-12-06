@@ -255,7 +255,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 		}
 
 		It("applies node selector, tolerations and affinity to an existing StatefulSet", func() {
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			update(func(g *hyperspikeiov1.Forge) {
 				g.Spec.NodeSelector = map[string]string{"node.example.com/public-ip": "true"}
 				g.Spec.Tolerations = []corev1.Toleration{{Key: "edge", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
@@ -267,7 +267,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 					},
 				}}
 			})
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 
 			sts := live()
 			pod := sts.Spec.Template.Spec
@@ -275,7 +275,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 			Expect(pod.Tolerations).To(HaveLen(1))
 			Expect(pod.Affinity.NodeAffinity).NotTo(BeNil())
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion), "a second reconcile should not roll the pod")
 		})
 
@@ -287,7 +287,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 			anvil := corev1.ResourceRequirements{
 				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
 			}
-			Expect(r.upsertGiteaSts(ctx, gitea, "abc")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "abc", nil)).To(Succeed())
 			update(func(g *hyperspikeiov1.Forge) {
 				g.Spec.Resources = &forge
 				g.Spec.AnvilResources = &anvil
@@ -302,7 +302,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 					LabelSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/instance": name}},
 				}}
 			})
-			Expect(r.upsertGiteaSts(ctx, gitea, "abc")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "abc", nil)).To(Succeed())
 
 			sts := live()
 			t := sts.Spec.Template
@@ -322,7 +322,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 				Expect(c.Resources.Limits.Memory().Equal(want.Limits[corev1.ResourceMemory])).To(BeTrue(), c.Name)
 			}
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "abc")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "abc", nil)).To(Succeed())
 			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion), "a second reconcile should not roll the pod")
 
 			update(func(g *hyperspikeiov1.Forge) {
@@ -330,7 +330,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 				g.Spec.PodAnnotations = nil
 				g.Spec.PodLabels = nil
 			})
-			Expect(r.upsertGiteaSts(ctx, gitea, "abc")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "abc", nil)).To(Succeed())
 			t = live().Spec.Template
 			Expect(t.Annotations).NotTo(HaveKey("example.com/team"))
 			Expect(t.Labels).NotTo(HaveKey("team"))
@@ -341,7 +341,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 			update(func(g *hyperspikeiov1.Forge) {
 				g.Spec.PodAnnotations = map[string]string{"example.com/team": "ops", configHashKey: "mine", "hyperspike.io/other": "x"}
 			})
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			t := live().Spec.Template
 			Expect(t.Annotations).To(HaveKeyWithValue("example.com/team", "ops"))
 			Expect(t.Annotations).NotTo(HaveKey(configHashKey))
@@ -350,17 +350,17 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 
 		It("clears settings removed from the spec", func() {
 			update(func(g *hyperspikeiov1.Forge) { g.Spec.NodeSelector = map[string]string{"a": "b"} })
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 
 			update(func(g *hyperspikeiov1.Forge) { g.Spec.NodeSelector = nil })
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			Expect(live().Spec.Template.Spec.NodeSelector).To(BeEmpty())
 		})
 
 		It("rolls out a new image", func() {
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			update(func(g *hyperspikeiov1.Forge) { g.Spec.Image = "gitea/gitea:1.27.0" })
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			Expect(live().Spec.Template.Spec.Containers[0].Image).To(Equal("gitea/gitea:1.27.0"))
 		})
 
@@ -384,12 +384,12 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 			}
 			Expect(k8sClient.Create(ctx, old)).To(Succeed())
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			sts := live()
 			Expect(sts.Spec.Template.Annotations).To(HaveKey(templateHashKey))
 			Expect(sts.Spec.Template.Spec.Containers).To(HaveLen(2))
 
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion))
 		})
 	})

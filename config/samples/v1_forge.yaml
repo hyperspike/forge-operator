@@ -51,6 +51,9 @@ spec:
   #   password:
   #     name: gitea-smtp
   #     key: password
+  # Sign the commits the forge makes (merges, web edits, initial commits)
+  # with a generated SSH key; set secretRef to bring your own:
+  # signing: {}
   # Any app.ini setting the operator doesn't manage; values from Secrets go
   # in configFrom. DEFAULT is the root section:
   # config:

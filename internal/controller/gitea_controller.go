@@ -394,6 +394,13 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	maps.Copy(inlineConfig, mailer)
+	signing, err := r.signing(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if signing != nil {
+		inlineConfig[signingSection] = signingSvc(gitea, signing)
+	}
 	if r.WebhookAllowedHost != "" {
 		inlineConfig["webhook"] = "ALLOWED_HOST_LIST=external," + r.WebhookAllowedHost
 	}
@@ -439,7 +446,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		// pod. Left out when empty, so Giteas without them keep their hash.
 		hashed = append(hashed, map[string]string{"service-account": configHash(sa)})
 	}
-	if err := r.upsertGiteaSts(ctx, gitea, configHash(hashed...)); err != nil {
+	if signing != nil {
+		// The forges read the key when they start.
+		hashed = append(hashed, map[string]string{"signing": configHash(stringData(signing.data))})
+	}
+	if err := r.upsertGiteaSts(ctx, gitea, configHash(hashed...), signing); err != nil {
 		return ctrl.Result{}, err
 	}
 	// The init scripts once lived in these Secrets; anvil's init
@@ -2006,7 +2017,7 @@ func (r *ForgeReconciler) upsertPDB(ctx context.Context, gitea *hyperv1.Forge) e
 // upsertGiteaSts creates or updates the Gitea StatefulSet. cfgHash, a
 // configHash of the Secrets the pod mounts, is recorded on the pod template so
 // a config change rolls the pod.
-func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.Forge, cfgHash string) error {
+func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.Forge, cfgHash string, signing *signingKey) error {
 	logger := log.FromContext(ctx)
 	disk := giteaSize(gitea)
 	scheme := corev1.URISchemeHTTP
@@ -2364,6 +2375,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 		}
 		addRestoreContainer(gitea, &sts.Spec.Template.Spec, src)
 	}
+	addSigning(gitea, &sts.Spec.Template.Spec, signing)
 	applyPodOptions(gitea, &sts.Spec.Template, labels(gitea.Name))
 	if gitea.Spec.Rootless {
 		applyRestricted(&sts.Spec.Template.Spec, r.OpenShift)

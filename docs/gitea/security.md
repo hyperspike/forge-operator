@@ -78,17 +78,84 @@ The operator's own metrics endpoint has an optional NetworkPolicy too; see
 | Gitea's `SECRET_KEY`, `INTERNAL_TOKEN`, JWT secrets | the data volume's `app.ini` | Generated on first start and kept; carried over by a [restore](backup-restore.md#restoring). |
 | Database user | the Postgres operator's Secret | Managed by the Postgres operator. |
 | Valkey password | Secret `<name>-valkey` | Managed by the Valkey operator. |
+| Commit signing key | Secret `<name>-signing` | Generated once with `signing` and no `secretRef`; delete the Secret to replace it. With `secretRef`, copied from that Secret whenever it changes. See [Commit signing](#commit-signing). |
 | `/metrics` bearer token | Secret `<name>-metrics-token` | Generated once with `prometheus: true`; delete the Secret to replace it. |
 | Object storage key | Secret `<name>-object` | Replaced weekly; the old key works for a day more. None with IRSA or Pod Identity. |
 | `User` passwords | Secret `<user>-password`, or the one `spec.password` names | Read when the account is created. |
 | Access tokens | one Secret per token | Replaced when its Secret is deleted or its scopes change. |
 
-Secrets a spec references (SMTP, `configFrom`, the search URL, webhook and
-Actions secrets) are watched, so editing them applies without touching the
+Secrets a spec references (SMTP, `configFrom`, the search URL, the signing
+key, webhook and Actions secrets) are watched, so editing them applies without touching the
 resource that names them.
 
 The operator's own cache holds Secrets and ConfigMaps without their data, and
 reads secret values from the API server only when it uses them.
+
+## Commit signing
+
+The forge makes some commits itself: a repository's initial commit, edits
+in the web editor, merges, and wiki pages. `spec.signing` has it sign
+them with an instance key. Set it, even empty, to turn signing on:
+
+```yaml
+spec:
+  signing: {}
+```
+
+The operator generates an Ed25519 SSH key, keeps it in the `<name>-signing`
+Secret and signs as `Gitea` (or `Forgejo`) `<noreply@` the instance's host`>`.
+To use your own key, or OpenPGP:
+
+```yaml
+spec:
+  signing:
+    format: openpgp          # ssh (the default) or openpgp
+    secretRef:               # leave out to have a key generated
+      name: forge-signing
+      key: private.asc       # an armored OpenPGP secret key, or an OpenSSH private key for ssh
+    name: Forge              # defaults to the OpenPGP key's user ID
+    email: forge@example.com
+```
+
+The key mustn't have a passphrase. The operator checks it and copies it into
+`<name>-signing`, which the pod mounts. An SSH key is mounted read-only in
+the forge container. An OpenPGP key is imported, before the forge starts,
+into a keyring at `/data/git/.gnupg` on the data volume. The keyring keeps
+earlier keys, so commits they signed still verify. A new key, a
+change to the referenced Secret, or a new format rolls the pod. While the
+referenced key is missing or can't be used, `SigningReady` is False and the
+pod goes on signing with the key it has.
+
+SSH signing needs Gitea 1.25 or later; every Forgejo release the operator
+supports has it. On an older Gitea, use `format: openpgp`.
+
+Which commits are signed, and when, is the forge's own `[repository.signing]`
+policy (`INITIAL_COMMIT`, `CRUD_ACTIONS`, `MERGES`, `WIKI`), which
+[`config`](configuration.md) sets:
+
+```yaml
+spec:
+  config:
+    - section: repository.signing
+      settings:
+        MERGES: always
+        WIKI: always
+```
+
+The operator owns that section's key and identity settings (`SIGNING_KEY`,
+`SIGNING_NAME`, `SIGNING_EMAIL`, `SIGNING_FORMAT` and `FORMAT`).
+
+The forge publishes the public key at `/api/v1/signing-key.gpg` (OpenPGP),
+or for SSH at `/api/v1/signing-key.pub` (Gitea) or `/api/v1/signing-key.ssh`
+(Forgejo), and marks commits signed with it as
+verified. To trust them outside the forge, import the OpenPGP key with `gpg
+--import`, or add the SSH key to git's allowed signers file:
+
+```sh
+echo "forge@example.com $(curl -s https://git.example.com/api/v1/signing-key.pub)" >> ~/.config/git/allowed_signers  # .ssh on Forgejo
+git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
+git log --show-signature
+```
 
 ## The operator's permissions
 
