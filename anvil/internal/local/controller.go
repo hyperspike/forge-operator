@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"hyperspike.io/forge-operator/anvil/internal/backend"
+	"hyperspike.io/forge-operator/anvil/internal/metrics"
 )
 
 type Local struct {
@@ -57,6 +58,7 @@ func sanitizeInput(input string) string {
 func (l *Local) Start() error {
 	for {
 		if err := l.reconcileAdminPassword(); err != nil {
+			metrics.AdminSync(metrics.ResultFailed)
 			slog.Error("unable to reconcile admin password", slog.String("error", err.Error()))
 		}
 		time.Sleep(7 * time.Second)
@@ -79,6 +81,7 @@ func (l *Local) reconcileAdminPassword() error {
 	slog.Info("reconciling admin password", slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
 
 	if err := l.validateAdminPassword(username, password); err == nil {
+		metrics.AdminSync(metrics.ResultOK)
 		return nil
 	}
 
@@ -91,6 +94,7 @@ func (l *Local) reconcileAdminPassword() error {
 	}
 	slog.Warn("reset the admin account to its Secret's password, as an active admin; change the Secret, not the forge",
 		slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
+	metrics.AdminSync(metrics.ResultReset)
 	return nil
 }
 

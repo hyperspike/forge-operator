@@ -28,7 +28,7 @@ Kubernetes resources.
 | [Security](gitea/security.md) | Rootless pods, NetworkPolicies, credentials and their rotation |
 | [Object storage](object-storage/README.md) | S3, GCS and Azure buckets, and the cloud permissions the operator needs |
 | [Backup and restore](gitea/backup-restore.md) | Scheduled and on-demand backups, restoring into a new instance |
-| [Monitoring](gitea/monitoring.md) | ServiceMonitors for Gitea, Postgres and Valkey, and the operator's own metrics |
+| [Monitoring](gitea/monitoring.md) | ServiceMonitors for Gitea, anvil, Postgres and Valkey, the operator's own metrics, Grafana dashboards and alerts |
 | [Forgejo](gitea/forgejo.md) | Running Forgejo, and where it differs from Gitea |
 | [Upgrading](gitea/upgrading.md) | Upgrading the forge and the operator, and moving from `Gitea` to `Forge` |
 

@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"hyperspike.io/forge-operator/anvil/internal/metrics"
 )
 
 // DefaultDelay gathers the changes from several Auths reconciled together
@@ -80,6 +82,9 @@ func (p *PodRestarter) fire(attempt int) {
 	if err != nil {
 		logger.Error(err, "giving up restarting the forge; restart its pod to load changed login sources",
 			"pod", p.Pod.String(), "sources", reasons)
+		metrics.Restart(metrics.ResultFailed)
+	} else {
+		metrics.Restart(metrics.ResultRestarted)
 	}
 	p.pending = nil
 	p.reasons = nil

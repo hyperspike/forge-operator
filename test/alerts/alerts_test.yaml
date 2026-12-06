@@ -1,0 +1,165 @@
+# promtool rule tests for config/monitoring/alerts.yaml; make test-alerts
+# extracts its groups next to this file as alerts.yaml and runs them.
+rule_files: [alerts.yaml]
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  # Its schedule ran at 60s and nothing completed since.
+  - series: forge_operator_backup_last_schedule_timestamp_seconds{namespace="a",name="late"}
+    values: 60x200
+  - series: forge_operator_backup_last_success_timestamp_seconds{namespace="a",name="late"}
+    values: 0x200
+  # Its schedule ran at 60s and the backup completed at 600s.
+  - series: forge_operator_backup_last_schedule_timestamp_seconds{namespace="a",name="ok"}
+    values: 60x200
+  - series: forge_operator_backup_last_success_timestamp_seconds{namespace="a",name="ok"}
+    values: 600x200
+  # Every check fails on one pod; the other also succeeds.
+  - series: anvil_admin_syncs_total{namespace="a",pod="bad-0",forge="bad",result="failed"}
+    values: 0+1x60
+  - series: anvil_admin_syncs_total{namespace="a",pod="good-0",forge="good",result="failed"}
+    values: 0+1x60
+  - series: anvil_admin_syncs_total{namespace="a",pod="good-0",forge="good",result="ok"}
+    values: 0+1x60
+  - series: forge_operator_runner_queued_jobs{namespace="a",name="r"}
+    values: 2x30
+  alert_rule_test:
+  - eval_time: 119m
+    alertname: ForgeBackupLate
+  - eval_time: 122m
+    alertname: ForgeBackupLate
+    exp_alerts:
+    - exp_labels: {namespace: a, name: late, severity: warning}
+      exp_annotations:
+        summary: The scheduled backup of Forge a/late hasn't completed.
+        description: >-
+          The backup the schedule created more than two hours ago hasn't
+          completed. kubectl get backups -n a shows its phase and message;
+          anvil, in the forge's pod, writes it.
+  - eval_time: 40m
+    alertname: ForgeAnvilAdminSyncFailing
+    exp_alerts:
+    - exp_labels: {namespace: a, pod: bad-0, forge: bad, result: failed, severity: warning}
+      exp_annotations:
+        summary: anvil can't check the admin account of Forge a/bad.
+        description: >-
+          Every check of the admin account against its Secret has failed for
+          15 minutes, so a changed password isn't applied. anvil's log
+          (kubectl logs -n a bad-0 -c anvil) gives the error.
+  - eval_time: 10m
+    alertname: ForgeRunnerJobsQueued
+  - eval_time: 20m
+    alertname: ForgeRunnerJobsQueued
+    exp_alerts:
+    - exp_labels: {namespace: a, name: r, severity: warning}
+      exp_annotations:
+        summary: Actions jobs have waited 15 minutes for Runner a/r.
+        description: >-
+          2 jobs are queued for the Ephemeral Runner and none has started for
+          15 minutes: it is at spec.autoscaling.maxRunners, or its pods aren't
+          starting (its Ready condition says which).
+
+- interval: 1h
+  input_series:
+  # Made at 0 and never rotated.
+  - series: forge_operator_object_key_created_timestamp_seconds{namespace="a",name="k"}
+    values: 0x300
+  - series: forge_operator_object_key_rotation_failures_total{namespace="a",name="k"}
+    values: 0x167 1 2 3
+  alert_rule_test:
+  - eval_time: 191h
+    alertname: ForgeObjectKeyStale
+  - eval_time: 193h
+    alertname: ForgeObjectKeyStale
+    exp_alerts:
+    - exp_labels: {namespace: a, name: k, severity: critical}
+      exp_annotations:
+        summary: The object storage key of Forge a/k is over 8 days old.
+        description: >-
+          The key should have been replaced a day ago. Check the Forge's
+          RotationFailed events, and that the operator is running.
+  - eval_time: 168h
+    alertname: ForgeObjectKeyRotationFailing
+  - eval_time: 170h
+    alertname: ForgeObjectKeyRotationFailing
+    exp_alerts:
+    - exp_labels: {namespace: a, name: k, severity: warning}
+      exp_annotations:
+        summary: The object storage key of Forge a/k won't rotate.
+        description: >-
+          Rotating the access key, or deleting the one it replaced, failed
+          more than once in three hours. The Forge keeps working on its key;
+          the RotationFailed events on it (kubectl describe forge -n a k)
+          give the cloud's error, usually a permission the operator lacks.
+
+# anvil exports each result at 0 when it starts; one failure at 31m.
+- interval: 1m
+  input_series:
+  - series: anvil_backups_total{namespace="a",pod="w-0",forge="w",result="failed"}
+    values: 0x30 1x150
+  - series: anvil_forge_restarts_total{namespace="a",pod="w-0",forge="w",result="failed"}
+    values: 0x30 1x150
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: ForgeBackupFailed
+  - eval_time: 35m
+    alertname: ForgeBackupFailed
+    exp_alerts:
+    - exp_labels: {namespace: a, pod: w-0, forge: w, result: failed, severity: warning}
+      exp_annotations:
+        summary: A backup of Forge a/w failed.
+        description: >-
+          anvil failed to write a backup in the past two hours. The failed
+          Backup's status.message says why: kubectl get backups -n a.
+  - eval_time: 155m
+    alertname: ForgeBackupFailed
+  - eval_time: 30m
+    alertname: ForgeAnvilRestartFailed
+  - eval_time: 35m
+    alertname: ForgeAnvilRestartFailed
+    exp_alerts:
+    - exp_labels: {namespace: a, pod: w-0, forge: w, result: failed, severity: warning}
+      exp_annotations:
+        summary: anvil couldn't restart Forge a/w.
+        description: >-
+          anvil changed a login source and failed to restart the forge to load
+          it. Delete the pod w-0 to apply the change.
+  - eval_time: 95m
+    alertname: ForgeAnvilRestartFailed
+
+# The only replica leads until 20m, then stops being scraped.
+- interval: 1m
+  input_series:
+  - series: leader_election_master_status{name="2eaf144b.hyperspike.io",pod="m-0"}
+    values: 1x20
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: ForgeOperatorNoLeader
+  - eval_time: 45m
+    alertname: ForgeOperatorNoLeader
+    exp_alerts:
+    - exp_labels: {name: 2eaf144b.hyperspike.io, severity: critical}
+      exp_annotations:
+        summary: No forge-operator replica holds the lease.
+        description: >-
+          No manager replica has been the leader, or been scraped, for 10
+          minutes, so nothing is reconciled. Check the manager pods, their
+          access to Leases, and the operator's ServiceMonitor.
+
+# A replica that is scraped but not leading.
+- interval: 1m
+  input_series:
+  - series: leader_election_master_status{name="2eaf144b.hyperspike.io",pod="m-0"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ForgeOperatorNoLeader
+    exp_alerts:
+    - exp_labels: {severity: critical}
+      exp_annotations:
+        summary: No forge-operator replica holds the lease.
+        description: >-
+          No manager replica has been the leader, or been scraped, for 10
+          minutes, so nothing is reconciled. Check the manager pods, their
+          access to Leases, and the operator's ServiceMonitor.

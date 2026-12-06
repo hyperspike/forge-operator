@@ -1,0 +1,58 @@
+{{- /* The Grafana dashboards in files/monitoring/dashboards, copied from config/monitoring by make helm-chart. */}}
+{{- with .Values.monitoring.dashboards }}
+{{- if .enabled }}
+{{- $namespace := .namespace | default $.Release.Namespace }}
+{{- $files := $.Files.Glob "files/monitoring/dashboards/*.json" }}
+{{- if .grafanaOperator.enabled }}
+{{- $operator := .grafanaOperator }}
+{{- range $path, $_ := $files }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: {{ include "forge-operator.resourceName" (dict "suffix" (base $path | trimSuffix ".json") "context" $) }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "forge-operator.monitoringLabels" (dict "component" "dashboards" "context" $) | nindent 4 }}
+    {{- with $.Values.monitoring.dashboards.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $.Values.monitoring.dashboards.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  instanceSelector:
+    {{- toYaml $operator.instanceSelector | nindent 4 }}
+  {{- with $operator.folder }}
+  folder: {{ . | quote }}
+  {{- end }}
+  {{- if $operator.allowCrossNamespaceImport }}
+  allowCrossNamespaceImport: true
+  {{- end }}
+  json: |
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- else }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "forge-operator.resourceName" (dict "suffix" "dashboards" "context" $) }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "forge-operator.monitoringLabels" (dict "component" "dashboards" "context" $) | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{- range $path, $_ := $files }}
+  {{ base $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

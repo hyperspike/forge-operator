@@ -152,8 +152,10 @@ func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string) *netv1.N
 		rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort("ssh"), From: sshFrom})
 	}
 	if gitea.Spec.Prometheus {
-		// Gitea serves /metrics on its HTTP port.
-		rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort("http"), From: metricsPeers(gitea)})
+		// Gitea serves /metrics on its HTTP port, anvil on its own.
+		rules = append(rules,
+			netv1.NetworkPolicyIngressRule{Ports: namedPort("http"), From: metricsPeers(gitea)},
+			netv1.NetworkPolicyIngressRule{Ports: namedPort(anvilMetricsPortName), From: metricsPeers(gitea)})
 	}
 	return &netv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: gitea.Name, Namespace: gitea.Namespace, Labels: labels(gitea.Name)},

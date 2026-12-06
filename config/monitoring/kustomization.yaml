@@ -1,0 +1,24 @@
+# Grafana dashboards and Prometheus alerts for the forge-operator and its
+# forges. Not part of config/default: apply it into the namespace your
+# Grafana's dashboard sidecar watches,
+#
+#   kubectl apply -n monitoring -k config/monitoring
+#
+# and give the PrometheusRule the labels your Prometheus's ruleSelector
+# picks up (kube-prometheus-stack selects release: <its release>). The
+# dashboards are written by hack/grafana/generate.py (make
+# grafana-dashboards); the Helm chart ships the same files.
+resources:
+- alerts.yaml
+
+configMapGenerator:
+- name: forge-operator-dashboards
+  files:
+  - dashboards/forge.json
+  - dashboards/forge-operator.json
+  options:
+    disableNameSuffixHash: true
+    labels:
+      grafana_dashboard: "1"
+      app.kubernetes.io/name: forge-operator
+      app.kubernetes.io/component: dashboards

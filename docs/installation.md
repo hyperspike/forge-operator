@@ -59,6 +59,7 @@ The chart's [values](../dist/chart/values.yaml) cover:
 | `metrics.enabled`, `metrics.secure` | `true`, `true` | The [operator's metrics](gitea/monitoring.md#the-operators-metrics) on port 8443. |
 | `certManager.enabled` | `false` | Serve metrics with a cert-manager certificate. |
 | `prometheus.enabled` | `false` | Add a ServiceMonitor for the manager. |
+| `monitoring.dashboards`, `monitoring.alerts` | off | [Grafana dashboards and alerts](gitea/monitoring.md#dashboards-and-alerts): a ConfigMap for Grafana's sidecar or `GrafanaDashboard`s, and a PrometheusRule. |
 
 ## Install from the release bundle
 

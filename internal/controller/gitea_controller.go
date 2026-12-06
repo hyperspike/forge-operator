@@ -199,6 +199,7 @@ func (r *ForgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	var gitea hyperv1.Forge
 	if err := r.Get(ctx, req.NamespacedName, &gitea); err != nil {
 		if errors.IsNotFound(err) {
+			forgetForgeMetrics(req.Namespace, req.Name)
 			return ctrl.Result{}, nil
 		}
 		logger.Error(err, "failed to get Gitea")
@@ -334,6 +335,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 			return ctrl.Result{}, err
 		}
 	}
+	observeObjectKey(gitea, object.created)
 	access, secret := object.access, object.secret
 
 	if gitea.Spec.Prometheus {
@@ -1329,12 +1331,69 @@ func (r *ForgeReconciler) upsertGiteaRoleBinding(ctx context.Context, gitea *hyp
 	return nil
 }
 
-func (r *ForgeReconciler) upsertServiceMonitor(ctx context.Context, gitea *hyperv1.Forge) error {
-	logger := log.FromContext(ctx)
+// anvilMetricsPort is the port anvil serves its metrics on, over HTTPS with
+// a certificate it makes itself.
+const (
+	anvilMetricsPort     = 8443
+	anvilMetricsPortName = "anvil-metrics"
+)
 
+// forgeRelabel labels every series scraped for a Forge with its name, which
+// the dashboards and alerts select on.
+func forgeRelabel(gitea *hyperv1.Forge) []monitoringv1.RelabelConfig {
+	return []monitoringv1.RelabelConfig{{TargetLabel: labelForge, Replacement: new(gitea.Name)}}
+}
+
+// upsertServiceMonitor scrapes Gitea's /metrics and anvil's, both with the
+// token in metricsTokenSecret.
+func (r *ForgeReconciler) upsertServiceMonitor(ctx context.Context, gitea *hyperv1.Forge) error {
 	labelSelector := labels(gitea.Name)
 	labelSelector["app.kubernetes.io/component"] = Metrics
 	labelSelector["app.kubernetes.io/app"] = Gitea
+
+	auth := func() *monitoringv1.SafeAuthorization {
+		return &monitoringv1.SafeAuthorization{
+			Type: "Bearer",
+			Credentials: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: metricsTokenSecret(gitea)},
+				Key:                  metricsTokenKey,
+			},
+		}
+	}
+	// The forge's certificate is for its host, and anvil's is one it makes
+	// itself, so neither verifies against the pod's address.
+	insecure := func() *monitoringv1.TLSConfig {
+		return &monitoringv1.TLSConfig{SafeTLSConfig: monitoringv1.SafeTLSConfig{InsecureSkipVerify: new(true)}}
+	}
+	forge := monitoringv1.Endpoint{Port: Metrics, Authorization: auth(), RelabelConfigs: forgeRelabel(gitea)}
+	if gitea.Spec.TLS {
+		forge.Scheme = new(monitoringv1.SchemeHTTPS)
+		forge.TLSConfig = insecure()
+	}
+	anvil := monitoringv1.Endpoint{
+		Port:           anvilMetricsPortName,
+		Scheme:         new(monitoringv1.SchemeHTTPS),
+		TLSConfig:      insecure(),
+		Authorization:  auth(),
+		RelabelConfigs: forgeRelabel(gitea),
+	}
+	return r.applyServiceMonitor(ctx, gitea, gitea.Name, labelSelector, []monitoringv1.Endpoint{forge, anvil})
+}
+
+func (r *ForgeReconciler) upsertServiceMonitorPG(ctx context.Context, gitea *hyperv1.Forge) error {
+	labelSelector := map[string]string{}
+	labelSelector["app.kubernetes.io/component"] = Metrics
+	labelSelector["app.kubernetes.io/app"] = "postgres"
+	return r.applyServiceMonitor(ctx, gitea, gitea.Name+"-db", labelSelector,
+		[]monitoringv1.Endpoint{{Port: Metrics, RelabelConfigs: forgeRelabel(gitea)}})
+}
+
+// applyServiceMonitor creates the ServiceMonitor name, or brings an existing
+// one's labels, selector and endpoints in line: earlier releases created
+// them without the token or the forge label, and never updated them.
+func (r *ForgeReconciler) applyServiceMonitor(ctx context.Context, gitea *hyperv1.Forge, name string,
+	selector map[string]string, endpoints []monitoringv1.Endpoint) error {
+	logger := log.FromContext(ctx)
 
 	l := labels(gitea.Name)
 	l["app.kubernetes.io/component"] = Metrics
@@ -1342,56 +1401,32 @@ func (r *ForgeReconciler) upsertServiceMonitor(ctx context.Context, gitea *hyper
 
 	sm := &monitoringv1.ServiceMonitor{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      gitea.Name,
+			Name:      name,
 			Namespace: gitea.Namespace,
 			Labels:    l,
 		},
 		Spec: monitoringv1.ServiceMonitorSpec{
-			Selector: metav1.LabelSelector{
-				MatchLabels: labelSelector,
-			},
-			Endpoints: []monitoringv1.Endpoint{
-				{
-					Port: Metrics,
-				},
-			},
+			Selector:  metav1.LabelSelector{MatchLabels: selector},
+			Endpoints: endpoints,
 		},
-	}
-	sm.Spec.Endpoints[0].Authorization = &monitoringv1.SafeAuthorization{
-		Type: "Bearer",
-		Credentials: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: metricsTokenSecret(gitea)},
-			Key:                  metricsTokenKey,
-		},
-	}
-	if gitea.Spec.TLS {
-		scheme := monitoringv1.SchemeHTTPS
-		sm.Spec.Endpoints[0].Scheme = &scheme
-		sm.Spec.Endpoints[0].TLSConfig = &monitoringv1.TLSConfig{
-			SafeTLSConfig: monitoringv1.SafeTLSConfig{
-				InsecureSkipVerify: func(b bool) *bool { return &b }(true),
-			},
-		}
 	}
 	if err := controllerutil.SetControllerReference(gitea, sm, r.Scheme); err != nil {
 		return err
 	}
 	existing := &monitoringv1.ServiceMonitor{}
-	err := r.Get(ctx, types.NamespacedName{Name: gitea.Name, Namespace: gitea.Namespace}, existing)
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: gitea.Namespace}, existing)
 	if err != nil && errors.IsNotFound(err) {
 		if err := r.Create(ctx, sm); err != nil {
 			logger.Error(err, "failed to create servicemonitor")
 			return err
 		}
 		r.Recorder.Eventf(gitea, sm, corev1.EventTypeNormal, "Creating",
-			"ServiceMonitorCreate", "ServiceMonitor %s is being created", gitea.Name)
+			"ServiceMonitorCreate", "ServiceMonitor %s is being created", name)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// Earlier releases created the ServiceMonitor without the token, and
-	// never updated it; bring its endpoints and labels in line.
 	if equality.Semantic.DeepEqual(existing.Spec.Endpoints, sm.Spec.Endpoints) &&
 		equality.Semantic.DeepEqual(existing.Spec.Selector, sm.Spec.Selector) &&
 		equality.Semantic.DeepEqual(existing.Labels, sm.Labels) {
@@ -1406,10 +1441,12 @@ func (r *ForgeReconciler) upsertServiceMonitor(ctx context.Context, gitea *hyper
 		return err
 	}
 	r.Recorder.Eventf(gitea, existing, corev1.EventTypeNormal, "Updated",
-		"ServiceMonitorUpdate", "ServiceMonitor %s updated", gitea.Name)
+		"ServiceMonitorUpdate", "ServiceMonitor %s updated", name)
 	return nil
 }
 
+// upsertMetricsService selects the forge's pod for its ServiceMonitor:
+// Gitea's metrics on its HTTP port, anvil's on anvilMetricsPort.
 func (r *ForgeReconciler) upsertMetricsService(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
 
@@ -1417,9 +1454,10 @@ func (r *ForgeReconciler) upsertMetricsService(ctx context.Context, gitea *hyper
 	l["app.kubernetes.io/component"] = Metrics
 	l["app.kubernetes.io/app"] = Gitea
 
+	name := gitea.Name + "-metrics"
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      gitea.Name + "-metrics",
+			Name:      name,
 			Namespace: gitea.Namespace,
 			Labels:    l,
 		},
@@ -1434,69 +1472,58 @@ func (r *ForgeReconciler) upsertMetricsService(ctx context.Context, gitea *hyper
 					TargetPort: intstr.FromString("http"),
 					Protocol:   corev1.ProtocolTCP,
 				},
+				{
+					Name:       anvilMetricsPortName,
+					Port:       anvilMetricsPort,
+					TargetPort: intstr.FromString(anvilMetricsPortName),
+					Protocol:   corev1.ProtocolTCP,
+				},
 			},
 		},
 	}
 	if err := controllerutil.SetControllerReference(gitea, svc, r.Scheme); err != nil {
 		return err
 	}
-	err := r.Get(ctx, types.NamespacedName{Name: gitea.Name + "-metrics", Namespace: gitea.Namespace}, svc)
+	existing := &corev1.Service{}
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: gitea.Namespace}, existing)
 	if err != nil && errors.IsNotFound(err) {
 		if err := r.Create(ctx, svc); err != nil {
 			logger.Error(err, "failed to create metrics service")
 			return err
 		}
 		r.Recorder.Eventf(gitea, svc, corev1.EventTypeNormal, "Creating",
-			"MetricsServiceCreate", "Metrics Service %s is being created", gitea.Name)
-	} else {
+			"MetricsServiceCreate", "Metrics Service %s is being created", name)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Services from before anvil's metrics have only Gitea's port.
+	if servicePortsMatch(existing.Spec.Ports, svc.Spec.Ports) {
+		return nil
+	}
+	base := existing.DeepCopy()
+	existing.Spec.Ports = svc.Spec.Ports
+	if err := r.Patch(ctx, existing, client.MergeFrom(base)); err != nil {
+		logger.Error(err, "failed to update metrics service")
 		return err
 	}
 	return nil
 }
 
-func (r *ForgeReconciler) upsertServiceMonitorPG(ctx context.Context, gitea *hyperv1.Forge) error {
-	logger := log.FromContext(ctx)
-
-	labelSelector := map[string]string{}
-	labelSelector["app.kubernetes.io/component"] = Metrics
-	labelSelector["app.kubernetes.io/app"] = "postgres"
-
-	l := labels(gitea.Name)
-	l["app.kubernetes.io/component"] = Metrics
-	maps.Copy(l, gitea.Spec.PrometheusLabels)
-
-	sm := &monitoringv1.ServiceMonitor{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      gitea.Name + "-db",
-			Namespace: gitea.Namespace,
-			Labels:    l,
-		},
-		Spec: monitoringv1.ServiceMonitorSpec{
-			Selector: metav1.LabelSelector{
-				MatchLabels: labelSelector,
-			},
-			Endpoints: []monitoringv1.Endpoint{
-				{
-					Port: Metrics,
-				},
-			},
-		},
+// servicePortsMatch compares the ports the operator sets, ignoring what the
+// API server defaults.
+func servicePortsMatch(have, want []corev1.ServicePort) bool {
+	if len(have) != len(want) {
+		return false
 	}
-	if err := controllerutil.SetControllerReference(gitea, sm, r.Scheme); err != nil {
-		return err
-	}
-	err := r.Get(ctx, types.NamespacedName{Name: gitea.Name + "-db", Namespace: gitea.Namespace}, sm)
-	if err != nil && errors.IsNotFound(err) {
-		if err := r.Create(ctx, sm); err != nil {
-			logger.Error(err, "failed to create servicemonitor")
-			return err
+	for i := range want {
+		if have[i].Name != want[i].Name || have[i].Port != want[i].Port ||
+			have[i].TargetPort != want[i].TargetPort || have[i].Protocol != want[i].Protocol {
+			return false
 		}
-		r.Recorder.Eventf(gitea, sm, corev1.EventTypeNormal, "Creating",
-			"ServiceMonitorCreate", "ServiceMonitor %s is being created", gitea.Name+"-db")
-	} else {
-		return err
 	}
-	return nil
+	return true
 }
 
 func (r *ForgeReconciler) upsertMetricsServicePG(ctx context.Context, gitea *hyperv1.Forge) error {
@@ -2124,7 +2151,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 								anvilBinary,
 							},
 							Args: []string{
-								"--metrics-bind-address=:8443",
+								"--metrics-bind-address=" + anvilMetricsAddress(gitea),
 								"--health-probe-bind-address=:8081",
 							},
 							LivenessProbe: &corev1.Probe{
@@ -2229,6 +2256,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	anvil.Env = append(anvil.Env, admins...)
 	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_ADMIN_PASSWORD_FILE", Value: adminMountPath + "/" + PASSWORD})
 	anvil.VolumeMounts = append(anvil.VolumeMounts, corev1.VolumeMount{Name: adminVolume, MountPath: adminMountPath, ReadOnly: true})
+	anvilMetrics(gitea, anvil)
 	sts.Spec.Template.Spec.Volumes = append(sts.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: adminVolume,
 		VolumeSource: corev1.VolumeSource{

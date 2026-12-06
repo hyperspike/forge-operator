@@ -213,6 +213,21 @@ api-docs: crd-ref-docs ## Regenerate the API reference in docs/reference/api.md 
 docs-diagrams: ## Regenerate docs/img/*.drawio and their PNGs (needs the draw.io desktop app, or DRAWIO=<path>).
 	$Qpython3 hack/diagrams/generate.py
 
+.PHONY: grafana-dashboards
+grafana-dashboards: ## Regenerate the Grafana dashboards in config/monitoring/dashboards.
+	$Qpython3 hack/grafana/generate.py
+
+# promtool reads plain rule groups, so the PrometheusRule's spec is written
+# out next to the tests, which name it alerts.yaml.
+ALERTS_TEST_DIR = $(LOCALBIN)/alerts-test
+.PHONY: test-alerts
+test-alerts: promtool ## Check the alert rules in config/monitoring and run their tests in test/alerts.
+	@mkdir -p $(ALERTS_TEST_DIR)
+	$Qsed -n '/^spec:/,$$p' config/monitoring/alerts.yaml | tail -n +2 | sed 's/^  //' > $(ALERTS_TEST_DIR)/alerts.yaml
+	$Qcp test/alerts/alerts_test.yaml $(ALERTS_TEST_DIR)/
+	$Q$(PROMTOOL) check rules $(ALERTS_TEST_DIR)/alerts.yaml
+	$Q$(PROMTOOL) test rules $(ALERTS_TEST_DIR)/alerts_test.yaml
+
 .PHONY: helm-lint
 helm-lint: helm ## Lint the Helm chart and render it with every option on.
 	$(HELM) lint $(HELM_CHART_DIR)
@@ -226,6 +241,11 @@ helm-lint: helm ## Lint the Helm chart and render it with every option on.
 	! $(HELM) template test $(HELM_CHART_DIR) --set manager.leaderElection=false >/dev/null 2>&1
 	$(HELM) template test $(HELM_CHART_DIR) --set manager.leaderElection=false --set manager.replicas=1 >/dev/null
 	! $(HELM) template test $(HELM_CHART_DIR) --set metrics.enabled=false --set prometheus.enabled=true | grep -q 'kind: ServiceMonitor'
+	@# The dashboards as a sidecar ConfigMap or Grafana operator resources, and the alerts.
+	$(HELM) template test $(HELM_CHART_DIR) --set monitoring.dashboards.enabled=true --set monitoring.alerts.enabled=true \
+		| grep -q 'kind: PrometheusRule'
+	test "$$($(HELM) template test $(HELM_CHART_DIR) --set monitoring.dashboards.enabled=true \
+		--set monitoring.dashboards.grafanaOperator.enabled=true | grep -c 'kind: GrafanaDashboard')" = 2
 	@# The cloud identities: ACK with Pod Identity and with IRSA, Config
 	@# Connector, and Azure Service Operator, whose args reach the manager.
 	$(HELM) template test $(HELM_CHART_DIR) --set cloud.aws.ack.enabled=true --set-string cloud.aws.ack.accountID=011122223333 \
@@ -360,6 +380,7 @@ HELM ?= $(LOCALBIN)/helm-$(HELM_VERSION)
 KUBEBUILDER ?= $(LOCALBIN)/kubebuilder-$(KUBEBUILDER_VERSION)
 CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs-$(CRD_REF_DOCS_VERSION)
 GREMLINS ?= $(LOCALBIN)/gremlins-$(GREMLINS_VERSION)
+PROMTOOL ?= $(LOCALBIN)/promtool-$(PROMTOOL_VERSION)
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
@@ -371,6 +392,8 @@ HELM_VERSION ?= v4.3.2
 KUBEBUILDER_VERSION ?= v4.16.0
 CRD_REF_DOCS_VERSION ?= v0.3.0
 GREMLINS_VERSION ?= v0.7.0
+# Prometheus's Go module version: v0.316.0 is Prometheus 3.16.0.
+PROMTOOL_VERSION ?= v0.316.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -416,6 +439,11 @@ $(CRD_REF_DOCS): $(LOCALBIN)
 gremlins: $(GREMLINS) ## Download gremlins locally if necessary.
 $(GREMLINS): $(LOCALBIN)
 	$(call go-install-tool,$(GREMLINS),github.com/go-gremlins/gremlins/cmd/gremlins,$(GREMLINS_VERSION))
+
+.PHONY: promtool
+promtool: $(PROMTOOL) ## Download promtool locally if necessary.
+$(PROMTOOL): $(LOCALBIN)
+	$(call go-install-tool,$(PROMTOOL),github.com/prometheus/prometheus/cmd/promtool,$(PROMTOOL_VERSION))
 
 .PHONY: gosec
 gosec: $(GOSEC) ## Download gosec locally if necessary.

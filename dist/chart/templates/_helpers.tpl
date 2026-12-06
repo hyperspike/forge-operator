@@ -94,6 +94,18 @@ app.kubernetes.io/component: cloud-identity
 {{- end }}
 
 {{/*
+Labels of the dashboards and alerts (monitoring.*), given as (dict
+"component" "dashboards" "context" $).
+*/}}
+{{- define "forge-operator.monitoringLabels" -}}
+app.kubernetes.io/managed-by: {{ .context.Release.Service }}
+app.kubernetes.io/name: {{ include "forge-operator.name" .context }}
+helm.sh/chart: {{ .context.Chart.Name }}-{{ .context.Chart.Version | replace "+" "_" }}
+app.kubernetes.io/instance: {{ .context.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+{{- end }}
+
+{{/*
 An AWS policy from files/cloud/aws, given as (dict "file" "operator" "context" $),
 with the account filled in. Without a cluster the Pod Identity statements
 are left out.

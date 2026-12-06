@@ -17,8 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -82,4 +85,36 @@ func isForgejo(img string) bool {
 		repo = repo[:i]
 	}
 	return strings.Contains(strings.ToLower(repo), "forgejo")
+}
+
+// anvilMetricsTokenEnv is the variable anvil reads the bearer token its
+// metrics require from: the forge's own metrics token.
+const anvilMetricsTokenEnv = "ANVIL_METRICS_TOKEN" // #nosec G101 -- an environment variable name, not a credential
+
+// anvilMetricsAddress is where anvil serves its metrics: on
+// anvilMetricsPort with spec.prometheus, and nowhere without.
+func anvilMetricsAddress(gitea *hyperv1.Forge) string {
+	if !gitea.Spec.Prometheus {
+		return "0"
+	}
+	return fmt.Sprintf(":%d", anvilMetricsPort)
+}
+
+// anvilMetrics gives anvil its metrics port and token with spec.prometheus.
+// The token is the one Gitea's /metrics takes, so one ServiceMonitor
+// credential scrapes both; a new token changes app.ini and rolls the pod,
+// which reads it again.
+func anvilMetrics(gitea *hyperv1.Forge, anvil *corev1.Container) {
+	if !gitea.Spec.Prometheus {
+		return
+	}
+	anvil.Ports = append(anvil.Ports, corev1.ContainerPort{
+		Name: anvilMetricsPortName, ContainerPort: anvilMetricsPort, Protocol: corev1.ProtocolTCP,
+	})
+	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: anvilMetricsTokenEnv, ValueFrom: &corev1.EnvVarSource{
+		SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: metricsTokenSecret(gitea)},
+			Key:                  metricsTokenKey,
+		},
+	}})
 }

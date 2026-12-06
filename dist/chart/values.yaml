@@ -280,6 +280,55 @@ prometheus:
   ##
   # annotations: {}
 
+## Grafana dashboards and Prometheus alerts for the operator and the forges
+## it runs (docs/gitea/monitoring.md). They read what the ServiceMonitors
+## scrape: the operator's (prometheus.enabled above) and each Forge's
+## (spec.prometheus).
+##
+monitoring:
+  dashboards:
+    ## A ConfigMap of dashboards for Grafana's dashboard sidecar, which
+    ## loads ConfigMaps with the labels below (kube-prometheus-stack's looks
+    ## for grafana_dashboard: "1").
+    ##
+    enabled: false
+    ## Namespace to create them in, for a sidecar that watches only its own.
+    ## Defaults to the release namespace.
+    ##
+    # namespace: monitoring
+    labels:
+      grafana_dashboard: "1"
+    ## e.g. grafana_folder: Forge, for a sidecar with a folder annotation.
+    ##
+    annotations: {}
+    ## Create GrafanaDashboard resources for the Grafana operator instead
+    ## of the ConfigMap.
+    ##
+    grafanaOperator:
+      enabled: false
+      ## Selects the Grafana instances that load the dashboards.
+      ##
+      instanceSelector:
+        matchLabels:
+          dashboards: grafana
+      ## Needed when the dashboards aren't in the Grafana's namespace.
+      ##
+      allowCrossNamespaceImport: false
+      # folder: Forge
+
+  alerts:
+    ## A PrometheusRule with the alerts. Requires prometheus-operator.
+    ##
+    enabled: false
+    ## Defaults to the release namespace.
+    ##
+    # namespace: monitoring
+    ## Labels your Prometheus's ruleSelector picks up, e.g.
+    ## release: kube-prometheus-stack.
+    ##
+    labels: {}
+    annotations: {}
+
 ## Lets only namespaces labelled metrics=enabled reach the manager, and only
 ## on the metrics port. Label the namespace Prometheus runs in before
 ## enabling it, or its scrapes stop.
