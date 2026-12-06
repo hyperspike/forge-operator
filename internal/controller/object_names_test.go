@@ -88,4 +88,35 @@ var _ = Describe("Object storage names", func() {
 	It("gives GCP an account ID it accepts", func() {
 		Expect(objectUserName(gitea("Forge", "gitea-system", "", GCS))).To(MatchRegexp(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`))
 	})
+
+	// The operator finds an existing bucket and user by name, so a shortened
+	// name must not change between releases: a different one would create a
+	// new, empty bucket and leave the Gitea's data in the old one.
+	It("keeps the shortened names existing buckets and users have", func() {
+		Expect(objectBucketName(gitea(long, "default", "git.example.com", S3))).To(
+			Equal("forge-operator-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-e7ff4cf4"))
+		Expect(objectUserName(gitea("forge", "gitea-system", "", GCS))).To(Equal("forge-operator-forge-10371e7d"))
+	})
+
+	It("keeps lowercase letters and digits and replaces everything else with hyphens", func() {
+		// The characters either side of a-z and 0-9 (`, {, / and :) are
+		// replaced; uppercase letters are lowered.
+		Expect(hashedName("Az09`{/:x", 63)).To(Equal("az09----x-467b7606"))
+	})
+
+	It("fits every length of name within the limit", func() {
+		for _, limit := range []int{30, 63, 64} {
+			for n := 1; n <= 2*limit; n++ {
+				got := hashedName(strings.Repeat("a", n), limit)
+				Expect(len(got)).To(BeNumerically("<=", limit), "a %d-character name with a limit of %d", n, limit)
+				// The hash takes 9 characters; any name at least that much
+				// shorter than the limit is kept whole.
+				if n <= limit-9 {
+					Expect(got).To(HavePrefix(strings.Repeat("a", n) + "-"))
+				} else {
+					Expect(got).To(HaveLen(limit))
+				}
+			}
+		}
+	})
 })
