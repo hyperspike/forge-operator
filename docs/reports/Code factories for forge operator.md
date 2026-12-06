@@ -1,5 +1,7 @@
 # Turn forge-operator into a self-hosted code factory
 
+> **Status: research record (#808).** The plan that came out of this report is now [docs/design/code-factory.md](../design/code-factory.md), with one design per proposal. Where they differ, the designs win: they were checked against the forges' source. Its ["What changed since the report"](../design/code-factory.md#what-changed-since-the-report) section lists the differences. The worst errors here are corrected in place and marked *(corrected)*.
+
 "Code factories" are platforms in which AI coding agents, not humans, produce most branches and pull requests. They come in two layers. **Execution platforms** (GitHub Copilot cloud agent, OpenAI Codex cloud, Cursor cloud agents and Automations, GitLab Duo Agent Platform, Factory, Devin, Jules) run an agent in an ephemeral sandbox and hand back a branch or PR. **Agent-native git hosting** (Cursor Origin, Pierre Code Storage, Cloudflare Artifacts, and OpenAI's internal Pando backend) exists because classic forges buckled under agent volume or went down too often. All of them converge on the same seven forge-side primitives: a non-human identity, scoped short-lived credentials, an ephemeral sandbox with an egress allowlist, a pre-baked environment, event and schedule triggers, PR hand-back under branch protection, and MCP tool access with audit attribution. No commercial vendor offers a *self-hosted* agent-native forge, so a Kubernetes operator for Gitea and Forgejo is unusually well placed to fill the gap. forge-operator already covers more of this than it might seem: it has `User` access tokens, `Repo` branch protections and webhooks, and Ephemeral `Runner`s with a Kubernetes backend and job webhooks. The highest-value additions are bot identities with rotating, repo-scoped tokens; an agent profile on `Runner` with Cilium FQDN egress and a RuntimeClass; a managed MCP server; audit logging; and, later, an `AgentRun` CRD built on kubernetes-sigs/agent-sandbox. Gitea is now the more agent-friendly upstream: it has bot accounts, OSS audit logging and an official MCP server, and Actions OIDC is merged for 29.0. Forgejo is ahead on identity, with repo-scoped tokens and JWT "Authorized Integrations". Its governance rejects AI-authored contributions, so Forgejo parity will mostly have to come from the operator and anvil.
 
 ## Agent volume split the market into executors and new git hosts
@@ -59,7 +61,7 @@ The forges diverged sharply in 2026. **Gitea 28.0** (Sep 2026) added **bot accou
 
 | Capability for agent workloads | Gitea (28.x; 29 pending) | Forgejo (v17) | Operator implication |
 |---|---|---|---|
-| Bot / non-human account | Native bot accounts (28.0) | Normal users only (not verified otherwise) | Gitea: create a bot type; Forgejo: a restricted user |
+| Bot / non-human account | Native bot accounts (28.0) | `is_bot` on `main` (v18, unreleased); normal users in v17 | A user with no known password and admin-minted tokens on both; the bot type where the forge has one *(corrected)* |
 | Repo-scoped token | Deploy tokens only (git over HTTPS); PATs not repo-scoped | Repo-limited PATs (v15) | Forgejo gives true least privilege for API calls |
 | Secretless auth from K8s | None confirmed | Authorized Integrations (v16), unverified with K8s SA issuer | Forgejo-first feature |
 | Actions OIDC | Merged for 29.0, unreleased | Yes (v15, runner >= 12.5) | Cloud access from agent jobs |
@@ -73,7 +75,7 @@ The forges diverged sharply in 2026. **Gitea 28.0** (Sep 2026) added **bot accou
 | Checks API / annotations | No (statuses only) | No | Agents read logs, not annotations |
 | Upstream stance on AI | No policy found; ships MCP | AI-authored contributions rejected | Implement Forgejo parity in operator |
 
-One practical catch: forge-operator's default Gitea image is `gitea/gitea:1.27.3` (`api/v1/gitea_types.go`). **Bot accounts, deploy tokens and audit logging all need Gitea 28**, so a default bump is a prerequisite for most Gitea-side proposals. Gitea 28 also made `RUN_RETENTION_DAYS` a breaking default of 400 days.
+One practical catch: forge-operator's default Gitea image is `gitea/gitea:1.27.3` (`api/v1/gitea_types.go`). **Bot accounts, deploy tokens and audit logging all need Gitea 28**, so a default bump is a prerequisite for most Gitea-side proposals. *(Corrected: bots work on 1.27 as passwordless users with admin-minted tokens, so the bump is needed for audit, not for bots.)* Gitea 28 also made `RUN_RETENTION_DAYS` a breaking default of 400 days.
 
 ## Kubernetes now has a standard sandbox, and the egress pattern is settled
 
@@ -97,7 +99,7 @@ The egress pattern above needs a proxy outside the sandbox that holds the model 
 agentgateway does two jobs for forge-operator:
 
 1. **It holds the model credentials.** Agent pods send model requests with no key, and agentgateway, running outside the sandbox namespace, attaches the provider key ("Model A" above). Cilium is what forces the traffic there: the runner's egress policy allows only the forge and the gateway, and the gateway holds the keys. A proxy that agents can route around protects nothing.
-2. **It fronts MCP.** `Gitea.spec.mcp` can be registered behind it, so agents reach forge tools and third-party tools through one policy point with JWT and RBAC.
+2. **It fronts MCP.** `Forge.spec.mcp` can be registered behind it, so agents reach forge tools and third-party tools through one policy point with JWT and RBAC.
 
 It does **not** belong in the forge path. The forge is the one destination the operator controls, so forge access stays on the operator-minted, repo-scoped bot tokens ("Model B"), with no gateway hop.
 
@@ -143,8 +145,8 @@ forge-operator's existing surface changes the starting line. `User.spec.tokens` 
 |---|---|---|---|---|---|---|
 | 1 | Bot identities with rotating, scoped tokens | Extend `User` | P0 | M | Low | Gitea 28 bot type; Forgejo repo-limited tokens |
 | 2 | Agent runner profile: egress, RuntimeClass, timeouts, tool image | Extend `Runner` | P0 | M | Medium | Kubernetes backend not on Forgejo Ephemeral |
-| 3 | Audit logging and agent attribution | `Gitea.spec.audit` + anvil | P1 | S (Gitea) / L (Forgejo) | Low / Medium | Native vs derived |
-| 4 | Managed MCP server | `Gitea.spec.mcp` | P1 | S–M | Medium | gitea-mcp vs forgejo-mcp |
+| 3 | Audit logging and agent attribution | `Forge.spec.audit` + anvil | P1 | S (Gitea) / L (Forgejo) | Low / Medium | Native vs derived |
+| 4 | Managed MCP server | `Forge.spec.mcp` | P1 | S–M | Medium | gitea-mcp vs forgejo-mcp |
 | 5 | Agent workflow templates seeded into repos | Extend `Repo` | P1 | S | Low | Event-name shims |
 | 6 | Secretless workload identity | Extend `User` | P2 | M | High (unverified) | Forgejo v16 only today |
 | 7 | Merge queue | New `MergeQueue` | P2 | L | Medium | Same on both |
@@ -153,7 +155,7 @@ forge-operator's existing surface changes the starting line. `User.spec.tokens` 
 
 ### P0: bot identities with scoped, rotating tokens
 
-Every commercial platform separates the agent's identity from the human who asked, and GitLab goes as far as one service account per flow. forge-operator's `User` already mints tokens. What it lacks is a non-interactive account type, expiry and rotation, and repository restriction. Gitea PATs do not document expiry, so the operator has to enforce it: a `rotateAfter` triggers rotation through the existing "delete the Secret, get a new token" path, and a grace period keeps the old token valid until consumers have rolled. On **Gitea 28+** the controller creates a native bot account. On older Gitea and on **Forgejo** it creates a user with a random, unexposed password and login disabled; anvil can enforce that directly in the DB. `repositories` maps to Forgejo v15 repo-limited tokens. On Gitea it is rejected by a status condition, or downgraded to deploy tokens for git-only access. Renovate's Forgejo PAT scope table is a ready-made least-privilege template ([Renovate](https://github.com/renovatebot/renovate/blob/main/lib/modules/platform/forgejo/readme.md)).
+Every commercial platform separates the agent's identity from the human who asked, and GitLab goes as far as one service account per flow. forge-operator's `User` already mints tokens. What it lacks is a non-interactive account type, expiry and rotation, and repository restriction. Gitea PATs do not document expiry, so the operator has to enforce it: a `rotateAfter` triggers rotation through the existing "delete the Secret, get a new token" path, and a grace period keeps the old token valid until consumers have rolled. On **Gitea 28+** the controller creates a native bot account. On older Gitea and on **Forgejo** it creates a user with a random, unexposed password, and mints its tokens with the admin's credentials. *(Corrected: the original said "login disabled", but Forgejo's `prohibit_login` also rejects API tokens; see [bot users](../design/code-factory-bot-users.md).)* `repositories` maps to Forgejo v15 repo-limited tokens. On Gitea it is rejected by a status condition, or downgraded to deploy tokens for git-only access. Renovate's Forgejo PAT scope table is a ready-made least-privilege template ([Renovate](https://github.com/renovatebot/renovate/blob/main/lib/modules/platform/forgejo/readme.md)).
 
 ```yaml
 apiVersion: hyperspike.io/v1
@@ -165,10 +167,10 @@ spec:
   email: triage-bot@noreply.local
   tokens:
   - name: agent
-    scopes: [write:repository, write:issue, read:user]
-    repositories: [platform/api]  # Forgejo v15+ only; Gitea -> condition TokenScopeUnsupported
-    rotateAfter: 24h
-    gracePeriod: 1h
+    scopes: [write:repository, write:issue]   # repo-limited tokens take only issue and repository scopes (corrected)
+    repositories: [platform/api]  # Forgejo v15+ only; Gitea -> condition TokenRepositoriesUnsupported
+    rotateAfterHours: 24
+    gracePeriodMinutes: 60
 ```
 
 The dependencies are a Gitea 28 default bump and per-forge version detection, which already exists in `runner_queue.go`. Effort is medium. The main risk is consumers that cache tokens, which the grace period mitigates.
@@ -193,13 +195,13 @@ spec:
     tokenFrom: {userRef: triage-bot, token: agent}   # injected per job
 ```
 
-The forges behave differently here. On Forgejo, Ephemeral runners use forgejo-runner, which does not support the Kubernetes backend (`api/v1/runner_types.go`). The RuntimeClass and egress policy must therefore apply to the Docker-in-pod runner itself, a weaker boundary that the docs should state plainly. Effort is medium. The risk is medium, because a FQDN policy that is too strict breaks dependency installs.
+The forges behave differently here. On Forgejo, Ephemeral runners use forgejo-runner, which does not support the Kubernetes backend (`api/v1/runner_types.go`). *(Corrected: Persistent runners on Forgejo use gitea-runner, which does, so Forgejo gets the same job-per-pod boundary with `mode: Persistent`; see [agent runners](../design/code-factory-agent-runners.md).)* Effort is medium. The risk is medium, because a FQDN policy that is too strict breaks dependency installs.
 
 ### P1: audit logging and agent attribution
 
 GitLab sells the separation of agent from human audit events as a feature.
 
-**Gitea** ships audit logging in the open-source edition from 28.0.0. It was Enterprise-only before that, and is absent from the operator's current default, 1.27.3. [go-gitea/gitea#38189](https://github.com/go-gitea/gitea/pull/38189) was merged on 2026-09-12 with milestone 28.0.0. The `v28.4.0` tag carries `models/audit/` and `cmd/audit.go`, plus an `[audit]` section in `app.example.ini` (`RECORD_OUTPUT`, `RETENTION_DAYS`) with a `cron.delete_old_audit_events` task. It records admin, org, repo and user events, filterable by actor, action and origin, and exports JSONL. It is off by default. A `Gitea.spec.audit` block would turn it on through `app.ini`, set retention, and optionally send the output to stdout for a log pipeline.
+**Gitea** ships audit logging in the open-source edition from 28.0.0. It was Enterprise-only before that, and is absent from the operator's current default, 1.27.3. [go-gitea/gitea#38189](https://github.com/go-gitea/gitea/pull/38189) was merged on 2026-09-12 with milestone 28.0.0. The `v28.4.0` tag carries `models/audit/` and `cmd/audit.go`, plus an `[audit]` section in `app.example.ini` (`RECORD_OUTPUT`, `RETENTION_DAYS`) with a `cron.delete_old_audit_events` task. It records admin, org, repo and user events, filterable by actor, action and origin, and exports JSONL. It is off by default. A `Forge.spec.audit` block would turn it on through `app.ini`, set retention, and optionally send the output to stdout for a log pipeline.
 
 **Forgejo** has no audit log as of v17. The feature request [forgejo#6982](https://codeberg.org/forgejo/forgejo/issues/6982) has been open since 2025-02-18. The only implementation, [forgejo#13118](https://codeberg.org/forgejo/forgejo/pulls/13118) (an opt-in `[audit]` section, an `audit_event` table and an admin page), was disclosed as AI-assisted, held under the AI Agreement, and closed as inactive on 2026-08-09. Upstream is unlikely to fill this soon, so anvil has to derive the trail. Three sources each cover a different part of it:
 
@@ -230,7 +232,7 @@ The Gitea path is small. The Forgejo path is large, and it tracks the Forgejo sc
 
 ### P1: a managed MCP server per forge
 
-MCP is the only cross-vendor agent interface the research found, and it gives agents a policy point instead of raw API access. A `Gitea.spec.mcp` block deploys **gitea-mcp** in stateless HTTP mode. Agents then present their own bot token on each request, so one shared server stays multi-tenant. The block also supports read-only mode, a cert-manager certificate, an ingress NetworkPolicy limited to agent namespaces, and an optional OAuth 2.1 mode. For **Forgejo**, the operator either packages the community forgejo-mcp, which publishes signed OCI images ([README](https://cdn.jsdelivr.net/gh/goern/forgejo-mcp@main/README.md)), or verifies gitea-mcp against Forgejo's mostly compatible API first. That compatibility is **unverified**, so it is the first spike to run. Following ToolHive's lesson, the spec should expose image, replicas, resources and `readOnly` only, never a PodTemplateSpec. Whether both images publish linux/arm64 was not checked; the repo requires that for any default image the operator deploys.
+MCP is the only cross-vendor agent interface the research found, and it gives agents a policy point instead of raw API access. A `Forge.spec.mcp` block deploys **gitea-mcp** in stateless HTTP mode. Agents then present their own bot token on each request, so one shared server stays multi-tenant. The block also supports read-only mode, a cert-manager certificate, an ingress NetworkPolicy limited to agent namespaces, and an optional OAuth 2.1 mode. For **Forgejo**, the operator either packages the community forgejo-mcp, which publishes signed OCI images ([README](https://cdn.jsdelivr.net/gh/goern/forgejo-mcp@main/README.md)), or verifies gitea-mcp against Forgejo's mostly compatible API first. That compatibility is **unverified**, so it is the first spike to run. Following ToolHive's lesson, the spec should expose image, replicas, resources and `readOnly` only, never a PodTemplateSpec. Whether both images publish linux/arm64 was not checked; the repo requires that for any default image the operator deploys.
 
 ```yaml
 kind: Gitea
@@ -256,7 +258,7 @@ Many concurrent agent PRs into one branch cause storms of serial rebases and CI 
 
 ### P2: agent-scale defaults on `Gitea`
 
-The research found no benchmarks of either forge under agent push rates, but anecdotal pain points line up with the inferred risks from Pando. The issue indexer queue backs up under bleve ([Cloudron forum](https://forum.cloudron.io/topic/8423/issue-indexer-queue-not-getting-processed-8000-unfinished-jobs)), and many short-lived branches inflate ref counts. A `Gitea.spec.profile: agents` preset could set Valkey-backed queues, an external or DB indexer, branch deletion after merge, Actions run retention and scheduled `git gc`, all through the existing `app.ini` passthrough. Effort is small. Its value is unmeasured, so pair it with a load test.
+The research found no benchmarks of either forge under agent push rates, but anecdotal pain points line up with the inferred risks from Pando. The issue indexer queue backs up under bleve ([Cloudron forum](https://forum.cloudron.io/topic/8423/issue-indexer-queue-not-getting-processed-8000-unfinished-jobs)), and many short-lived branches inflate ref counts. A `Forge.spec.profile: agents` preset could set Valkey-backed queues, an external or DB indexer, branch deletion after merge, Actions run retention and scheduled `git gc`, all through the existing `app.ini` passthrough. Effort is small. Its value is unmeasured, so pair it with a load test.
 
 ### P3: `AgentRun` on agent-sandbox
 
@@ -329,17 +331,17 @@ Phase 1 is done when an issue-labelled workflow on an agent runner can push a br
 
 ### Phase 2: audit, MCP and workflows (P1)
 
-- **Gitea audit.** `Gitea.spec.audit` turns on the native log, sets retention and selects the output.
+- **Gitea audit.** `Forge.spec.audit` turns on the native log, sets retention and selects the output.
 - **Forgejo audit in anvil.** Logical decoding over the table allowlist, access-log correlation, narrowed pgaudit, and JSONL in Gitea's export shape. This needs `wal_level=logical` and a slot cap on the managed Postgres, and redaction tests. Split it into two PRs: the change feed first, then correlation.
-- **`Gitea.spec.mcp`.** Deploy gitea-mcp, or forgejo-mcp depending on the Phase 0 spike, in stateless HTTP mode with per-request bot tokens, cert-manager TLS and ingress limited to agent namespaces. Keep the spec small: no PodTemplateSpec.
+- **`Forge.spec.mcp`.** Deploy gitea-mcp, or forgejo-mcp depending on the Phase 0 spike, in stateless HTTP mode with per-request bot tokens, cert-manager TLS and ingress limited to agent namespaces. Keep the spec small: no PodTemplateSpec.
 - **`Repo.spec.agentWorkflows`.** Seed versioned issue-to-PR and PR-review templates. Verify Forgejo's event names against a live instance before writing them. The templates and runner image fix the prompt prefix order (system prompt, tools, repo context at a pinned commit, task) so prefix caching works, self-hosted or hosted.
-- **MCP behind the gateway.** Document registering `Gitea.spec.mcp` behind agentgateway, so agents reach forge and third-party tools through one JWT/RBAC policy point.
+- **MCP behind the gateway.** Document registering `Forge.spec.mcp` behind agentgateway, so agents reach forge and third-party tools through one JWT/RBAC policy point.
 
 ### Phase 3: scale and secretless identity (P2)
 
 - **Workload identity on Forgejo**, if the Phase 0 spike passed: register the ServiceAccount issuer and claim rules on a bot `User`.
 - **Merge queue.** Document deploying gitea-mq first, and build a `MergeQueue` controller only if it falls short. Conflicted PRs go back to the agent.
-- **`Gitea.spec.profile: agents`.** Valkey queues, a DB or external indexer, branch deletion after merge, run retention and scheduled `git gc`. Pair it with a load test (many small pushes and short-lived branches) on the minikube kvm2 environment, so the preset is backed by numbers.
+- **`Forge.spec.profile: agents`.** Valkey queues, a DB or external indexer, branch deletion after merge, run retention and scheduled `git gc`. Pair it with a load test (many small pushes and short-lived branches) on the minikube kvm2 environment, so the preset is backed by numbers.
 - **Inference affinity.** Agent jobs send `x-session-id` per job, plus a repo-and-commit key. `modelGatewayRef` accepts a `Gateway` or `HTTPRoute`, and agentgateway routes are created only when its CRDs are present. Add cache hit-rate metrics per repo and bot. llm-d and `InferencePool`s stay the user's to run; the docs give an llm-d recipe.
 
 ### Phase 4: `AgentRun` (P3)

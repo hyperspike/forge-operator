@@ -1,6 +1,6 @@
 # Design: an audit log for Forgejo, derived by anvil
 
-Status: draft · Phase 2 of the [code factory plan](../reports/Code%20factories%20for%20forge%20operator.md#phase-plan)
+Status: draft · Phase 2 of the [code factory plan](code-factory.md)
 
 ## Summary
 
@@ -10,7 +10,7 @@ Gitea 28 has a native audit log; Forgejo v17 has none, and upstream is unlikely 
 2. **Who did it, and from where:** Forgejo's own access log, sent to anvil over a Unix socket.
 3. **Changes that bypassed the forge:** pgaudit in Postgres. It logs schema and role changes by default, and can optionally log every write by roles other than the forge's.
 
-anvil joins the change feed with the access log and writes events in **Gitea 28's audit event format**, using Gitea's action names. A consumer then reads one format for both forges. A single `Gitea.spec.audit` field turns on the native log on Gitea and the derived one on Forgejo.
+anvil joins the change feed with the access log and writes events in **Gitea 28's audit event format**, using Gitea's action names. A consumer then reads one format for both forges. A single `Forge.spec.audit` field turns on the native log on Gitea and the derived one on Forgejo.
 
 The forge is not changed, and audit failures never affect it.
 
