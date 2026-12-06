@@ -76,7 +76,7 @@ const (
 	podNameEnv = "POD_NAME"
 	// metricsTokenEnv is the bearer token the metrics endpoint requires,
 	// in place of a Kubernetes token with RBAC to get /metrics.
-	metricsTokenEnv = "ANVIL_METRICS_TOKEN"
+	metricsTokenEnv = "ANVIL_METRICS_TOKEN" // #nosec G101 -- an environment variable name, not a credential
 	// serviceAccountNamespace is the fallback when namespaceEnv is unset.
 	serviceAccountNamespace = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )

@@ -89,7 +89,7 @@ func isForgejo(img string) bool {
 
 // anvilMetricsTokenEnv is the variable anvil reads the bearer token its
 // metrics require from: the forge's own metrics token.
-const anvilMetricsTokenEnv = "ANVIL_METRICS_TOKEN"
+const anvilMetricsTokenEnv = "ANVIL_METRICS_TOKEN" // #nosec G101 -- an environment variable name, not a credential
 
 // anvilMetricsAddress is where anvil serves its metrics: on
 // anvilMetricsPort with spec.prometheus, and nowhere without.
