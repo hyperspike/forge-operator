@@ -361,6 +361,24 @@ var _ = Describe("Gitea config", func() {
 			}))
 		})
 
+		It("drops spec.signing's leftovers once signing is off", func() {
+			inline := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-inline-config", Namespace: DEFAULT},
+				StringData: map[string]string{
+					signingSection: "SIGNING_KEY=/etc/forge/signing/key.pub\nSIGNING_NAME=Forgejo\n" +
+						"SIGNING_EMAIL=noreply@example.com\nFORMAT=ssh\nINITIAL_COMMIT=always",
+				},
+			}
+			Expect(k8sClient.Create(ctx, inline)).To(Succeed())
+			DeferCleanup(func() { cleanup(ctx, inline) })
+			Expect(gitea.Spec.Signing).To(BeNil())
+			sections := map[string]string{}
+			held, err := r.heldUserConfig(ctx, gitea, sections)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(held).To(BeTrue())
+			Expect(sections).To(Equal(map[string]string{signingSection: "INITIAL_COMMIT=always"}))
+		})
+
 		It("holds nothing before the first inline config", func() {
 			held, err := r.heldUserConfig(ctx, gitea, map[string]string{})
 			Expect(err).NotTo(HaveOccurred())

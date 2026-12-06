@@ -32,6 +32,7 @@ then API. Its reason is the first step still waiting.
 | `ApiToken` | True | `Provisioned` | The admin API token is in `<name>-admin`. |
 | `ConfigReady` | True / False | `Applied` / `ConfigInvalid` | `config`, `configFrom` and `indexer`. False names the missing Secret or key; the pod keeps its last good settings. |
 | `MailerReady` | True / False | `Configured` / `InvalidCredentials` | `spec.smtp`. False runs Gitea without mail until the Secret is fixed. |
+| `SigningReady` | True / False | `Configured` / `SigningKeyInvalid` | `spec.signing`. True names the identity and key the forge signs with. False names the problem; the pod keeps signing with the key it has, or doesn't sign until there is one. |
 | `GatewayReady` | True / False | `Accepted` / `Pending`, `GatewayAPIMissing`, … | `spec.gateway`: certificate issued, routes and BackendTLSPolicy accepted. Other reasons come from the Gateway's own route status. |
 | `ForgeVersionSupported` | True / False / Unknown | `Supported` / `UnsupportedVersion` / `UnknownVersion` | Whether `spec.image`'s tag is a supported release. Unknown for tags without a version, such as `latest`. |
 | `BackupScheduled` | True / False | `Scheduled` / `InvalidSchedule` | `spec.backup.schedule`. |

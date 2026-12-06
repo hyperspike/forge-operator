@@ -105,6 +105,8 @@ func ownedKey(gitea *hyperv1.Forge, section, key string) string {
 		return fmt.Sprintf("the operator owns [%s] %s", section, key)
 	case gitea.Spec.SMTP != nil && (section == "mailer" || section == "service" && key == "ENABLE_NOTIFY_MAIL"):
 		return fmt.Sprintf("spec.smtp sets [%s] %s", section, key)
+	case gitea.Spec.Signing != nil && section == signingSection && slices.Contains(signingOwnedKeys, key):
+		return fmt.Sprintf("spec.signing sets [%s] %s", section, key)
 	case gitea.Spec.Prometheus && section == "metrics" && (key == "ENABLED" || key == "TOKEN"):
 		// The ServiceMonitor scrapes without a token.
 		return fmt.Sprintf("spec.prometheus sets [metrics] %s", key)
@@ -333,6 +335,12 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 			k, v, found := strings.Cut(line, "=")
 			k = strings.TrimSpace(k)
 			if !found || k == "" || ownedKey(gitea, section, strings.ToUpper(k)) != "" {
+				continue
+			}
+			if section == signingSection && slices.Contains(signingOwnedKeys, strings.ToUpper(k)) {
+				// Without spec.signing these can be spec.signing's leftovers,
+				// naming a key the pod no longer mounts. The user's own come
+				// back once their config applies.
 				continue
 			}
 			settings = append(settings, configSetting{section: section, key: k, value: v})

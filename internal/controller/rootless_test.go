@@ -75,7 +75,7 @@ var _ = Describe("rootless", func() {
 		})
 
 		It("keeps the root image and pod by default", func() {
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			pod := live().Spec.Template.Spec
 			Expect(pod.SecurityContext.RunAsNonRoot).To(BeNil())
 			Expect(pod.Containers[0].Image).To(Equal(forgeImage(gitea)))
@@ -84,7 +84,7 @@ var _ = Describe("rootless", func() {
 
 		It("runs every container restricted from the rootless image", func() {
 			setRootless(true)
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			pod := live().Spec.Template.Spec
 
 			Expect(pod.SecurityContext.RunAsUser).To(HaveValue(BeEquivalentTo(1000)))
@@ -107,17 +107,17 @@ var _ = Describe("rootless", func() {
 		})
 
 		It("switches an existing instance in both directions without churn", func() {
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 
 			setRootless(true)
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			sts := live()
 			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(HaveSuffix("-rootless"))
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			Expect(live().ResourceVersion).To(Equal(sts.ResourceVersion))
 
 			setRootless(false)
-			Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			pod := live().Spec.Template.Spec
 			Expect(pod.Containers[0].Image).To(Equal(forgeImage(gitea)))
 			Expect(pod.SecurityContext.RunAsNonRoot).To(BeNil())

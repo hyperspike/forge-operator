@@ -157,7 +157,7 @@ var _ = Describe("Volume sizes", func() {
 		})
 
 		r := &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(20)}
-		Expect(r.upsertGiteaSts(ctx, gitea, "")).To(Succeed())
+		Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: DEFAULT}, sts)).To(Succeed())
 		got := sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]

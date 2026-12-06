@@ -1100,7 +1100,9 @@ spec:
                   [repository] ROOT, the cache, session and queue backends (including
                   [queue.*]), the indexer
                   settings spec.indexer sets, [mailer] and [service] ENABLE_NOTIFY_MAIL
-                  with spec.smtp, and [metrics] ENABLED and TOKEN with spec.prometheus.
+                  with spec.smtp, [metrics] ENABLED and TOKEN with spec.prometheus, and
+                  [repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL,
+                  SIGNING_FORMAT and FORMAT with spec.signing.
                   Section and key names are letters and digits joined by single
                   underscores (sections also by . and -), and can't hold _0X.._
                   escapes. Changing it rolls the Gitea pod; while a setting can't be
@@ -2550,6 +2552,72 @@ spec:
                   ignored, as is eks.amazonaws.com/role-arn while objectStorage uses irsa
                   or podIdentity; the operator sets those.
                 type: object
+              signing:
+                description: |-
+                  signing has the forge sign the commits it makes itself (initial
+                  commits, web edits, merges, wiki pages) with an instance key. Set it,
+                  even empty, to turn signing on; unset, the forge doesn't sign. With no
+                  secretRef the operator generates the key and keeps it in the
+                  <name>-signing Secret. Which commits are signed is the forge's own
+                  [repository.signing] setting, e.g. INITIAL_COMMIT or MERGES, which
+                  config can set.
+                properties:
+                  email:
+                    description: |-
+                      email the forge commits as. Defaults to the OpenPGP key's user ID,
+                      or to noreply@ the instance's host.
+                    maxLength: 254
+                    minLength: 1
+                    pattern: ^[^\s@]+@[^\s@]+$
+                    type: string
+                  format:
+                    default: ssh
+                    description: |-
+                      format of the key: ssh or openpgp. SSH signing needs Gitea 1.25 or
+                      later; every supported Forgejo release has it.
+                    enum:
+                    - ssh
+                    - openpgp
+                    type: string
+                  name:
+                    description: |-
+                      name the forge commits as. Defaults to the OpenPGP key's user ID, or
+                      to Gitea or Forgejo.
+                    maxLength: 256
+                    minLength: 1
+                    pattern: ^\S([^\r\n]*\S)?$
+                    type: string
+                  secretRef:
+                    description: |-
+                      secretRef references a Secret key holding the private key, without a
+                      passphrase: an OpenSSH private key for ssh, or an armored OpenPGP
+                      secret key for openpgp. Unset, the operator generates an Ed25519 key.
+                      The Secret is watched: changing it rolls the Gitea pod. While it
+                      can't be used, the pod keeps the key it signs with and SigningReady
+                      is False.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
               smtp:
                 description: |-
                   smtp configures outgoing mail, used for notifications, password resets
@@ -3004,6 +3072,15 @@ spec:
                 !(k.upperAscii() in [''ENABLED'', ''TOKEN''])))) && (!has(self.configFrom)
                 || self.configFrom.all(e, e.section.lowerAscii() != ''metrics'' ||
                 !(e.key.upperAscii() in [''ENABLED'', ''TOKEN'']))))'
+            - message: with signing set, the operator owns [repository.signing] SIGNING_KEY,
+                SIGNING_NAME, SIGNING_EMAIL, SIGNING_FORMAT and FORMAT
+              rule: '!has(self.signing) || ((!has(self.config) || self.config.all(c,
+                c.section.lowerAscii() != ''repository.signing'' || c.settings.all(k,
+                !(k.upperAscii() in [''SIGNING_KEY'', ''SIGNING_NAME'', ''SIGNING_EMAIL'',
+                ''SIGNING_FORMAT'', ''FORMAT''])))) && (!has(self.configFrom) || self.configFrom.all(e,
+                e.section.lowerAscii() != ''repository.signing'' || !(e.key.upperAscii()
+                in [''SIGNING_KEY'', ''SIGNING_NAME'', ''SIGNING_EMAIL'', ''SIGNING_FORMAT'',
+                ''FORMAT'']))))'
             - message: Forgejo can't use objectStorage of type azure
               rule: '!has(self.objectStorage) || !has(self.objectStorage.type) ||
                 self.objectStorage.type != ''azure'' || !has(self.image) || !self.image.lowerAscii().matches(''^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)'')'
