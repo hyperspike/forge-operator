@@ -87,6 +87,7 @@ make test-integration # testcontainers suite in test/integration (needs Docker)
 make lint            # golangci-lint, built with kube-api-linter for api/ (.custom-gcl.yml, .golangci.yml)
 make scan-gosec      # gosec, excluding anvil/
 make cloudscan       # trivy over the AWS/GCP resources the operator creates
+make mutation-test   # gremlins over chosen internal/controller files; slow, not in CI
 make manifests generate   # regenerate CRDs, RBAC and deepcopy
 make api-docs        # regenerate docs/reference/api.md from api/v1
 ```
@@ -101,6 +102,14 @@ KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.25 use 1.37 --bin-dir "$PWD/bi
 Controller tests are Ginkgo/Gomega specs run against envtest from a single
 `TestControllers` entrypoint in `suite_test.go`. Tool binaries are versioned under `bin/` and downloaded
 on demand by the Makefile.
+
+`make mutation-test` (`hack/mutation-test.sh`) runs the whole controller
+suite once per mutant, about 30 seconds each, so it isn't in CI. Run it
+when changing tests for the condition helpers or pure functions it mutates
+by default, and set `MUTATION_FILES="foo.go bar.go"` to point it at other
+files in `internal/controller`. A mutant that lives is a behaviour no test
+checks: add a test, unless the mutant can't change behaviour (such as `<` to
+`<=` inside an `a != b` guard).
 
 For anvil: `cd anvil && make test`, `make build` (both backends), `make
 lint`. `make test-integration` (needs Docker) runs each backend against

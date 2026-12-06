@@ -121,6 +121,17 @@ cloudscan: cloudscan-dump ## Scan the AWS/GCP resources the operator creates wit
 	$Q$(TRIVY) fs --scanners misconfig --quiet $(CLOUDSCAN_OUT)
 	$Q$(TRIVY) fs --scanners misconfig --quiet --severity $(CLOUDSCAN_SEVERITY) --exit-code 1 $(CLOUDSCAN_OUT) > /dev/null
 
+# File names in internal/controller to mutate; empty uses hack/mutation-test.sh's list.
+MUTATION_FILES ?=
+# Flags for gremlins unleash, such as -o mutation.json to keep the results.
+MUTATION_ARGS ?= --workers 4 --test-cpu 2 --timeout-coefficient 4
+
+.PHONY: mutation-test
+mutation-test: envtest gremlins ## Mutation-test MUTATION_FILES in internal/controller with gremlins (slow: the suite runs once per mutant)
+	$QGREMLINS=$(GREMLINS) MUTATION_FILES="$(MUTATION_FILES)" \
+		KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
+		hack/mutation-test.sh $(MUTATION_ARGS)
+
 ##@ Build
 
 # The manager is pure Go (CGO_ENABLED=0), so each architecture is a cross
@@ -348,6 +359,7 @@ GOSEC ?= $(LOCALBIN)/gosec-$(GOSEC_VERSION)
 HELM ?= $(LOCALBIN)/helm-$(HELM_VERSION)
 KUBEBUILDER ?= $(LOCALBIN)/kubebuilder-$(KUBEBUILDER_VERSION)
 CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs-$(CRD_REF_DOCS_VERSION)
+GREMLINS ?= $(LOCALBIN)/gremlins-$(GREMLINS_VERSION)
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
@@ -358,6 +370,7 @@ GOSEC_VERSION ?= v2.30.0
 HELM_VERSION ?= v4.3.2
 KUBEBUILDER_VERSION ?= v4.16.0
 CRD_REF_DOCS_VERSION ?= v0.3.0
+GREMLINS_VERSION ?= v0.7.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -398,6 +411,11 @@ $(KUBEBUILDER): $(LOCALBIN)
 crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
 $(CRD_REF_DOCS): $(LOCALBIN)
 	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
+
+.PHONY: gremlins
+gremlins: $(GREMLINS) ## Download gremlins locally if necessary.
+$(GREMLINS): $(LOCALBIN)
+	$(call go-install-tool,$(GREMLINS),github.com/go-gremlins/gremlins/cmd/gremlins,$(GREMLINS_VERSION))
 
 .PHONY: gosec
 gosec: $(GOSEC) ## Download gosec locally if necessary.
