@@ -129,6 +129,8 @@ var _ = Describe("NetworkPolicies", func() {
 		Expect(ruleFor(all["np-valkey"], "9121")).To(HaveLen(1))
 		Expect(ruleFor(all["np-db"], "9187")).To(HaveLen(1))
 		Expect(ruleFor(all["np"], "http")).To(HaveLen(2), "ingress rule and metrics rule")
+		Expect(ruleFor(all["np"], anvilMetricsPortName)).To(HaveLen(1), "anvil's metrics")
+		Expect(ruleFor(desiredNetworkPolicies(instance(), opNS)["np"], anvilMetricsPortName)).To(BeEmpty())
 	})
 
 	It("labels runner pods with their role, outside the immutable selector", func() {

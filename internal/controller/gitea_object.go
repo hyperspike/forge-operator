@@ -58,6 +58,9 @@ type objectAccess struct {
 	// requeue is when the key next needs rotating, or its predecessor
 	// deleting. Zero means never.
 	requeue time.Duration
+	// created is when the access key was made, for a key the operator
+	// rotates. Zero otherwise.
+	created time.Time
 }
 
 func objectCredentials(gitea *hyperv1.Forge) string {
@@ -246,11 +249,12 @@ func (r *ForgeReconciler) upsertObjectKey(ctx context.Context, gitea *hyperv1.Fo
 		made = scrt.CreationTimestamp.UTC()
 	}
 	created := parseTime(data[objectCreatedKey], made)
-	current := objectAccess{access: data[objectAccessKey], secret: data[objectSecretKey]}
+	current := objectAccess{access: data[objectAccessKey], secret: data[objectSecretKey], created: created}
 	// Rotation failing leaves Gitea on a working key, so it warns and retries
 	// rather than failing the reconcile.
 	retry := func(what string, err error) (objectAccess, error) {
 		logger.Error(err, what)
+		objectKeyRotationFailures.WithLabelValues(gitea.Namespace, gitea.Name).Inc()
 		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "RotationFailed",
 			"ObjectKeyRotate", "%s: %v; retrying in %s", what, err, rotationRetry)
 		current.requeue = rotationRetry
@@ -295,6 +299,7 @@ func (r *ForgeReconciler) upsertObjectKey(ctx context.Context, gitea *hyperv1.Fo
 		access:  data[objectAccessKey],
 		secret:  data[objectSecretKey],
 		requeue: max(next, time.Minute),
+		created: created,
 	}, nil
 }
 

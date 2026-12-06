@@ -71,6 +71,10 @@ writing) and `Completed`, or `Failed` with `status.message` saying why.
 `status.forge` records the image it was taken from, and
 `status.destination` where its files are. The `Forge`'s `status.backup`
 shows the bucket, the last scheduled time and the last successful backup.
+With `spec.prometheus`, the operator and anvil export them as metrics, and
+the `ForgeBackupLate` and `ForgeBackupFailed`
+[alerts](monitoring.md#dashboards-and-alerts) catch a schedule whose backups
+stop completing.
 
 The operator takes one itself before rolling the forge onto a new release
 (see [Upgrading](upgrading.md#the-pre-upgrade-backup)); without

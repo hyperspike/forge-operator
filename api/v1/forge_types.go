@@ -196,9 +196,10 @@ type ForgeSpec struct {
 	// +optional
 	Rootless bool `json:"rootless,omitempty"`
 
-	// prometheus creates ServiceMonitors for Gitea and its database and cache.
-	// Gitea's /metrics then requires a bearer token, generated into the
-	// Secret <name>-metrics-token, which its ServiceMonitor sends.
+	// prometheus creates ServiceMonitors for Gitea, its anvil sidecar, and
+	// its database and cache, labelling what they scrape forge=<name>.
+	// Gitea's /metrics and anvil's then require a bearer token, generated
+	// into the Secret <name>-metrics-token, which the ServiceMonitor sends.
 	// +kubebuilder:default:=false
 	// +optional
 	Prometheus bool `json:"prometheus,omitempty"`

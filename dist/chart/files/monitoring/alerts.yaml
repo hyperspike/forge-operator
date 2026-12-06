@@ -1,0 +1,164 @@
+# Alerts for the forge-operator and the forges it runs. The chart renders
+# these groups with monitoring.alerts.enabled (it copies this file to
+# dist/chart/files/monitoring); with kustomize, apply config/monitoring.
+#
+# They need the forges' ServiceMonitors (spec.prometheus) and the operator's
+# (prometheus.enabled in the chart, [PROMETHEUS] in config/default). The
+# operator's series name a Forge in namespace and name; what is scraped for a
+# Forge carries a forge label instead, and the operator's own
+# controller-runtime series carry none.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: forge-operator-alerts
+  labels:
+    app.kubernetes.io/name: forge-operator
+    app.kubernetes.io/component: alerts
+spec:
+  groups:
+  - name: forge
+    rules:
+    - alert: ForgeNotReady
+      expr: forge_operator_resource_ready{kind="Forge"} == 0
+      for: 15m
+      labels:
+        severity: critical
+      annotations:
+        summary: Forge {{ $labels.namespace }}/{{ $labels.name }} isn't ready.
+        description: >-
+          The Forge's Ready condition has been False for 15 minutes. Its
+          reason (kubectl get forge -n {{ $labels.namespace }} {{ $labels.name }} -o wide)
+          says what it waits on: the database, the cache, the pod or the API.
+    - alert: ForgeScrapeFailing
+      expr: up{forge!=""} == 0
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Prometheus can't scrape {{ $labels.job }} for Forge {{ $labels.namespace }}/{{ $labels.forge }}.
+        description: >-
+          The {{ $labels.endpoint }} endpoint of {{ $labels.pod }} hasn't
+          answered for 10 minutes: the forge (metrics), its anvil sidecar
+          (anvil-metrics) or its database exporter is down, or a NetworkPolicy
+          keeps Prometheus out (spec.networkPolicy.metricsFrom).
+    - alert: ForgeResourceNotReady
+      expr: forge_operator_resource_ready{kind!="Forge"} == 0
+      for: 30m
+      labels:
+        severity: warning
+      annotations:
+        summary: '{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} isn''t ready.'
+        description: >-
+          Its Ready condition has been False for 30 minutes; kubectl describe
+          {{ $labels.kind }} -n {{ $labels.namespace }} {{ $labels.name }}
+          shows the reason and events.
+  - name: forge-backups
+    rules:
+    - alert: ForgeBackupLate
+      # The schedule's latest run hasn't completed two hours after it was due.
+      expr: |
+        forge_operator_backup_last_schedule_timestamp_seconds
+          > on (namespace, name) forge_operator_backup_last_success_timestamp_seconds
+        and on (namespace, name)
+        time() - forge_operator_backup_last_schedule_timestamp_seconds > 7200
+      labels:
+        severity: warning
+      annotations:
+        summary: The scheduled backup of Forge {{ $labels.namespace }}/{{ $labels.name }} hasn't completed.
+        description: >-
+          The backup the schedule created more than two hours ago hasn't
+          completed. kubectl get backups -n {{ $labels.namespace }} shows its
+          phase and message; anvil, in the forge's pod, writes it.
+    - alert: ForgeBackupFailed
+      expr: increase(anvil_backups_total{result="failed"}[2h]) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: A backup of Forge {{ $labels.namespace }}/{{ $labels.forge }} failed.
+        description: >-
+          anvil failed to write a backup in the past two hours. The failed
+          Backup's status.message says why: kubectl get backups -n {{ $labels.namespace }}.
+  - name: forge-object-storage
+    rules:
+    - alert: ForgeObjectKeyRotationFailing
+      expr: increase(forge_operator_object_key_rotation_failures_total[3h]) > 1
+      labels:
+        severity: warning
+      annotations:
+        summary: The object storage key of Forge {{ $labels.namespace }}/{{ $labels.name }} won't rotate.
+        description: >-
+          Rotating the access key, or deleting the one it replaced, failed
+          more than once in three hours. The Forge keeps working on its key;
+          the RotationFailed events on it (kubectl describe forge -n {{ $labels.namespace }} {{ $labels.name }})
+          give the cloud's error, usually a permission the operator lacks.
+    - alert: ForgeObjectKeyStale
+      # Keys rotate every 7 days; failures retry hourly.
+      expr: time() - forge_operator_object_key_created_timestamp_seconds > 8 * 86400
+      labels:
+        severity: critical
+      annotations:
+        summary: The object storage key of Forge {{ $labels.namespace }}/{{ $labels.name }} is over 8 days old.
+        description: >-
+          The key should have been replaced a day ago. Check the Forge's
+          RotationFailed events, and that the operator is running.
+  - name: forge-runners
+    rules:
+    - alert: ForgeRunnerJobsQueued
+      expr: forge_operator_runner_queued_jobs > 0
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: Actions jobs have waited 15 minutes for Runner {{ $labels.namespace }}/{{ $labels.name }}.
+        description: >-
+          {{ $value }} jobs are queued for the Ephemeral Runner and none has
+          started for 15 minutes: it is at spec.autoscaling.maxRunners, or its
+          pods aren't starting (its Ready condition says which).
+  - name: forge-anvil
+    rules:
+    - alert: ForgeAnvilRestartFailed
+      expr: increase(anvil_forge_restarts_total{result="failed"}[1h]) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: anvil couldn't restart Forge {{ $labels.namespace }}/{{ $labels.forge }}.
+        description: >-
+          anvil changed a login source and failed to restart the forge to load
+          it. Delete the pod {{ $labels.pod }} to apply the change.
+    - alert: ForgeAnvilAdminSyncFailing
+      expr: |
+        rate(anvil_admin_syncs_total{result="failed"}[15m]) > 0
+        unless on (namespace, pod)
+        sum by (namespace, pod) (rate(anvil_admin_syncs_total{result!="failed"}[15m])) > 0
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: anvil can't check the admin account of Forge {{ $labels.namespace }}/{{ $labels.forge }}.
+        description: >-
+          Every check of the admin account against its Secret has failed for
+          15 minutes, so a changed password isn't applied. anvil's log (kubectl
+          logs -n {{ $labels.namespace }} {{ $labels.pod }} -c anvil) gives the error.
+  - name: forge-operator
+    rules:
+    - alert: ForgeOperatorReconcileErrors
+      expr: sum by (namespace, controller) (rate(controller_runtime_reconcile_errors_total{forge=""}[10m])) > 0
+      for: 30m
+      labels:
+        severity: warning
+      annotations:
+        summary: The forge-operator's {{ $labels.controller }} controller keeps failing.
+        description: >-
+          Reconciles of {{ $labels.controller }} have failed for 30 minutes.
+          The resources it fails on report it in their Ready condition and
+          events; the manager's log gives the error.
+    - alert: ForgeOperatorNoLeader
+      expr: max(leader_election_master_status{name="2eaf144b.hyperspike.io"}) < 1
+      for: 10m
+      labels:
+        severity: critical
+      annotations:
+        summary: No forge-operator replica holds the lease.
+        description: >-
+          No manager replica has been the leader for 10 minutes, so nothing is
+          reconciled. Check the manager pods and their access to Leases.

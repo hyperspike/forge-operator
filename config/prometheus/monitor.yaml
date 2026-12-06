@@ -16,6 +16,9 @@ spec:
       # The endpoint allows callers allowed to get /metrics: bind the
       # metrics-reader ClusterRole to Prometheus's ServiceAccount.
       bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      # The operator's own series name the resource they're about in
+      # namespace and name; keep them rather than the manager pod's.
+      honorLabels: true
       tlsConfig:
         # The manager serves a self-signed certificate unless config/certmanager
         # is enabled; see monitor_tls_patch.yaml.

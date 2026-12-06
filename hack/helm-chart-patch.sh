@@ -71,6 +71,11 @@ patch "$manager" 'forge-operator.cloudPodLabels' \
 patch "$serviceaccount" 'forge-operator.serviceAccountAnnotations' \
 	's/\{\{- with \.Values\.serviceAccount\.annotations \}\}\n(\s*)annotations:\n(\s*)\{\{- toYaml \. \| nindent 4 \}\}/\{\{- with include "forge-operator.serviceAccountAnnotations" . \}\}\n$1annotations:\n$2\{\{- . | nindent 4 \}\}/'
 
+# The dashboards and alerts the monitoring templates render.
+mkdir -p "$chart/files/monitoring/dashboards"
+cp config/monitoring/alerts.yaml "$chart/files/monitoring/"
+cp config/monitoring/dashboards/*.json "$chart/files/monitoring/dashboards/"
+
 # The policies the cloud templates render, kept with the Terraform modules.
 for cloud in aws gcp azure; do
 	mkdir -p "$chart/files/cloud/$cloud"

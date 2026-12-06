@@ -24,9 +24,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -330,6 +332,29 @@ var _ = Describe("Gitea object storage", func() {
 		Expect(err).To(MatchError("quota exceeded"))
 		_, err = objectSecret()
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("counts a failed rotation and keeps reporting the key it kept", func() {
+		g := newObjectGitea(hyperspikeiov1.ObjectSpec{Type: S3})
+		made := time.Now().Add(-keyRotation - time.Hour).UTC().Truncate(time.Second)
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-object", Namespace: DEFAULT},
+			Data: map[string][]byte{objectAccessKey: []byte("old"), objectSecretKey: []byte("old-secret"),
+				objectCreatedKey: []byte(made.Format(time.RFC3339))},
+		})).To(Succeed())
+		mock.errs["NewKey"] = errors.New("limit exceeded")
+		DeferCleanup(forgetForgeMetrics, DEFAULT, name)
+
+		access, err := r.upsertObject(ctx, g)
+		Expect(err).NotTo(HaveOccurred(), "a failed rotation leaves Gitea on its key")
+		Expect(access.access).To(Equal("old"))
+		Expect(access.created).To(Equal(made))
+		Expect(testutil.ToFloat64(objectKeyRotationFailures.WithLabelValues(DEFAULT, name))).To(Equal(1.0))
+
+		observeObjectKey(g, access.created)
+		Expect(testutil.ToFloat64(objectKeyCreated.WithLabelValues(DEFAULT, name))).To(Equal(float64(made.Unix())))
+		observeObjectKey(g, time.Time{})
+		Expect(objectKeyCreated.DeleteLabelValues(DEFAULT, name)).To(BeFalse(), "a Forge without a rotated key has no age")
 	})
 
 	It("returns the error when the client can't be built", func() {

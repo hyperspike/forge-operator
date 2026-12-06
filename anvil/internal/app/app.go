@@ -44,6 +44,7 @@ import (
 	"hyperspike.io/forge-operator/anvil/internal/backup"
 	"hyperspike.io/forge-operator/anvil/internal/controller"
 	"hyperspike.io/forge-operator/anvil/internal/local"
+	"hyperspike.io/forge-operator/anvil/internal/metrics"
 	"hyperspike.io/forge-operator/anvil/internal/restart"
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	// +kubebuilder:scaffold:imports
@@ -73,6 +74,9 @@ const (
 	// podNameEnv is this pod's name. anvil deletes the pod to restart the
 	// forge after changing a login source's provider settings.
 	podNameEnv = "POD_NAME"
+	// metricsTokenEnv is the bearer token the metrics endpoint requires,
+	// in place of a Kubernetes token with RBAC to get /metrics.
+	metricsTokenEnv = "ANVIL_METRICS_TOKEN"
 	// serviceAccountNamespace is the fallback when namespaceEnv is unset.
 	serviceAccountNamespace = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
@@ -162,7 +166,11 @@ func Run(b backend.Backend) {
 		TLSOpts: tlsOpts,
 	}
 
-	if secureMetrics {
+	if token := os.Getenv(metricsTokenEnv); token != "" {
+		// The operator sets the forge's metrics token, which the
+		// ServiceMonitor sends.
+		metricsServerOptions.FilterProvider = metrics.TokenFilter(token)
+	} else if secureMetrics {
 		// FilterProvider is used to protect the metrics endpoint with authn/authz.
 		// These configurations ensure that only authorized users and service accounts
 		// can access the metrics endpoint. The RBAC are configured in 'config/rbac/kustomization.yaml'. More info:

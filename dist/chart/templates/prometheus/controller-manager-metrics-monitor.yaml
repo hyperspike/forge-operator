@@ -25,6 +25,9 @@ spec:
   - {{- if .Values.metrics.secure }}
     bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
     {{- end }}
+    # The operator's own series name the resource they're about in
+    # namespace and name; keep them rather than the manager pod's.
+    honorLabels: true
     path: /metrics
     port: {{ if .Values.metrics.secure }}https{{ else }}http{{ end }}
     scheme: {{ if .Values.metrics.secure }}https{{ else }}http{{ end }}

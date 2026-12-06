@@ -258,6 +258,9 @@ func TestObjectKeyRotation(t *testing.T) {
 			if first.requeue != keyRotation {
 				t.Errorf("requeue after a new key = %s, want %s", first.requeue, keyRotation)
 			}
+			if !first.created.Equal(env.clock.Now()) {
+				t.Errorf("created = %s, want %s", first.created, env.clock.Now())
+			}
 
 			env.clock.Step(keyRotation - time.Hour)
 			if again := env.upsert(t); again.access != first.access {
@@ -272,6 +275,9 @@ func TestObjectKeyRotation(t *testing.T) {
 			}
 			if rotated.requeue != keyGrace {
 				t.Errorf("requeue after rotating = %s, want %s", rotated.requeue, keyGrace)
+			}
+			if !rotated.created.Equal(env.clock.Now()) {
+				t.Errorf("created after rotating = %s, want %s, which the key age alert reads", rotated.created, env.clock.Now())
 			}
 			if hasPrefixed(env.rec.Deleted(), "") {
 				t.Fatalf("deleted %v before the grace period", env.rec.Deleted())

@@ -79,12 +79,12 @@ const (
 var runnerQueuedJobs = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "forge_operator_runner_queued_jobs",
 	Help: "Queued Actions jobs assigned to an Ephemeral Runner.",
-}, []string{"namespace", "name"})
+}, []string{labelNamespace, labelName})
 
 var runnerPods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "forge_operator_runner_pods",
 	Help: "Runner pods of an Ephemeral Runner, by state (active or idle).",
-}, []string{"namespace", "name", "state"})
+}, []string{labelNamespace, labelName, "state"})
 
 func init() {
 	ctrlmetrics.Registry.MustRegister(runnerQueuedJobs, runnerPods)

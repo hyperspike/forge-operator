@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"hyperspike.io/forge-operator/anvil/internal/backup"
+	"hyperspike.io/forge-operator/anvil/internal/metrics"
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
 
@@ -209,9 +210,11 @@ func (r *BackupReconciler) finish(ctx context.Context, b *hyperv1.Backup, m *bac
 	if err != nil {
 		b.Status.Phase = hyperv1.BackupFailed
 		b.Status.Message = err.Error()
+		metrics.BackupFailed()
 	} else {
 		b.Status.Phase = hyperv1.BackupCompleted
 		b.Status.Size = m.Size()
+		metrics.BackupCompleted(b.Status.StartedAt.Time, b.Status.CompletedAt.Time, m.Size())
 		b.Status.Message = fmt.Sprintf("%d parts, object stores: %v", len(m.Parts), m.Stores)
 	}
 	return client.IgnoreNotFound(r.Status().Patch(ctx, b, client.MergeFrom(base)))

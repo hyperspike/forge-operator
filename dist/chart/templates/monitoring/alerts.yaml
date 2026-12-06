@@ -1,0 +1,23 @@
+{{- /* The alert rules in files/monitoring/alerts.yaml, copied from config/monitoring by make helm-chart. */}}
+{{- with .Values.monitoring.alerts }}
+{{- if .enabled }}
+{{- $rule := $.Files.Get "files/monitoring/alerts.yaml" | fromYaml }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "forge-operator.resourceName" (dict "suffix" "alerts" "context" $) }}
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "forge-operator.monitoringLabels" (dict "component" "alerts" "context" $) | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    {{- toYaml $rule.spec.groups | nindent 4 }}
+{{- end }}
+{{- end }}
