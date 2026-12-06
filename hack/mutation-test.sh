@@ -17,8 +17,10 @@
 # KUBEBUILDER_ASSETS  envtest's binaries, as for make test
 #
 # gremlins copies the module for each worker. It runs from a copy of the
-# repository without bin/ (the read-only envtest binaries can't be copied),
-# .git or anvil/ (a module of its own), removed afterwards.
+# repository's tracked and unignored files, removed afterwards: ignored
+# files (bin/'s read-only envtest binaries, OpenTofu provider caches and
+# state, credentials) would be copied again per worker, and anvil/ is a
+# module of its own.
 set -euo pipefail
 
 : "${GREMLINS:?set GREMLINS to the gremlins binary}"
@@ -31,8 +33,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/forge-mutation.XXXXXX")
 cleanup() { [ -n "$work" ] && [ -d "$work" ] && rm -rf "$work"; }
 trap cleanup EXIT
 
-rsync -a --exclude /bin --exclude /.git --exclude /anvil --exclude /cover.out \
-	--exclude '/manager*' --exclude /.claude "$root/" "$work/"
+for b in $files; do
+	case $b in
+	*_test.go) echo "$b is a test: give the source files to mutate" >&2; exit 1 ;;
+	*.go) ;;
+	*) echo "$b is not a .go file" >&2; exit 1 ;;
+	esac
+	[ -f "$root/internal/controller/$b" ] || { echo "no internal/controller/$b" >&2; exit 1; }
+done
+
+# Tracked files deleted in the working tree are listed too; skip them.
+(cd "$root" && git ls-files -z --cached --others --exclude-standard -- . ':!anvil' ':!.claude' |
+	while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done |
+	tar -cf - --null -T -) | tar -xf - -C "$work"
 
 # gremlins only takes files to leave out, so exclude every other file in
 # the package. Its paths are relative to the package.
@@ -44,9 +57,12 @@ for f in "$work"/internal/controller/*.go; do
 	*) excludes+=(-E "(^|/)${b//./\\.}\$") ;;
 	esac
 done
-for b in $files; do
-	[ -f "$work/internal/controller/$b" ] || { echo "no internal/controller/$b" >&2; exit 1; }
-done
 
+# A file with nothing to mutate leaves gremlins nothing to run, and it
+# exits 0 as if every mutant had been killed.
 cd "$work"
-"$GREMLINS" unleash ./internal/controller "${excludes[@]}" "$@"
+"$GREMLINS" unleash ./internal/controller "${excludes[@]}" "$@" | tee "$work/gremlins.log"
+if grep -q 'No results to report' "$work/gremlins.log"; then
+	echo "gremlins found no mutants in: $files" >&2
+	exit 1
+fi
