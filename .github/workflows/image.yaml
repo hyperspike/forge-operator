@@ -43,6 +43,9 @@ jobs:
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
       with:
         images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ env.RELEASE_VERSION }}
+        # A release candidate (v1.2.3-rc.1) never becomes latest.
+        flavor: |
+          latest=${{ !contains(github.ref_name, '-') }}
 
     - name: Setup Go
       uses: actions/setup-go@v7

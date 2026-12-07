@@ -46,7 +46,10 @@ jobs:
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
         images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        # A release candidate (v1.2.3-rc.1) never becomes latest, which
+        # development builds run.
         flavor: |
+          latest=${{ !contains(github.ref_name, '-') }}
           suffix=${{ matrix.suffix }},onlatest=true
 
     - uses: actions/setup-go@v7

@@ -101,6 +101,7 @@ spec:
   teams:
   - name: maintainers
     permission: write
+    includeAllRepos: true
     members: [demo]
 ---
 apiVersion: hyperspike.io/v1
@@ -166,9 +167,14 @@ func forgeSpecs(ns, image string) {
 	var stopForward func()
 
 	BeforeAll(func() {
-		_, _ = kubectl("delete", "namespace", ns, "--ignore-not-found", "--wait=true", "--timeout=5m")
+		// A namespace left by E2E_KEEP or a failed run goes the way AfterAll
+		// removes one: the managed resources first, while their forge can
+		// still answer their finalizers.
+		if _, err := kubectl("get", "namespace", ns); err == nil {
+			cleanup(ns)
+		}
 		_, err := kubectl("create", "namespace", ns)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "namespace %s is still there; is it stuck terminating?", ns)
 	})
 
 	AfterAll(func() {
@@ -179,10 +185,7 @@ func forgeSpecs(ns, image string) {
 			_, _ = fmt.Fprintf(GinkgoWriter, "E2E_KEEP is set: leaving namespace %s\n", ns)
 			return
 		}
-		// The managed resources go first, while the forge is still up to
-		// let their finalizers delete them from it.
-		_, _ = kubectl("delete", repos+","+orgs+","+users+","+auths, "--all", "-n", ns, "--wait=true", "--timeout=2m")
-		_, _ = kubectl("delete", "namespace", ns, "--wait=true", "--timeout=5m")
+		cleanup(ns)
 	})
 
 	AfterEach(func() {

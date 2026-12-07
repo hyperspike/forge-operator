@@ -93,14 +93,17 @@ var forwardedPort = regexp.MustCompile(`Forwarding from 127\.0\.0\.1:(\d+)`)
 // base URL and a function that stops the forward.
 func portForward(ns, svc string, port int) (string, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", ns,
-		"svc/"+svc, fmt.Sprintf("127.0.0.1:0:%d", port)) // #nosec G204 -- test input
+	// kubectl takes the port as [LOCAL]:REMOTE; an empty LOCAL picks a free
+	// port, and the address is a flag of its own.
+	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", ns, "--address", "127.0.0.1",
+		"svc/"+svc, fmt.Sprintf(":%d", port)) // #nosec G204 -- test input
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
 		return "", nil, err
 	}
-	cmd.Stderr = GinkgoWriter
+	var stderr strings.Builder
+	cmd.Stderr = io.MultiWriter(GinkgoWriter, &stderr)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return "", nil, err
@@ -110,23 +113,49 @@ func portForward(ns, svc string, port int) (string, func(), error) {
 		_ = cmd.Wait()
 	}
 	found := make(chan string, 1)
+	// ended closes when kubectl closes its stdout: it has exited, or is
+	// about to, without forwarding.
+	ended := make(chan struct{})
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
 			if m := forwardedPort.FindStringSubmatch(sc.Text()); m != nil {
 				found <- m[1]
-				break
+				_, _ = io.Copy(io.Discard, stdout)
+				return
 			}
 		}
-		_, _ = io.Copy(io.Discard, stdout)
+		close(ended)
 	}()
 	select {
 	case p := <-found:
 		return "http://127.0.0.1:" + p, stop, nil
+	case <-ended:
+		err := cmd.Wait()
+		cancel()
+		return "", nil, fmt.Errorf("kubectl port-forward to %s/%s exited: %v: %s",
+			ns, svc, err, strings.TrimSpace(stderr.String()))
 	case <-time.After(30 * time.Second):
 		stop()
-		return "", nil, fmt.Errorf("kubectl port-forward to %s/%s didn't start", ns, svc)
+		return "", nil, fmt.Errorf("kubectl port-forward to %s/%s didn't start: %s",
+			ns, svc, strings.TrimSpace(stderr.String()))
 	}
+}
+
+// cleanup deletes a test namespace. The managed resources go first, while
+// the forge is still up to let their finalizers delete them from it; any
+// whose finalizer can't finish, because the forge is already gone, lose
+// their finalizers so the namespace doesn't hang terminating.
+func cleanup(ns string) {
+	managed := strings.Join([]string{repos, orgs, users, auths}, ",")
+	if _, err := kubectl("delete", managed, "--all", "-n", ns, "--wait=true", "--timeout=2m"); err != nil {
+		_, _ = fmt.Fprintf(GinkgoWriter, "deleting managed resources in %s: %v\n", ns, err)
+		left, _ := kubectl("get", managed, "-n", ns, "-o", "name")
+		for obj := range strings.FieldsSeq(left) {
+			_, _ = kubectl("patch", obj, "-n", ns, "--type=merge", "-p", `{"metadata":{"finalizers":null}}`)
+		}
+	}
+	_, _ = kubectl("delete", "namespace", ns, "--ignore-not-found", "--wait=true", "--timeout=5m")
 }
 
 // getAs requests a forge API path with basic auth and returns the status and

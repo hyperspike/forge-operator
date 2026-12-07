@@ -114,7 +114,8 @@ context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
 
 1. Tag a release candidate from `main`, e.g. `v1.2.3-rc.1`. It publishes the
    operator and anvil images, `install.yaml` and the chart, as a GitHub
-   pre-release.
+   pre-release. Its images are tagged with the candidate's version only,
+   never `latest`.
 2. Install the candidate on a fresh `make minikube` cluster:
    `kubectl apply -f https://github.com/hyperspike/forge-operator/releases/download/v1.2.3-rc.1/install.yaml`.
 3. Run `make test-e2e` from the tagged commit. Fix any failures and tag the
