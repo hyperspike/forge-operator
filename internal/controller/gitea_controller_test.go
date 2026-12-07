@@ -168,7 +168,8 @@ var _ = Describe("Gitea Controller", func() {
 		Expect(k8sClient.Create(ctx, g)).To(Succeed())
 
 		recorder := events.NewFakeRecorder(50)
-		// Postgres is provisioned first, so its events come before Valkey's.
+		// envtest serves Zalando's CRD, so Valkey's is the one missing, and
+		// nothing is provisioned while it is.
 		drain := func() []string {
 			var got []string
 			for {

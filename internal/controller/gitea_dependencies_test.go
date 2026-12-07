@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -74,11 +76,70 @@ var _ = Describe("Forge dependencies", func() {
 		Expect(readyReason()).To(Equal(reasonCertManagerMissing))
 
 		serve(certificateGVK)
+		Expect(r.missingDependency(gitea)).To(BeFalse())
+	})
+
+	It("marks every missing operator on its own condition", func() {
 		Expect(r.missingDependency(gitea)).To(BeTrue())
-		Expect(readyReason()).To(Equal(reasonPrometheusOperatorMissing))
+		Expect(readyReason()).To(Equal(reasonPostgresOperatorMissing))
+		Expect(meta.FindStatusCondition(gitea.Status.Conditions, conditionCacheReady).Reason).
+			To(Equal(reasonValkeyOperatorMissing))
+	})
+
+	It("clears an installed operator's reason while waiting on another", func() {
+		Expect(r.missingDependency(gitea)).To(BeTrue())
+		serve(zalandoGVK)
+		serve(valkeyGVK)
+		Expect(r.missingDependency(gitea)).To(BeTrue())
+		Expect(readyReason()).To(Equal(reasonCertManagerMissing))
+		for _, t := range []string{conditionDatabaseReady, conditionCacheReady} {
+			c := meta.FindStatusCondition(gitea.Status.Conditions, t)
+			Expect(c).NotTo(BeNil(), t)
+			Expect(c.Reason).To(Equal("Provisioning"), t)
+		}
+	})
+
+	It("waits on cert-manager for spec.ingress.certificate", func() {
+		serve(zalandoGVK)
+		gitea.Spec = hyperv1.ForgeSpec{Ingress: hyperv1.IngressSpec{Certificate: &hyperv1.CertificateIssuerSpec{}}}
+		Expect(r.missingDependency(gitea)).To(BeTrue())
+		Expect(readyReason()).To(Equal(reasonCertManagerMissing))
+		Expect(meta.FindStatusCondition(gitea.Status.Conditions, conditionReady).Message).
+			To(ContainSubstring("spec.ingress.certificate"))
+
+		gitea.Spec.Ingress.ClassName = openShiftIngressClass
+		Expect(r.missingDependency(gitea)).To(BeFalse())
+	})
+
+	It("doesn't wait on the Prometheus operator, but reports it in MonitoringReady", func() {
+		serve(zalandoGVK)
+		serve(valkeyGVK)
+		serve(certificateGVK)
+		Expect(r.missingDependency(gitea)).To(BeFalse())
+		Expect(r.monitoringServed(gitea)).To(BeFalse())
+		c := meta.FindStatusCondition(gitea.Status.Conditions, conditionMonitoringReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Reason).To(Equal(reasonPrometheusOperatorMissing))
+		Expect(recorder.Events).To(Receive(ContainSubstring(reasonPrometheusOperatorMissing)))
+		Expect(r.monitoringServed(gitea)).To(BeFalse())
+		Expect(recorder.Events).NotTo(Receive())
 
 		serve(serviceMonitorGVK)
-		Expect(r.missingDependency(gitea)).To(BeFalse())
+		Expect(r.monitoringServed(gitea)).To(BeTrue())
+		Expect(meta.IsStatusConditionTrue(gitea.Status.Conditions, conditionMonitoringReady)).To(BeTrue())
+
+		gitea.Spec.Prometheus = false
+		Expect(r.monitoringServed(gitea)).To(BeFalse())
+		Expect(meta.FindStatusCondition(gitea.Status.Conditions, conditionMonitoringReady)).To(BeNil())
+	})
+
+	It("remembers a missing kind for a while with a kindCache", func() {
+		r.missingKinds = &kindCache{}
+		Expect(r.kindServed(zalandoGVK)).To(BeFalse())
+		serve(zalandoGVK)
+		Expect(r.kindServed(zalandoGVK)).To(BeFalse(), "still remembered as missing")
+		r.missingKinds.misses[zalandoGVK] = time.Now().Add(-missTTL)
+		Expect(r.kindServed(zalandoGVK)).To(BeTrue())
 	})
 
 	It("checks the Postgres operator of spec.postgres.provider", func() {
@@ -100,6 +161,11 @@ var _ = Describe("Forge dependencies", func() {
 		serve(zalandoGVK)
 		Expect(r.missingDependency(gitea)).To(BeTrue())
 		Expect(recorder.Events).To(Receive(ContainSubstring(reasonValkeyOperatorMissing)))
+		Expect(r.missingDependency(gitea)).To(BeTrue())
+		Expect(recorder.Events).NotTo(Receive())
+
+		// Another path rewriting Ready doesn't announce Valkey again.
+		markReady(gitea, false, reasonMigrating, "migrating")
 		Expect(r.missingDependency(gitea)).To(BeTrue())
 		Expect(recorder.Events).NotTo(Receive())
 

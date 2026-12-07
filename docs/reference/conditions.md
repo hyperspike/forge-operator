@@ -17,7 +17,11 @@ last edit yet.
 then API. Its reason is the first step still waiting, and `kubectl get forge`
 shows it in the `REASON` column. Before anything is provisioned, the operators
 the spec needs are checked in the order below; the first one missing is the
-reason, and the `Forge` carries on within a minute of it being installed.
+reason, and the `Forge` carries on within a minute of it being installed. A
+missing Postgres or Valkey operator is also shown on `DatabaseReady` or
+`CacheReady`, which return to `Provisioning` once it's installed. The
+Prometheus operator and the Gateway API don't hold the `Forge` up: they're
+reported on `MonitoringReady` and `GatewayReady`.
 
 | Condition | Status | Reason | Meaning |
 |-----------|--------|--------|---------|
@@ -25,8 +29,7 @@ reason, and the `Forge` carries on within a minute of it being installed.
 | | False | `Migrating` | A deprecated `Gitea` of the same name is moving its objects to this `Forge`; see [Moving from `Gitea` to `Forge`](../gitea/upgrading.md#moving-from-gitea-to-forge). |
 | | False | `PostgresOperatorMissing` | The CRD of `spec.postgres.provider`'s operator isn't installed. |
 | | False | `ValkeyOperatorMissing` | `spec.valkey` is set but the Valkey operator's CRD isn't installed. |
-| | False | `CertManagerMissing` | `spec.tls` is set but cert-manager's Certificate CRD isn't installed. |
-| | False | `PrometheusOperatorMissing` | `spec.prometheus` is set but the Prometheus operator's ServiceMonitor CRD isn't installed. |
+| | False | `CertManagerMissing` | `spec.tls` or `spec.ingress.certificate` is set but cert-manager's Certificate CRD isn't installed. |
 | | False | `DatabaseNotReady` | Waiting for Postgres. |
 | | False | `CacheNotReady` | Waiting for Valkey. |
 | | False | `ConfigInvalid` | `config` or `configFrom` can't be applied; see `ConfigReady`. |
@@ -39,6 +42,7 @@ reason, and the `Forge` carries on within a minute of it being installed.
 | `ConfigReady` | True / False | `Applied` / `ConfigInvalid` | `config`, `configFrom` and `indexer`. False names the missing Secret or key; the pod keeps its last good settings. |
 | `MailerReady` | True / False | `Configured` / `InvalidCredentials` | `spec.smtp`. False runs Gitea without mail until the Secret is fixed. |
 | `SigningReady` | True / False | `Configured` / `SigningKeyInvalid` | `spec.signing`. True names the identity and key the forge signs with. False names the problem; the pod keeps signing with the key it has, or doesn't sign until there is one. |
+| `MonitoringReady` | True / False | `Configured` / `PrometheusOperatorMissing` | `spec.prometheus`. False runs the forge and serves its metrics without ServiceMonitors until the Prometheus operator's CRD is installed. |
 | `GatewayReady` | True / False | `Accepted` / `Pending`, `GatewayAPIMissing`, … | `spec.gateway`: certificate issued, routes and BackendTLSPolicy accepted. Other reasons come from the Gateway's own route status. |
 | `ForgeVersionSupported` | True / False / Unknown | `Supported` / `UnsupportedVersion` / `UnknownVersion` | Whether `spec.image`'s tag is a supported release. Unknown for tags without a version, such as `latest`. |
 | `BackupScheduled` | True / False | `Scheduled` / `InvalidSchedule` | `spec.backup.schedule`. |
