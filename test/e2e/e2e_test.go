@@ -229,15 +229,19 @@ func forgeSpecs(ns, image string) {
 		}
 
 		By("signing in as the managed user")
-		code, body, err := getAs(base, "/api/v1/user", "demo", "e2e-Passw0rd!")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(code).To(Equal(http.StatusOK), body)
-		Expect(body).To(ContainSubstring(`"login":"demo"`))
+		Eventually(func(g Gomega) {
+			code, body, err := getAs(base, "/api/v1/user", "demo", "e2e-Passw0rd!")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(http.StatusOK), body)
+			g.Expect(body).To(ContainSubstring(`"login":"demo"`))
+		}, time.Minute, 5*time.Second).Should(Succeed())
 
 		By("seeing the org's repository through the team")
-		code, body, err = getAs(base, "/api/v1/repos/e2e-org/e2e-repo", "demo", "e2e-Passw0rd!")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(code).To(Equal(http.StatusOK), body)
+		Eventually(func(g Gomega) {
+			code, body, err := getAs(base, "/api/v1/repos/e2e-org/e2e-repo", "demo", "e2e-Passw0rd!")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(http.StatusOK), body)
+		}, time.Minute, 5*time.Second).Should(Succeed())
 
 		By("writing the user's token to a Secret")
 		token, err := secretValue(ns, "demo-ci-token", "token")
@@ -262,7 +266,10 @@ func forgeSpecs(ns, image string) {
 			return now
 		}, 5*time.Minute, 5*time.Second).ShouldNot(Or(Equal(uid), BeEmpty()))
 
-		Expect(waitReady(ns, forgeObj, 10*time.Minute)).To(Succeed())
+		// The Forge's Ready condition can still be the old pod's, so wait on
+		// the new pod itself before trusting it.
+		Expect(waitReady(ns, "pod/"+forgeName+"-0", 10*time.Minute)).To(Succeed())
+		Expect(waitReady(ns, forgeObj, 5*time.Minute)).To(Succeed())
 		Expect(waitReady(ns, authObj, 5*time.Minute)).To(Succeed())
 		Eventually(func() string {
 			s, _ := jsonpath(ns, authObj, `.status.conditions[?(@.type=="RestartPending")].status`)
