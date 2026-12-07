@@ -28,6 +28,10 @@ With the [Prometheus operator](https://prometheus-operator.dev) installed,
   CloudNativePG runs in every instance;
 - with `valkey`, turns on the Valkey operator's metrics for the cache.
 
+Without the Prometheus operator's ServiceMonitor CRD, the `Forge` waits
+with `Ready` False and reason `PrometheusOperatorMissing` until it's
+installed or `prometheus` is turned off.
+
 `prometheusLabels` are added to every ServiceMonitor, so your Prometheus's
 `serviceMonitorSelector` picks them up. Every series scraped for the forge,
 anvil and the database carries a `forge` label with the Forge's name, which

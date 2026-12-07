@@ -44,11 +44,10 @@ const (
 
 // Reasons for a Gitea's Ready condition being False.
 const (
-	reasonPostgresOperatorMissing = "PostgresOperatorMissing"
-	reasonDatabaseNotReady        = "DatabaseNotReady"
-	reasonCacheNotReady           = "CacheNotReady"
-	reasonInstanceNotReady        = "InstanceNotReady"
-	reasonAPIUnavailable          = "APIUnavailable"
+	reasonDatabaseNotReady = "DatabaseNotReady"
+	reasonCacheNotReady    = "CacheNotReady"
+	reasonInstanceNotReady = "InstanceNotReady"
+	reasonAPIUnavailable   = "APIUnavailable"
 )
 
 // markGitea records a condition on the Gitea's status in memory. Reconcile
@@ -155,13 +154,4 @@ func postgresName(gitea *hyperv1.Forge) string {
 		return gitea.Name + "-db"
 	}
 	return gitea.Name + "-" + gitea.Name
-}
-
-// postgresServed reports whether the CRD of the Gitea's Postgres provider is
-// installed.
-func (r *ForgeReconciler) postgresServed(gitea *hyperv1.Forge) bool {
-	if gitea.Spec.Postgres.Provider == Cnpg {
-		return kindServed(r.RESTMapper(), cnpgClusterGVK)
-	}
-	return kindServed(r.RESTMapper(), zalandoGVK)
 }

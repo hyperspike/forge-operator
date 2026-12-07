@@ -34,8 +34,10 @@ installs Zalando). With `TLS=1` it also creates `selfsigned` and
 `letsencrypt` ClusterIssuers from [`hack/issuer.yaml`](../hack/issuer.yaml).
 
 The operator doesn't need these to start: a `Forge` that asks for a missing
-one reports it in its conditions (for example `PostgresOperatorMissing` or
-`GatewayAPIMissing`) and carries on once it's installed.
+one reports it in its conditions (`PostgresOperatorMissing`,
+`ValkeyOperatorMissing`, `CertManagerMissing`, `PrometheusOperatorMissing`,
+or `GatewayAPIMissing` on `GatewayReady`), shown in the `REASON` column of
+`kubectl get forge`, and carries on once it's installed.
 
 ## Install with Helm
 

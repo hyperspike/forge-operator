@@ -250,13 +250,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	gitea.Status.Host = statusHost(gitea)
-	if !r.postgresServed(gitea) {
-		msg := fmt.Sprintf("spec.postgres.provider is %q, but its operator's CRD isn't installed", postgresProvider(gitea))
-		if c := meta.FindStatusCondition(gitea.Status.Conditions, conditionDatabaseReady); c == nil || c.Reason != reasonPostgresOperatorMissing {
-			r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, reasonPostgresOperatorMissing, "Database", "%s", msg)
-		}
-		markGitea(gitea, conditionDatabaseReady, metav1.ConditionFalse, reasonPostgresOperatorMissing, msg)
-		markReady(gitea, false, reasonPostgresOperatorMissing, msg)
+	if r.missingDependency(gitea) {
 		// Without the CRD there's nothing to watch; look again later.
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
@@ -2616,7 +2610,7 @@ func (r *ForgeReconciler) reconcileIngressCertificate(ctx context.Context, gitea
 	spec := publicCertificateSpec(gitea, c, host, ingressCertName(gitea))
 	err := r.upsertOwned(ctx, gitea, cert, "Certificate", nil, func() { cert.Spec = spec })
 	if meta.IsNoMatchError(err) {
-		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "CertManagerMissing", "Reconcile",
+		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, reasonCertManagerMissing, "Reconcile",
 			"spec.ingress.certificate is set but cert-manager's Certificate CRD is not installed")
 		return nil
 	}
@@ -2671,7 +2665,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if cnpgEnabled {
 		b = b.Owns(&cnpgv1.Cluster{})
 	}
-	if kindServed(mgr.GetRESTMapper(), valkeyv1.GroupVersion.WithKind("Valkey")) {
+	if kindServed(mgr.GetRESTMapper(), valkeyGVK) {
 		r.watched[kindValkey] = true
 		b = b.Owns(&valkeyv1.Valkey{})
 	}

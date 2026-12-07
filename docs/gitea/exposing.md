@@ -48,6 +48,8 @@ spec:
 its Service, so traffic between the ingress or Gateway and Gitea is
 encrypted. Valkey and runners use the same issuer and CA. It's a different
 certificate from the public one users see, so a private CA issuer suits it.
+Without cert-manager, the `Forge` waits with `Ready` False and reason
+`CertManagerMissing`.
 
 ## Gateway API
 

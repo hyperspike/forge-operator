@@ -159,6 +159,47 @@ var _ = Describe("Gitea Controller", func() {
 		}
 	})
 
+	It("reports spec.valkey without the Valkey operator instead of failing", func() {
+		// envtest doesn't install the Valkey CRD.
+		g := &hyperspikeiov1.Forge{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT},
+			Spec:       hyperspikeiov1.ForgeSpec{Valkey: true},
+		}
+		Expect(k8sClient.Create(ctx, g)).To(Succeed())
+
+		recorder := events.NewFakeRecorder(50)
+		// Postgres is provisioned first, so its events come before Valkey's.
+		drain := func() []string {
+			var got []string
+			for {
+				select {
+				case e := <-recorder.Events:
+					got = append(got, e)
+				default:
+					return got
+				}
+			}
+		}
+		r := &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: recorder}
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(time.Minute))
+		Expect(drain()).To(ContainElement(ContainSubstring(reasonValkeyOperatorMissing)))
+
+		g = mustGetGitea(ctx, key)
+		Expect(g.Status.Ready).To(BeFalse())
+		for _, t := range []string{conditionReady, conditionCacheReady} {
+			c := meta.FindStatusCondition(g.Status.Conditions, t)
+			Expect(c).NotTo(BeNil(), t)
+			Expect(c.Reason).To(Equal(reasonValkeyOperatorMissing), t)
+		}
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(drain()).NotTo(ContainElement(ContainSubstring(reasonValkeyOperatorMissing)),
+			"a missing operator isn't announced again")
+	})
+
 	// A Gitea being deleted is cleaned up without waiting on, or
 	// provisioning, its database: here no Postgresql is ever running.
 	Describe("deletion", func() {

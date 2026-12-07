@@ -14,20 +14,26 @@ last edit yet.
 ## Forge
 
 `Ready` follows the instance's start-up: database, then cache, then pod,
-then API. Its reason is the first step still waiting.
+then API. Its reason is the first step still waiting, and `kubectl get forge`
+shows it in the `REASON` column. Before anything is provisioned, the operators
+the spec needs are checked in the order below; the first one missing is the
+reason, and the `Forge` carries on within a minute of it being installed.
 
 | Condition | Status | Reason | Meaning |
 |-----------|--------|--------|---------|
 | `Ready` | True | `Available` | Gitea's API answers. |
 | | False | `Migrating` | A deprecated `Gitea` of the same name is moving its objects to this `Forge`; see [Moving from `Gitea` to `Forge`](../gitea/upgrading.md#moving-from-gitea-to-forge). |
-| | False | `PostgresOperatorMissing` | The provider's CRDs aren't installed. |
+| | False | `PostgresOperatorMissing` | The CRD of `spec.postgres.provider`'s operator isn't installed. |
+| | False | `ValkeyOperatorMissing` | `spec.valkey` is set but the Valkey operator's CRD isn't installed. |
+| | False | `CertManagerMissing` | `spec.tls` is set but cert-manager's Certificate CRD isn't installed. |
+| | False | `PrometheusOperatorMissing` | `spec.prometheus` is set but the Prometheus operator's ServiceMonitor CRD isn't installed. |
 | | False | `DatabaseNotReady` | Waiting for Postgres. |
 | | False | `CacheNotReady` | Waiting for Valkey. |
 | | False | `ConfigInvalid` | `config` or `configFrom` can't be applied; see `ConfigReady`. |
 | | False | `InstanceNotReady` | Waiting for the Gitea pod. |
 | | False | `APIUnavailable` | The pod is up but the API doesn't answer yet. |
 | `DatabaseReady` | True / False | `Running` / `Provisioning`, `PostgresOperatorMissing` | The Postgres cluster. |
-| `CacheReady` | True / False | `Running` / `Provisioning` | Valkey, with `spec.valkey`. |
+| `CacheReady` | True / False | `Running` / `Provisioning`, `ValkeyOperatorMissing` | Valkey, with `spec.valkey`. |
 | `InstanceReady` | True / False | `PodReady` / `PodNotReady` | The Gitea pod. |
 | `ApiToken` | True | `Provisioned` | The admin API token is in `<name>-admin`. |
 | `ConfigReady` | True / False | `Applied` / `ConfigInvalid` | `config`, `configFrom` and `indexer`. False names the missing Secret or key; the pod keeps its last good settings. |
