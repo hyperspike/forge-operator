@@ -146,6 +146,10 @@ type ForgeReconciler struct {
 	// watch, whose status changes then requeue their Gitea. One whose CRD
 	// was installed after the operator started isn't watched, and is polled.
 	watched map[string]bool
+	// missingKinds remembers the CRDs found not installed for a while, so
+	// Forges waiting on an operator don't send the API server discovery
+	// requests on every reconcile. Nil, as in tests, checks every time.
+	missingKinds *kindCache
 }
 
 // pollUnlessWatched is the result for waiting on a kind: nothing when the
@@ -250,16 +254,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	gitea.Status.Host = statusHost(gitea)
-	if !r.postgresServed(gitea) {
-		msg := fmt.Sprintf("spec.postgres.provider is %q, but its operator's CRD isn't installed", postgresProvider(gitea))
-		if c := meta.FindStatusCondition(gitea.Status.Conditions, conditionDatabaseReady); c == nil || c.Reason != reasonPostgresOperatorMissing {
-			r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, reasonPostgresOperatorMissing, "Database", "%s", msg)
-		}
-		markGitea(gitea, conditionDatabaseReady, metav1.ConditionFalse, reasonPostgresOperatorMissing, msg)
-		markReady(gitea, false, reasonPostgresOperatorMissing, msg)
+	if r.missingDependency(gitea) {
 		// Without the CRD there's nothing to watch; look again later.
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
+	monitoring := r.monitoringServed(gitea)
 	if gitea.Spec.Postgres.Provider == Cnpg {
 		if err := r.upsertCNPG(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
@@ -269,10 +268,12 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 			return ctrl.Result{}, err
 		}
 	}
-	if gitea.Spec.Prometheus {
+	if monitoring {
 		if err := r.upsertServiceMonitorPG(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if gitea.Spec.Prometheus {
 		if err := r.upsertMetricsServicePG(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -338,10 +339,12 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	observeObjectKey(gitea, object.created)
 	access, secret := object.access, object.secret
 
-	if gitea.Spec.Prometheus {
+	if monitoring {
 		if err := r.upsertServiceMonitor(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if gitea.Spec.Prometheus {
 		if err := r.upsertMetricsService(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -2606,7 +2609,7 @@ func ingressCertName(gitea *hyperv1.Forge) string {
 func (r *ForgeReconciler) reconcileIngressCertificate(ctx context.Context, gitea *hyperv1.Forge) error {
 	cert := &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: ingressCertName(gitea), Namespace: gitea.Namespace}}
 	c := gitea.Spec.Ingress.Certificate
-	if gitea.Spec.Gateway != nil || c == nil || gitea.Spec.Ingress.ClassName == openShiftIngressClass {
+	if !ingressCertificateWanted(gitea) {
 		return r.deleteControlled(ctx, gitea, cert, "Certificate")
 	}
 	host := gitea.Spec.Ingress.Host
@@ -2614,13 +2617,9 @@ func (r *ForgeReconciler) reconcileIngressCertificate(ctx context.Context, gitea
 		host = externalHost(gitea)
 	}
 	spec := publicCertificateSpec(gitea, c, host, ingressCertName(gitea))
-	err := r.upsertOwned(ctx, gitea, cert, "Certificate", nil, func() { cert.Spec = spec })
-	if meta.IsNoMatchError(err) {
-		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "CertManagerMissing", "Reconcile",
-			"spec.ingress.certificate is set but cert-manager's Certificate CRD is not installed")
-		return nil
-	}
-	return err
+	// cert-manager being installed is checked with the Forge's other
+	// dependencies, which report it missing in Ready.
+	return r.upsertOwned(ctx, gitea, cert, "Certificate", nil, func() { cert.Spec = spec })
 }
 
 // deleteGiteaIngress deletes the Ingress the operator created, if any.
@@ -2647,6 +2646,7 @@ func (r *ForgeReconciler) deleteGiteaIngress(ctx context.Context, gitea *hyperv1
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.missingKinds = &kindCache{}
 	// Watches need the Postgres operators' CRDs. Without either the
 	// operator still runs, so Users, Orgs and the rest keep working, and a
 	// Gitea reports PostgresOperatorMissing until its provider's CRD is
@@ -2671,7 +2671,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if cnpgEnabled {
 		b = b.Owns(&cnpgv1.Cluster{})
 	}
-	if kindServed(mgr.GetRESTMapper(), valkeyv1.GroupVersion.WithKind("Valkey")) {
+	if kindServed(mgr.GetRESTMapper(), valkeyGVK) {
 		r.watched[kindValkey] = true
 		b = b.Owns(&valkeyv1.Valkey{})
 	}

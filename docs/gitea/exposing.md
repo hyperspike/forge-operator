@@ -25,7 +25,8 @@ spec:
 
 The Ingress `<name>` serves `host` with TLS from the Secret
 `<name>-ingress-tls`. With `certificate`, the operator has cert-manager issue
-it; without, the Secret is yours to provide, by creating it or through
+it, and without cert-manager the `Forge` waits with `Ready` False and reason
+`CertManagerMissing`; without `certificate`, the Secret is yours to provide, by creating it or through
 cert-manager's ingress-shim annotations (`cert-manager.io/cluster-issuer`).
 Use one or the other: both would write the same Certificate. Annotations you
 add with `kubectl` are kept; the ones in the spec are applied on top.
@@ -48,6 +49,8 @@ spec:
 its Service, so traffic between the ingress or Gateway and Gitea is
 encrypted. Valkey and runners use the same issuer and CA. It's a different
 certificate from the public one users see, so a private CA issuer suits it.
+Without cert-manager, the `Forge` waits with `Ready` False and reason
+`CertManagerMissing`.
 
 ## Gateway API
 

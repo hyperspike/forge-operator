@@ -16,12 +16,14 @@
 
 ## The Gitea never becomes Ready
 
-Follow `Ready`'s reason:
+Follow `Ready`'s reason, the `REASON` column of `kubectl get forge`:
 
 | Reason | Check |
 |--------|-------|
 | `PostgresOperatorMissing` | Install the operator for `spec.postgres.provider` (Zalando by default). |
 | `DatabaseNotReady` | `kubectl get postgresql,cluster.postgresql.cnpg.io`, and the Postgres operator's log. Pending pods usually mean no default StorageClass. |
+| `ValkeyOperatorMissing` | Install the [Valkey operator](https://github.com/hyperspike/valkey-operator), or turn `spec.valkey` off. |
+| `CertManagerMissing` | Install [cert-manager](https://cert-manager.io), or turn `spec.tls` and `spec.ingress.certificate` off. |
 | `CacheNotReady` | `kubectl get valkey`, and the Valkey operator. |
 | `ConfigInvalid` | `ConfigReady`'s message names the missing Secret or key. |
 | `InstanceNotReady` | `kubectl describe pod <name>-0`: image pulls, scheduling, a failing init container. |

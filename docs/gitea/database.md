@@ -52,7 +52,9 @@ caches in memory and keeps sessions and queues in the database, which is
 fine for a single pod. With `spec.tls`, Valkey serves TLS from the same
 issuer, and with `spec.prometheus` it gets ServiceMonitors too.
 
-`CacheReady` reports Valkey's state. Turning Valkey off rolls Gitea back
+`CacheReady` reports Valkey's state; without the Valkey operator's CRD it
+is False with reason `ValkeyOperatorMissing`, and the forge continues once
+the operator is installed. Turning Valkey off rolls Gitea back
 onto memory and the database, which signs everyone out, and deletes the
 Valkey cluster the operator created.
 
