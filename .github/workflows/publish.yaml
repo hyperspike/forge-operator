@@ -20,8 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref_type == 'tag'
     steps:
+    # A release candidate (v1.2.3-rc.1), tagged to run the e2e suite against
+    # before the release, is a pre-release so it never becomes Latest.
     - run: |
-        gh release create ${{ github.ref_name }} --title "Release ${{ github.ref_name }}" --generate-notes -R $GITHUB_REPOSITORY
+        pre=""
+        case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+        gh release create "$GITHUB_REF_NAME" --title "Release $GITHUB_REF_NAME" --generate-notes $pre -R "$GITHUB_REPOSITORY"
       env:
         GH_TOKEN: ${{ github.token }}
   upload-assets:

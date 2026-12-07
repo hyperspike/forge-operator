@@ -32,7 +32,7 @@ Makefile on demand. `make help` lists every target.
 make                    # manifests, generate, fmt, vet, then build ./manager
 make test               # envtest and unit tests, writes cover.out
 make test-integration   # controllers against Gitea, Forgejo and object stores in containers
-make test-e2e           # end-to-end against a cluster
+make test-e2e           # end-to-end against a local cluster, by hand (see below)
 make lint               # golangci-lint, with kube-api-linter for api/
 make scan-gosec         # gosec
 make cloudscan          # trivy over the cloud resources the operator creates
@@ -82,6 +82,48 @@ A build without `VERSION=` is a development build, whose instances use the
 `anvil:latest` sidecar. `make minikube-destroy` removes the cluster.
 `make aws` / `make gcp` (with `quickstart-aws` / `quickstart-gcp`) stand up
 EKS or GKE clusters with OpenTofu.
+
+## End-to-end tests
+
+`make test-e2e` runs a Gitea and a Forgejo for real on the cluster from
+`make minikube`, with the operator already installed (above). Each forge
+gets its own namespace and the smallest useful setup: the forge pod (forge
+and anvil), Zalando Postgres and the operator, so 3 pods and 4 containers.
+It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
+
+- the Forge becomes Ready, with anvil in the forge pod
+- the admin, and a user the operator manages, can sign in to the API
+- a User, Org and Repo are created and the user's token lands in its Secret
+- anvil adds an `Auth` login source, and restarts the forge when the
+  source's scopes change
+
+A run takes about 15–30 minutes. That is too heavy for CI's runners, so CI
+doesn't run it. It is run by hand, and at least once before every release.
+
+```sh
+make test-e2e                    # both forges
+make test-e2e E2E_FOCUS=forgejo  # one of them: gitea or forgejo
+make test-e2e E2E_KEEP=1         # leave the e2e-gitea and e2e-forgejo namespaces
+```
+
+The suite creates and deletes namespaces, so it refuses any kubeconfig
+context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
+`E2E_GITEA_IMAGE` and `E2E_FORGEJO_IMAGE` pick the forge images.
+
+## Releasing
+
+1. Tag a release candidate from `main`, e.g. `v1.2.3-rc.1`. It publishes the
+   operator and anvil images, `install.yaml` and the chart, as a GitHub
+   pre-release. Its images are tagged with the candidate's version only,
+   never `latest`.
+2. Install the candidate on a fresh `make minikube` cluster:
+   `kubectl apply -f https://github.com/hyperspike/forge-operator/releases/download/v1.2.3-rc.1/install.yaml`.
+3. Run `make test-e2e` from the tagged commit. Fix any failures and tag the
+   next candidate.
+4. Tag `v1.2.3` on the same commit as the candidate that passed.
+
+A development build (no `VERSION=`) runs the last release's `anvil:latest`.
+Only a tagged candidate tests the operator and anvil together as they ship.
 
 ## Deploying from source
 

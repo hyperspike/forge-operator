@@ -18,105 +18,255 @@ package e2e
 
 import (
 	"fmt"
-	"os/exec"
+	"net/http"
+	"os"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	"hyperspike.io/forge-operator/test/utils"
 )
 
-const namespace = "forge-operator-system"
+// forgeName is the Forge each flavour creates, in its own namespace.
+const forgeName = "e2e"
 
-var _ = Describe("controller", Ordered, func() {
+// The operator's resources by their full names, so kubectl can't confuse
+// them with another CRD of the same kind on the cluster.
+const (
+	forges   = "forges.hyperspike.io"
+	users    = "users.hyperspike.io"
+	orgs     = "orgs.hyperspike.io"
+	repos    = "repos.hyperspike.io"
+	auths    = "auths.hyperspike.io"
+	forgeObj = forges + "/" + forgeName
+	authObj  = auths + "/github"
+)
+
+// forgejoImage is the Forgejo the suite runs, the one ../../gitea.yaml uses
+// unless E2E_FORGEJO_IMAGE overrides it.
+const forgejoImage = "codeberg.org/forgejo/forgejo:17.0.2"
+
+// slimForge is the smallest useful Forge: the forge pod (forge and anvil),
+// Zalando Postgres and the operator, three pods and four containers. No
+// Valkey, TLS, Prometheus, Ingress or NetworkPolicies, so the cluster needs
+// only the Postgres operator make minikube installs.
+func slimForge(image string) string {
+	m := fmt.Sprintf(`apiVersion: hyperspike.io/v1
+kind: Forge
+metadata:
+  name: %s
+spec:
+  valkey: false
+  tls: false
+  prometheus: false
+`, forgeName)
+	if image != "" {
+		m += "  image: " + image + "\n"
+	}
+	return m
+}
+
+// resources are the User, Org, Repo and their Secret, adapted from
+// config/samples.
+const resources = `apiVersion: v1
+kind: Secret
+metadata:
+  name: demo-password
+type: Opaque
+stringData:
+  password: e2e-Passw0rd!
+---
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: demo
+spec:
+  email: demo@e2e.local
+  password:
+    name: demo-password
+    key: password
+  tokens:
+  - name: ci
+    scopes: [read:repository]
+  instance:
+    name: e2e
+---
+apiVersion: hyperspike.io/v1
+kind: Org
+metadata:
+  name: e2e-org
+spec:
+  description: e2e test org
+  instance:
+    name: e2e
+  teams:
+  - name: maintainers
+    permission: write
+    includeAllRepos: true
+    members: [demo]
+---
+apiVersion: hyperspike.io/v1
+kind: Repo
+metadata:
+  name: e2e-repo
+spec:
+  private: true
+  auto_init: true
+  org:
+    name: e2e-org
+`
+
+// auth is a GitHub login source: a built-in provider, so the forge doesn't
+// fetch a discovery document at startup and the cluster needs no network
+// access to an identity provider.
+func auth(scopes string) string {
+	return fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: e2e-oauth
+type: Opaque
+stringData:
+  client-id: e2e-client
+  client-secret: e2e-secret
+---
+apiVersion: hyperspike.io/v1
+kind: Auth
+metadata:
+  name: github
+spec:
+  provider: github
+  clientID:
+    name: e2e-oauth
+    key: client-id
+  clientSecret:
+    name: e2e-oauth
+    key: client-secret
+  scopes: [%s]
+  instance:
+    name: e2e
+`, scopes)
+}
+
+var _ = Describe("Gitea", Ordered, Label("gitea"), func() {
+	forgeSpecs("e2e-gitea", os.Getenv("E2E_GITEA_IMAGE"))
+})
+
+var _ = Describe("Forgejo", Ordered, Label("forgejo"), func() {
+	img := os.Getenv("E2E_FORGEJO_IMAGE")
+	if img == "" {
+		img = forgejoImage
+	}
+	forgeSpecs("e2e-forgejo", img)
+})
+
+// forgeSpecs runs a forge from start to finish in its own namespace: it comes
+// up, the admin and a managed user can sign in, the User, Org and Repo
+// controllers create what they describe, and anvil adds a login source and
+// restarts the forge when the source's settings change.
+func forgeSpecs(ns, image string) {
+	var base string
+	var stopForward func()
+
 	BeforeAll(func() {
-		By("installing prometheus operator")
-		Expect(utils.InstallPrometheusOperator()).To(Succeed())
-
-		By("installing the cert-manager")
-		Expect(utils.InstallCertManager()).To(Succeed())
-
-		By("creating manager namespace")
-		cmd := exec.Command("kubectl", "create", "ns", namespace)
-		_, _ = utils.Run(cmd)
+		// A namespace left by E2E_KEEP or a failed run goes the way AfterAll
+		// removes one: the managed resources first, while their forge can
+		// still answer their finalizers.
+		if _, err := kubectl("get", "namespace", ns); err == nil {
+			cleanup(ns)
+		}
+		_, err := kubectl("create", "namespace", ns)
+		Expect(err).NotTo(HaveOccurred(), "namespace %s is still there; is it stuck terminating?", ns)
 	})
 
 	AfterAll(func() {
-		By("uninstalling the Prometheus manager bundle")
-		utils.UninstallPrometheusOperator()
-
-		By("uninstalling the cert-manager bundle")
-		utils.UninstallCertManager()
-
-		By("removing manager namespace")
-		cmd := exec.Command("kubectl", "delete", "ns", namespace)
-		_, _ = utils.Run(cmd)
+		if stopForward != nil {
+			stopForward()
+		}
+		if keep() {
+			_, _ = fmt.Fprintf(GinkgoWriter, "E2E_KEEP is set: leaving namespace %s\n", ns)
+			return
+		}
+		cleanup(ns)
 	})
 
-	Context("Operator", func() {
-		It("should run successfully", func() {
-			var controllerPodName string
-			var err error
-
-			// projectimage stores the name of the image used in the example
-			var projectimage = "example.com/forge-operator:v0.0.1"
-
-			By("building the manager(Operator) image")
-			cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
-			_, err = utils.Run(cmd)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-
-			By("loading the the manager(Operator) image on Kind")
-			err = utils.LoadImageToKindClusterWithName(projectimage)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-
-			By("installing CRDs")
-			cmd = exec.Command("make", "install")
-			_, err = utils.Run(cmd)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-
-			By("deploying the controller-manager")
-			cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectimage))
-			_, err = utils.Run(cmd)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-
-			By("validating that the controller-manager pod is running as expected")
-			verifyControllerUp := func() error {
-				// Get pod name
-
-				cmd = exec.Command("kubectl", "get",
-					"pods", "-l", "control-plane=controller-manager",
-					"-o", "go-template={{ range .items }}"+
-						"{{ if not .metadata.deletionTimestamp }}"+
-						"{{ .metadata.name }}"+
-						"{{ \"\\n\" }}{{ end }}{{ end }}",
-					"-n", namespace,
-				)
-
-				podOutput, err := utils.Run(cmd)
-				ExpectWithOffset(2, err).NotTo(HaveOccurred())
-				podNames := utils.GetNonEmptyLines(string(podOutput))
-				if len(podNames) != 1 {
-					return fmt.Errorf("expect 1 controller pods running, but got %d", len(podNames))
-				}
-				controllerPodName = podNames[0]
-				ExpectWithOffset(2, controllerPodName).Should(ContainSubstring("controller-manager"))
-
-				// Validate pod status
-				cmd = exec.Command("kubectl", "get",
-					"pods", controllerPodName, "-o", "jsonpath={.status.phase}",
-					"-n", namespace,
-				)
-				status, err := utils.Run(cmd)
-				ExpectWithOffset(2, err).NotTo(HaveOccurred())
-				if string(status) != "Running" {
-					return fmt.Errorf("controller pod in %s status", status)
-				}
-				return nil
-			}
-			EventuallyWithOffset(1, verifyControllerUp, time.Minute, time.Second).Should(Succeed())
-
-		})
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			dumpNamespace(ns)
+		}
 	})
-})
+
+	It("becomes Ready", func() {
+		Expect(apply(ns, slimForge(image))).To(Succeed())
+		Expect(waitReady(ns, forgeObj, 15*time.Minute)).To(Succeed())
+
+		By("running the forge and anvil in one pod")
+		containers, err := jsonpath(ns, "pod/"+forgeName+"-0", ".spec.containers[*].name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(containers).To(ContainSubstring("anvil"))
+	})
+
+	It("lets the admin sign in to the API", func() {
+		var err error
+		base, stopForward, err = portForward(ns, forgeName, 80)
+		Expect(err).NotTo(HaveOccurred())
+
+		user, err := secretValue(ns, forgeName+"-admin", "username")
+		Expect(err).NotTo(HaveOccurred())
+		password, err := secretValue(ns, forgeName+"-admin", "password")
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func(g Gomega) {
+			code, body, err := getAs(base, "/api/v1/user", user, password)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(http.StatusOK), body)
+			g.Expect(body).To(ContainSubstring(`"is_admin":true`))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+	})
+
+	It("creates a User, Org and Repo", func() {
+		Expect(apply(ns, resources)).To(Succeed())
+		for _, obj := range []string{users + "/demo", orgs + "/e2e-org", repos + "/e2e-repo"} {
+			Expect(waitReady(ns, obj, 5*time.Minute)).To(Succeed(), obj)
+		}
+
+		By("signing in as the managed user")
+		code, body, err := getAs(base, "/api/v1/user", "demo", "e2e-Passw0rd!")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK), body)
+		Expect(body).To(ContainSubstring(`"login":"demo"`))
+
+		By("seeing the org's repository through the team")
+		code, body, err = getAs(base, "/api/v1/repos/e2e-org/e2e-repo", "demo", "e2e-Passw0rd!")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK), body)
+
+		By("writing the user's token to a Secret")
+		token, err := secretValue(ns, "demo-ci-token", "token")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(token).NotTo(BeEmpty())
+	})
+
+	It("adds a login source through anvil and restarts the forge when it changes", func() {
+		Expect(apply(ns, auth("read:user"))).To(Succeed())
+		Expect(waitReady(ns, authObj, 5*time.Minute)).To(Succeed())
+		id, err := jsonpath(ns, authObj, ".status.sourceID")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(id).NotTo(BeEmpty())
+
+		uid, err := jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("changing the scopes, which the forge only reads at startup")
+		Expect(apply(ns, auth("read:user, user:email"))).To(Succeed())
+		Eventually(func() string {
+			now, _ := jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+			return now
+		}, 5*time.Minute, 5*time.Second).ShouldNot(Or(Equal(uid), BeEmpty()))
+
+		Expect(waitReady(ns, forgeObj, 10*time.Minute)).To(Succeed())
+		Expect(waitReady(ns, authObj, 5*time.Minute)).To(Succeed())
+		Eventually(func() string {
+			s, _ := jsonpath(ns, authObj, `.status.conditions[?(@.type=="RestartPending")].status`)
+			return s
+		}, 5*time.Minute, 5*time.Second).Should(BeEmpty())
+	})
+}

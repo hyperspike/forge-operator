@@ -61,7 +61,9 @@ See `README.md` for the user-facing overview.
   (gcs) and Azurite (azure backup tokens), via testcontainers-go and
   envtest. `internal/client.ServiceURL`, `GCPIAMOptions`, `GCPKMSOptions`
   and `AzureSettings` are the seams that point the code at them.
-- `test/e2e/` — end-to-end suite, excluded from `make test`.
+- `test/e2e/` — end-to-end suite against the `make minikube` cluster with
+  the operator installed. Run by hand (`make test-e2e`) and before every
+  release, never in CI; see `docs/development.md`.
 - `docs/` — user documentation, indexed from `docs/README.md`: guides per
   feature under `docs/gitea/` and `docs/resources/`, cloud permissions in
   `docs/object-storage/`. `docs/reference/api.md` is generated from the

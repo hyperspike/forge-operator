@@ -91,10 +91,14 @@ test: manifests generate fmt vet envtest ## Run tests.
 test-integration: manifests generate envtest ## Run the integration tests against containerised forges and object stores.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" $(GO) test -tags integration ./test/integration/ -timeout 30m -v -ginkgo.v
 
-# Utilize Kind or modify the e2e tests to load the image locally, enabling compatibility with other vendors.
-.PHONY: test-e2e  # Run the e2e tests against a Kind k8s instance that is spun up.
-test-e2e:
-	$Q$(GO) test ./test/e2e/ -v -ginkgo.v
+# The e2e suite runs Gitea and Forgejo for real on the current kubeconfig
+# context, which must be make minikube's (or E2E_CONTEXT), with the operator
+# already installed. It's too heavy for CI: run it by hand, and before every
+# release (docs/development.md). E2E_FOCUS=gitea or forgejo runs one forge;
+# E2E_KEEP=1 leaves the test namespaces for a look afterwards.
+.PHONY: test-e2e
+test-e2e: ## Run the e2e tests against the operator installed on the current cluster.
+	$(GO) test ./test/e2e/ -timeout 60m -v -ginkgo.v $(if $(E2E_FOCUS),-ginkgo.label-filter=$(E2E_FOCUS))
 
 .PHONY: lint lint-fix
 lint: golangci-lint ## Run golangci-lint linter
