@@ -108,16 +108,19 @@ func setLogger(opts *zap.Options) {
 }
 
 func Run(b backend.Backend) {
-	// The subcommands below run before flags are parsed; they log JSON too.
-	setLogger(&zap.Options{})
 	// "manager restore" restores a backup and exits; the operator runs it as
-	// an init container of a Gitea created with spec.restore.
+	// an init container of a Gitea created with spec.restore. The subcommands
+	// run before flags are parsed, so they set the logger with defaults
+	// (JSON) themselves: controller-runtime keeps only the first logger it is
+	// given, so the manager path below must set it just once, after parsing.
 	if len(os.Args) > 1 && os.Args[1] == restoreCommand {
+		setLogger(&zap.Options{})
 		os.Exit(runRestore(b))
 	}
 	// The init subcommands prepare the pod before the forge starts; see
 	// init.go.
 	if len(os.Args) > 1 && initCommands[os.Args[1]] != nil {
+		setLogger(&zap.Options{})
 		os.Exit(runInit(os.Args[1], b))
 	}
 	var metricsAddr string
