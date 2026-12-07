@@ -59,7 +59,7 @@ make generate   # Regenerates DeepCopy methods
 
 ```bash
 make test        # Unit tests (excludes e2e)
-make test-e2e    # End-to-end tests in test/e2e/
+make test-e2e    # End-to-end tests in test/e2e/, by hand against make minikube
 make lint        # golangci-lint
 ```
 
