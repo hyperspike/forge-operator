@@ -57,7 +57,6 @@ data:
 		--set cluster.name=$name \
 		--set cluster.id=$clusterid \
 		--set externalIPs.enabled=true \
-		--set enableCiliumEndpointSlice=true \
 		--set ipam.operator.clusterPoolIPv4PodCIDRList=$podcidr  \
 		--set ipv4NativeRoutingCIDR=10.0.0.0/8 \
 		--set routingMode="native" \
@@ -66,18 +65,11 @@ data:
 		--set socketLB.enabled=true \
 		--set kubeProxyReplacement=true \
 		--set k8sServiceHost=$(minikube ip -p $name) \
-		--set hubble.relay.enabled=true \
-		--set hubble.peerService.clusterDomain=cluster.$name \
-		--set hubble.ui.enabled=true \
-		--set hubble.metrics.enableOpenMetrics=true \
-		--set hubble.metrics.enabled="{dns,drop,tcp,flow,port-distribution,icmp,httpV2:exemplars=true;labelsContext=source_ip\,source_namespace\,source_workload\,destination_ip\,destination_namespace\,destination_workload\,traffic_direction}" \
 		--set ingressController.enabled=true \
 		--set ingressController.loadbalancerMode=dedicated \
 		--set ingressController.secretsNamespace.name=kube-system \
 		--set ingressController.secretsNamespace.create=false \
 		--set localRedirectPolicy=true \
-		--set l2announcements.enabled=true \
-		--set l2podAnnouncements.enabled=true \
 		--set loadBalancer.l7.backend=envoy \
 		--set-string extraConfig.enable-envoy-config=true \
 		--set socketLB.hostNamespaceOnly=true \
@@ -86,24 +78,7 @@ data:
 		--set bgpControlPlane.enabled=true \
 		--set endpointRoutes.enabled=true \
 		--set nodePort.enabled=true \
-		--set authentication.enabled=true \
-		--set authentication.mutual.spire.enabled=true \
-		--set authentication.mutual.spire.install.enabled=true \
-		--set authentication.mutual.spire.serverAddress=spire-server.cilium-spire.svc.cluster.$name:8081 \
 		--set k8sServicePort=8443 >> .cni-$name.yaml
-		#--set tunnel=disabled \
-		#--set tunnelProtocol="" \
-		#--set endpointStatus.enabled=true \
-		#--set endpointStatus.status=policy \
-		#--set clustermesh.useAPIServer=true \
-		#--set clustermesh.config.enabled=true \
-		#--set encryption.enabled=true \
-		#--set encryption.type=wireguard \
-		#--set encryption.nodeEncryption=true \
-		#--set encryption.wireguard.userspaceFallback=true \
-		#--set clustermesh.config.domain=$name.mesh.cilium.io \
-		#--set clustermesh.apiserver.kvstoremesh.enabled=true \
-		#--set clustermesh.apiserver.replicas=3 \
 	minikube kubectl  -p $name --  apply -f .cni-$name.yaml
 	minikube node add -p $name
 	minikube node add -p $name
