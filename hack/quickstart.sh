@@ -13,7 +13,7 @@ else
 fi
 if [ ! -z ${VALKEY} ]; then
 	LATEST=$(curl -sL https://api.github.com/repos/hyperspike/valkey-operator/releases/latest | jq -cr .tag_name)
-	curl -sL https://github.com/hyperspike/valkey-operator/releases/download/$LATEST/install.yaml | kubectl create --server-side -f -
+	curl -sL https://github.com/hyperspike/valkey-operator/releases/download/$LATEST/install.yaml | kubectl create -f -
 fi
 if [ ! -z ${TLS} ]; then
 	LATEST=$(curl -sL https://api.github.com/repos/cert-manager/cert-manager/releases/latest | jq -cr .tag_name)
@@ -33,7 +33,7 @@ if [ ! -z ${TLS} ]; then
 fi
 if [ ! -z ${PROMETHEUS} ]; then
 	LATEST=$(curl -sL https://api.github.com/repos/prometheus-operator/prometheus-operator/releases/latest | jq -cr .tag_name)
-	curl -sL https://github.com/prometheus-operator/prometheus-operator/releases/download/${LATEST}/bundle.yaml | kubectl create --server-side -f -
+	curl -sL https://github.com/prometheus-operator/prometheus-operator/releases/download/${LATEST}/bundle.yaml | kubectl create -f -
 	kubectl apply --server-side -f $SCRIPT_DIR/prometheus.yaml
 fi
 
