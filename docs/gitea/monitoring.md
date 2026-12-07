@@ -87,6 +87,16 @@ metrics](#the-operators-metrics)); `ForgeNotReady`, `ForgeResourceNotReady`
 and `ForgeBackupLate` [alert](#dashboards-and-alerts) on them. The reason
 and message stay in the condition, which `kubectl describe` shows.
 
+## Logs
+
+The operator and the `anvil` sidecar log JSON, one object per line. The
+forge container logs Gitea's or Forgejo's own text format, since neither
+can write JSON:
+
+```sh
+kubectl logs <name>-0 -c anvil
+```
+
 ## The operator's metrics
 
 The manager serves controller-runtime metrics (reconcile counts, errors and
