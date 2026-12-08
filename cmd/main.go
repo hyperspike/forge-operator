@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -245,17 +246,7 @@ func main() {
 	// The OLM bundle does ship them, and OLM owns them there, so the bundle
 	// turns this off rather than have two managers apply the same CRDs.
 	if installCRDs {
-		// A client without the cache, which hasn't started yet.
-		crdClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
-		if err != nil {
-			setupLog.Error(err, "unable to create a client for CRDs")
-			os.Exit(1)
-		}
-		crdCtx := ctrl.LoggerInto(context.Background(), setupLog)
-		if err := crds.Apply(crdCtx, crdClient, controller.ReleaseVersion()); err != nil {
-			setupLog.Error(err, "unable to apply CRDs")
-			os.Exit(1)
-		}
+		mustInstallCRDs(mgr.GetConfig())
 	}
 
 	var webhookHost string
@@ -404,6 +395,21 @@ func main() {
 func mustSetImageRegistry(registry string) {
 	if err := controller.SetImageRegistry(registry); err != nil {
 		setupLog.Error(err, "invalid --image-registry")
+		os.Exit(1)
+	}
+}
+
+// mustInstallCRDs applies the operator's CRDs, or exits.
+func mustInstallCRDs(cfg *rest.Config) {
+	// A client without the cache, which hasn't started yet.
+	crdClient, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		setupLog.Error(err, "unable to create a client for CRDs")
+		os.Exit(1)
+	}
+	crdCtx := ctrl.LoggerInto(context.Background(), setupLog)
+	if err := crds.Apply(crdCtx, crdClient, controller.ReleaseVersion()); err != nil {
+		setupLog.Error(err, "unable to apply CRDs")
 		os.Exit(1)
 	}
 }

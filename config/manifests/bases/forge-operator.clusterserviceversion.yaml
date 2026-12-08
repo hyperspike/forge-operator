@@ -131,6 +131,7 @@ spec:
     url: https://github.com/hyperspike/forge-operator/tree/main/docs
   maintainers:
   - name: Hyperspike
+    email: dan@hyperspike.io
   maturity: alpha
   minKubeVersion: 1.29.0
   provider:

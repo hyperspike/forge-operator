@@ -20,8 +20,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: 1.27
-      # With OperatorHub's rules as well as OLM's.
+      # With OperatorHub's rules as well as OLM's. The validator takes
+      # version 0.0.0 for an unset one, so the check uses 0.0.1.
       - name: Generate and validate the bundle
         run: |
-          make bundle VERSION=v0.0.0 IMG=ghcr.io/${{ github.repository }}:latest \
+          make bundle VERSION=v0.0.1 IMG=ghcr.io/${{ github.repository }}:latest \
             BUNDLE_VALIDATE_FLAGS=--select-optional=suite=operatorframework

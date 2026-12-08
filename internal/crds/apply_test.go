@@ -136,7 +136,7 @@ func TestCSVOwnsEmbeddedCRDs(t *testing.T) {
 	if err := yaml.Unmarshal(data, &csv); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	got := make([]string, 0, len(csv.Spec.CustomResourceDefinitions.Owned))
 	for _, o := range csv.Spec.CustomResourceDefinitions.Owned {
 		if o.DisplayName == "" || o.Description == "" {
 			t.Errorf("owned CRD %s has no displayName or description", o.Name)
