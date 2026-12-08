@@ -513,28 +513,35 @@ $(GOSEC): $(LOCALBIN)
 .PHONY: operator-sdk
 operator-sdk: $(OPERATOR_SDK) ## Download operator-sdk locally if necessary.
 $(OPERATOR_SDK): $(LOCALBIN)
-	$(call download-tool,$(OPERATOR_SDK),https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_$(HOST_OS)_$(HOST_ARCH))
+	$(call download-tool,$(OPERATOR_SDK),https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION),operator-sdk_$(HOST_OS)_$(HOST_ARCH))
 
 .PHONY: opm
 opm: $(OPM) ## Download opm locally if necessary.
 $(OPM): $(LOCALBIN)
-	$(call download-tool,$(OPM),https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION)/$(HOST_OS)-$(HOST_ARCH)-opm)
+	$(call download-tool,$(OPM),https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION),$(HOST_OS)-$(HOST_ARCH)-opm)
 
 HOST_OS = $(shell go env GOHOSTOS)
 HOST_ARCH = $(shell go env GOHOSTARCH)
 
-# download-tool fetches the binary at URL $(2) to $(1), if it doesn't exist.
+# download-tool fetches the release asset $(3) from the release URL $(2) to
+# $(1), if it doesn't exist, and checks it against the release's
+# checksums.txt, since these binaries build the published bundle and catalog.
 define download-tool
 @[ -f $(1) ] || { \
 set -e; \
-echo "Downloading $(2)" ;\
-curl -fsSL -o $(1).tmp $(2) ;\
+echo "Downloading $(2)/$(3)" ;\
+curl -fsSL -o $(1).tmp $(2)/$(3) ;\
+want=$$(curl -fsSL $(2)/checksums.txt | awk '$$2 == "$(3)" { print $$1 }') ;\
+got=$$( (sha256sum $(1).tmp 2>/dev/null || shasum -a 256 $(1).tmp) | awk '{ print $$1 }') ;\
+if [ -z "$$want" ] || [ "$$want" != "$$got" ]; then \
+  echo "checksum mismatch for $(3): want '$$want', got '$$got'"; rm -f $(1).tmp; exit 1; \
+fi ;\
 chmod +x $(1).tmp ;\
 mv $(1).tmp $(1) ;\
 }
 endef
 
-# go-install-tool will 'go install'any package with custom target and name of binary, if it doesn't exist
+# go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary (ideally with version)
 # $2 - package url which can be installed
 # $3 - specific version of package

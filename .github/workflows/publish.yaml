@@ -90,6 +90,11 @@ jobs:
   olm:
     runs-on: ubuntu-latest
     needs: publish
+    # Releases tagged close together would race to push the catalog's
+    # latest tag; run them one at a time.
+    concurrency:
+      group: olm-catalog
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
