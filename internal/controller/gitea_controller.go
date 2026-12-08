@@ -2258,6 +2258,12 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	anvil := &sts.Spec.Template.Spec.Containers[1]
 	anvil.Env = append(anvil.Env, admins...)
 	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_ADMIN_PASSWORD_FILE", Value: adminMountPath + "/" + PASSWORD})
+	// Anvil checks the password by signing in on localhost:3000, which
+	// serves HTTPS when TLS is on. Over plain HTTP every check fails, and
+	// anvil then resets the admin account on each pass.
+	if gitea.Spec.TLS {
+		anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_TLS", Value: "true"})
+	}
 	anvil.VolumeMounts = append(anvil.VolumeMounts, corev1.VolumeMount{Name: adminVolume, MountPath: adminMountPath, ReadOnly: true})
 	anvilMetrics(gitea, anvil)
 	sts.Spec.Template.Spec.Volumes = append(sts.Spec.Template.Spec.Volumes, corev1.Volume{

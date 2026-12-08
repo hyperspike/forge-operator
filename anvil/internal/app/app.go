@@ -21,8 +21,11 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/go-logr/logr"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -95,15 +98,29 @@ func podNamespace() string {
 	return "default"
 }
 
+// setLogger sends both logr (controller-runtime) and slog through one zap
+// logger, so every line anvil writes is JSON, which log collectors parse
+// without a pattern per container.
+func setLogger(opts *zap.Options) {
+	logger := zap.New(zap.UseFlagOptions(opts))
+	ctrl.SetLogger(logger)
+	slog.SetDefault(slog.New(logr.ToSlogHandler(logger)))
+}
+
 func Run(b backend.Backend) {
 	// "manager restore" restores a backup and exits; the operator runs it as
-	// an init container of a Gitea created with spec.restore.
+	// an init container of a Gitea created with spec.restore. The subcommands
+	// run before flags are parsed, so they set the logger with defaults
+	// (JSON) themselves: controller-runtime keeps only the first logger it is
+	// given, so the manager path below must set it just once, after parsing.
 	if len(os.Args) > 1 && os.Args[1] == restoreCommand {
+		setLogger(&zap.Options{})
 		os.Exit(runRestore(b))
 	}
 	// The init subcommands prepare the pod before the forge starts; see
 	// init.go.
 	if len(os.Args) > 1 && initCommands[os.Args[1]] != nil {
+		setLogger(&zap.Options{})
 		os.Exit(runInit(os.Args[1], b))
 	}
 	var metricsAddr string
@@ -122,13 +139,12 @@ func Run(b backend.Backend) {
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	opts := zap.Options{
-		Development: true,
-	}
+	// Production options write JSON; --zap-devel switches to console output.
+	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setLogger(&opts)
 	setupLog.Info("using backend", "backend", b.Name())
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
