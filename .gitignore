@@ -58,3 +58,9 @@ kubeconfig
 ebs.yaml$
 dist/chart-manifests.yaml
 dist/*.tgz
+
+# OLM: make bundle and make catalog output, rebuilt for each release.
+/bundle/
+/bundle.Dockerfile
+/catalog/
+dist/pages/

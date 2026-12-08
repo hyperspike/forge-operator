@@ -282,6 +282,56 @@ helm-push: helm-package ## Push the packaged chart to CHART_REPO (log in with he
 helm-registry-login: helm ## Log helm in to a registry: HELM_REGISTRY, HELM_REGISTRY_USER and HELM_REGISTRY_PASSWORD.
 	@echo "$$HELM_REGISTRY_PASSWORD" | $(HELM) registry login $(HELM_REGISTRY) -u "$$HELM_REGISTRY_USER" --password-stdin
 
+# CHART_PAGES_URL is where the chart's Helm repository index is served from
+# GitHub Pages; the charts themselves are the releases' assets.
+CHART_PAGES_URL ?= https://hyperspike.github.io/forge-operator
+
+.PHONY: helm-index
+helm-index: helm ## Write the Helm repository index of every release's chart to dist/pages (needs gh).
+	$QHELM=$(HELM) hack/helm-index.sh dist/pages $(CHART_PAGES_URL)
+
+##@ OLM
+
+# The OLM bundle is generated for each release from config/manifests; it
+# isn't committed. Its version is the chart's: VERSION without its "v".
+BUNDLE_REPO ?= ghcr.io/hyperspike/forge-operator-bundle
+BUNDLE_IMG ?= $(BUNDLE_REPO):$(VERSION)
+# The file-based catalog of every release's bundle, which a CatalogSource
+# points at.
+CATALOG_IMG ?= ghcr.io/hyperspike/forge-operator-catalog:latest
+BUNDLE_CHANNEL ?= stable
+# Extra operator-sdk bundle validate flags, e.g. --select-optional=suite=operatorframework.
+BUNDLE_VALIDATE_FLAGS ?=
+
+.PHONY: bundle
+bundle: manifests kustomize operator-sdk ## Generate and validate the OLM bundle in bundle/: make bundle VERSION=v1.2.3 IMG=...
+	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
+	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
+	$(KUSTOMIZE) build config/manifests | $(OPERATOR_SDK) generate bundle -q --overwrite \
+		--package forge-operator --version $(CHART_VERSION) \
+		--channels $(BUNDLE_CHANNEL) --default-channel $(BUNDLE_CHANNEL)
+	$(OPERATOR_SDK) bundle validate ./bundle $(BUNDLE_VALIDATE_FLAGS)
+
+.PHONY: bundle-build
+bundle-build: ## Build the bundle image BUNDLE_IMG from bundle/.
+	$(CONTAINER_TOOL) build -f bundle.Dockerfile -t $(BUNDLE_IMG) .
+
+.PHONY: bundle-push
+bundle-push: ## Push the bundle image BUNDLE_IMG.
+	$(CONTAINER_TOOL) push $(BUNDLE_IMG)
+
+.PHONY: catalog
+catalog: opm ## Render the catalog of every release's bundle image into catalog/ (the bundles must be pushed).
+	$QOPM=$(OPM) hack/olm-catalog.sh catalog $(BUNDLE_CHANNEL) $(BUNDLE_REPO)
+
+.PHONY: catalog-build
+catalog-build: ## Build the catalog image CATALOG_IMG from catalog/.
+	$(CONTAINER_TOOL) build -f hack/olm/catalog.Dockerfile -t $(CATALOG_IMG) .
+
+.PHONY: catalog-push
+catalog-push: ## Push the catalog image CATALOG_IMG.
+	$(CONTAINER_TOOL) push $(CATALOG_IMG)
+
 ##@ Deployment
 
 ifndef ignore-not-found
@@ -385,6 +435,8 @@ KUBEBUILDER ?= $(LOCALBIN)/kubebuilder-$(KUBEBUILDER_VERSION)
 CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs-$(CRD_REF_DOCS_VERSION)
 GREMLINS ?= $(LOCALBIN)/gremlins-$(GREMLINS_VERSION)
 PROMTOOL ?= $(LOCALBIN)/promtool-$(PROMTOOL_VERSION)
+OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk-$(OPERATOR_SDK_VERSION)
+OPM ?= $(LOCALBIN)/opm-$(OPM_VERSION)
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
@@ -398,6 +450,8 @@ CRD_REF_DOCS_VERSION ?= v0.3.0
 GREMLINS_VERSION ?= v0.7.0
 # Prometheus's Go module version: v0.316.0 is Prometheus 3.16.0.
 PROMTOOL_VERSION ?= v0.316.0
+OPERATOR_SDK_VERSION ?= v1.42.3
+OPM_VERSION ?= v1.74.0
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -453,6 +507,39 @@ $(PROMTOOL): $(LOCALBIN)
 gosec: $(GOSEC) ## Download gosec locally if necessary.
 $(GOSEC): $(LOCALBIN)
 	$(call go-install-tool,$(GOSEC),github.com/securego/gosec/v2/cmd/gosec,${GOSEC_VERSION})
+
+# operator-sdk and opm can't be built with go install (their modules use
+# replace directives), so they're downloaded from their GitHub releases.
+.PHONY: operator-sdk
+operator-sdk: $(OPERATOR_SDK) ## Download operator-sdk locally if necessary.
+$(OPERATOR_SDK): $(LOCALBIN)
+	$(call download-tool,$(OPERATOR_SDK),https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION),operator-sdk_$(HOST_OS)_$(HOST_ARCH))
+
+.PHONY: opm
+opm: $(OPM) ## Download opm locally if necessary.
+$(OPM): $(LOCALBIN)
+	$(call download-tool,$(OPM),https://github.com/operator-framework/operator-registry/releases/download/$(OPM_VERSION),$(HOST_OS)-$(HOST_ARCH)-opm)
+
+HOST_OS = $(shell go env GOHOSTOS)
+HOST_ARCH = $(shell go env GOHOSTARCH)
+
+# download-tool fetches the release asset $(3) from the release URL $(2) to
+# $(1), if it doesn't exist, and checks it against the release's
+# checksums.txt, since these binaries build the published bundle and catalog.
+define download-tool
+@[ -f $(1) ] || { \
+set -e; \
+echo "Downloading $(2)/$(3)" ;\
+curl -fsSL -o $(1).tmp $(2)/$(3) ;\
+want=$$(curl -fsSL $(2)/checksums.txt | awk '$$2 == "$(3)" { print $$1 }') ;\
+got=$$( (sha256sum $(1).tmp 2>/dev/null || shasum -a 256 $(1).tmp) | awk '{ print $$1 }') ;\
+if [ -z "$$want" ] || [ "$$want" != "$$got" ]; then \
+  echo "checksum mismatch for $(3): want '$$want', got '$$got'"; rm -f $(1).tmp; exit 1; \
+fi ;\
+chmod +x $(1).tmp ;\
+mv $(1).tmp $(1) ;\
+}
+endef
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary (ideally with version)

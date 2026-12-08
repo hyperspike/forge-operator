@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -86,6 +87,7 @@ func main() {
 	var eksClusterName, eksClusterRegion, issuer string
 	var runnerWebhookAddr, runnerWebhookURL string
 	var imageRegistry string
+	var installCRDs bool
 	flag.StringVar(&eksClusterName, "eks-cluster-name", os.Getenv("EKS_CLUSTER_NAME"),
 		"The EKS cluster the operator runs in, for Gitea object storage using EKS Pod Identity.")
 	flag.StringVar(&eksClusterRegion, "eks-cluster-region", os.Getenv("EKS_CLUSTER_REGION"),
@@ -121,6 +123,9 @@ func main() {
 		"Registry, with an optional path such as registry.internal/mirror, to pull the images the operator "+
 			"deploys by default from, keeping their repository path and tag. Images set in a resource's spec "+
 			"are used as given. Empty (the default) pulls from the upstream registries.")
+	flag.BoolVar(&installCRDs, "install-crds", true,
+		"Apply the operator's CRDs when the manager starts. Turn it off when something else installs "+
+			"them, such as OLM from the operator's bundle.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP. 0 (the default) disables the metrics server.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -235,19 +240,13 @@ func main() {
 		}
 	}
 
-	// The operator installs its own CRDs; the bundle and chart don't ship
-	// them. They go in before the controllers are set up, which index and
-	// watch the operator's kinds, so a cluster that never had them works.
-	// A client without the cache, which hasn't started yet.
-	crdClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
-	if err != nil {
-		setupLog.Error(err, "unable to create a client for CRDs")
-		os.Exit(1)
-	}
-	crdCtx := ctrl.LoggerInto(context.Background(), setupLog)
-	if err := crds.Apply(crdCtx, crdClient, controller.ReleaseVersion()); err != nil {
-		setupLog.Error(err, "unable to apply CRDs")
-		os.Exit(1)
+	// The operator installs its own CRDs; install.yaml and the chart don't
+	// ship them. They go in before the controllers are set up, which index
+	// and watch the operator's kinds, so a cluster that never had them works.
+	// The OLM bundle does ship them, and OLM owns them there, so the bundle
+	// turns this off rather than have two managers apply the same CRDs.
+	if installCRDs {
+		mustInstallCRDs(mgr.GetConfig())
 	}
 
 	var webhookHost string
@@ -396,6 +395,21 @@ func main() {
 func mustSetImageRegistry(registry string) {
 	if err := controller.SetImageRegistry(registry); err != nil {
 		setupLog.Error(err, "invalid --image-registry")
+		os.Exit(1)
+	}
+}
+
+// mustInstallCRDs applies the operator's CRDs, or exits.
+func mustInstallCRDs(cfg *rest.Config) {
+	// A client without the cache, which hasn't started yet.
+	crdClient, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		setupLog.Error(err, "unable to create a client for CRDs")
+		os.Exit(1)
+	}
+	crdCtx := ctrl.LoggerInto(context.Background(), setupLog)
+	if err := crds.Apply(crdCtx, crdClient, controller.ReleaseVersion()); err != nil {
+		setupLog.Error(err, "unable to apply CRDs")
 		os.Exit(1)
 	}
 }

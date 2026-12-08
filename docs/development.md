@@ -113,14 +113,22 @@ context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
 ## Releasing
 
 1. Tag a release candidate from `main`, e.g. `v1.2.3-rc.1`. It publishes the
-   operator and anvil images, `install.yaml` and the chart, as a GitHub
-   pre-release. Its images are tagged with the candidate's version only,
-   never `latest`.
+   operator and anvil images, `install.yaml`, the chart and the OLM bundle
+   image, as a GitHub pre-release. Its images are tagged with the
+   candidate's version only, never `latest`.
 2. Install the candidate on a fresh `make minikube` cluster:
    `kubectl apply -f https://github.com/hyperspike/forge-operator/releases/download/v1.2.3-rc.1/install.yaml`.
 3. Run `make test-e2e` from the tagged commit. Fix any failures and tag the
    next candidate.
-4. Tag `v1.2.3` on the same commit as the candidate that passed.
+4. Tag `v1.2.3` on the same commit as the candidate that passed. As well as
+   the above, a release publishes the OLM catalog of every release's bundle
+   (`make catalog`, from the release tags that have `config/manifests`),
+   and the `chart-pages` workflow rebuilds the chart's Helm repository on
+   GitHub Pages from every release's chart (`make helm-index`).
+
+New ghcr.io packages start private, so the first release to push one (the
+chart, the bundle, the catalog) fails its anonymous-pull check until the
+package's visibility is set to public; then re-run the job.
 
 A development build (no `VERSION=`) runs the last release's `anvil:latest`.
 Only a tagged candidate tests the operator and anvil together as they ship.

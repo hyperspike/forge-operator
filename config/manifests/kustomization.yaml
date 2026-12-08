@@ -1,0 +1,24 @@
+# The input to make bundle: the CSV base, install.yaml's resources, the CRDs
+# and the samples. Unlike install.yaml and the chart, the bundle ships the
+# CRDs, since OLM installs and upgrades them, so the manager is told not to.
+resources:
+- bases/forge-operator.clusterserviceversion.yaml
+- ../default
+- ../crd
+- ../samples
+
+patches:
+- path: manager_olm_patch.yaml
+  target:
+    kind: Deployment
+    name: forge-operator-controller-manager
+# The User sample's password Secret would ship in the bundle as a manifest.
+- target:
+    kind: Secret
+    name: demo-password
+  patch: |
+    $patch: delete
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: demo-password

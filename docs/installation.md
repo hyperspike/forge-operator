@@ -48,6 +48,15 @@ helm install forge-operator oci://ghcr.io/hyperspike/charts/forge-operator \
 kubectl -n forge-operator-system rollout status deployment -l control-plane=controller-manager
 ```
 
+The same chart is in a classic Helm repository on GitHub Pages, for tools
+that don't take OCI charts:
+
+```sh
+helm repo add forge-operator https://hyperspike.github.io/forge-operator
+helm install forge-operator forge-operator/forge-operator \
+  --namespace forge-operator-system --create-namespace
+```
+
 The chart's [values](../dist/chart/values.yaml) cover:
 
 | Value | Default | |
@@ -90,11 +99,78 @@ kubectl delete -f https://github.com/hyperspike/forge-operator/releases/download
 Don't delete an older bundle that you installed from: early releases shipped
 the CRDs, and deleting a CRD deletes every resource of its kind.
 
+## Install with OLM
+
+Each release publishes an [Operator Lifecycle Manager](https://olm.operatorframework.io)
+bundle, `ghcr.io/hyperspike/forge-operator-bundle:<version>`, and a catalog
+of every release's bundle, `ghcr.io/hyperspike/forge-operator-catalog`,
+whose `stable` channel upgrades from each release to the next. On a cluster
+with OLM (OpenShift has it; elsewhere see OLM's
+[install guide](https://olm.operatorframework.io/docs/getting-started/)),
+add the catalog and subscribe to it:
+
+```yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: forge-operator
+  namespace: olm                # openshift-marketplace on OpenShift
+spec:
+  sourceType: grpc
+  image: ghcr.io/hyperspike/forge-operator-catalog:latest
+  displayName: forge-operator
+  updateStrategy:
+    registryPoll:
+      interval: 1h
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: forge-operator-system
+---
+# No targetNamespaces: the operator watches every namespace. List some to
+# restrict it, as --watch-namespaces does.
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: forge-operator
+  namespace: forge-operator-system
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: forge-operator
+  namespace: forge-operator-system
+spec:
+  name: forge-operator
+  channel: stable
+  source: forge-operator
+  sourceNamespace: olm          # openshift-marketplace on OpenShift
+```
+
+```sh
+kubectl -n forge-operator-system get csv
+```
+
+The bundle runs the same Deployment and RBAC as `install.yaml`, with two
+differences:
+
+- It ships the CRDs, and OLM installs and upgrades them, checking that
+  existing resources still validate against a new schema. The manager runs
+  with `--install-crds=false` so it doesn't apply them too.
+- The OperatorGroup's target namespaces become `WATCH_NAMESPACE`, so every
+  install mode works: all namespaces, the operator's own, one or several
+  others. The operator's RBAC is cluster-wide in each.
+
+To try a release candidate's bundle without a catalog, use
+`operator-sdk run bundle ghcr.io/hyperspike/forge-operator-bundle:v1.2.3-rc.1`.
+
 ## CRDs
 
-Neither the chart nor the bundle contains the CustomResourceDefinitions. The
-operator applies its own when it starts, as Cilium does, so they always
-match the running version:
+Neither the chart nor `install.yaml` contains the CustomResourceDefinitions
+(the [OLM bundle](#install-with-olm) does, for OLM to manage). The operator
+applies its own when it starts, as Cilium does, so they always match the
+running version:
 
 - A release never replaces CRDs that a newer release applied, so rolling the
   operator back doesn't downgrade them.
@@ -113,6 +189,7 @@ Flags with an environment variable fall back to it when unset.
 |------|-------------|---------|---|
 | `--watch-namespaces` | `WATCH_NAMESPACE` | all | Comma-separated namespaces to reconcile. See [below](#watched-namespaces). |
 | `--leader-elect` | | `false` | The chart and bundle turn it on. |
+| `--install-crds` | | `true` | Apply the operator's [CRDs](#crds) at startup. The OLM bundle turns it off, since OLM installs them. |
 | `--metrics-bind-address` | | `0` (off) | `:8443` for HTTPS, `:8080` for HTTP. The chart and bundle use `:8443`. |
 | `--metrics-secure` | | `true` | Serve metrics over HTTPS to callers allowed to `get /metrics`. |
 | `--metrics-cert-path` | | self-signed | Directory with `tls.crt` and `tls.key` for the metrics server. |
@@ -228,7 +305,9 @@ helm upgrade forge-operator oci://ghcr.io/hyperspike/charts/forge-operator \
 ```
 
 or apply the new release's `install.yaml`. The new manager applies its CRDs
-as it starts. Each release pins the [anvil](architecture.md#anvil) sidecar
+as it starts. Under OLM, a `Subscription` on the catalog's `stable` channel
+picks up each release itself (`installPlanApproval: Manual` holds it for
+your approval), and OLM upgrades the CRDs. Each release pins the [anvil](architecture.md#anvil) sidecar
 to its own version, so upgrading the operator rolls every forge pod once
 onto the new sidecar. See [Upgrading](gitea/upgrading.md) for upgrading the
 forges themselves.
@@ -241,6 +320,9 @@ see [Upgrading from gitea-operator](gitea/upgrading.md#upgrading-from-gitea-oper
 
 ```sh
 helm uninstall forge-operator -n forge-operator-system
+# or, under OLM (which leaves the CRDs)
+kubectl -n forge-operator-system delete subscription forge-operator
+kubectl -n forge-operator-system delete csv -l operators.coreos.com/forge-operator.forge-operator-system
 # or
 kubectl delete -f https://github.com/hyperspike/forge-operator/releases/download/$LATEST/install.yaml
 ```

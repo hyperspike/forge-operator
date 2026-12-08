@@ -1,0 +1,140 @@
+# The base of the OLM bundle's ClusterServiceVersion. make bundle fills in
+# the install strategy (the Deployment and RBAC from config/default), the
+# CRDs from config/crd, alm-examples from config/samples, the version and
+# the image; this file carries what OLM and OperatorHub show about the
+# operator.
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    alm-examples: '[]'
+    capabilities: Seamless Upgrades
+    categories: Developer Tools
+    description: Deploys Gitea or Forgejo and manages their users, orgs, teams, repositories and runners.
+    repository: https://github.com/hyperspike/forge-operator
+    support: Hyperspike
+  name: forge-operator.v0.0.0
+  namespace: placeholder
+spec:
+  apiservicedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - kind: Forge
+      name: forges.hyperspike.io
+      version: v1
+      displayName: Forge
+      description: A Gitea or Forgejo instance, with its database, cache, TLS, ingress and object storage.
+    - kind: Gitea
+      name: gitea.hyperspike.io
+      version: v1
+      displayName: Gitea (deprecated)
+      description: The deprecated name of Forge. The operator moves each Gitea onto a Forge.
+    - kind: User
+      name: users.hyperspike.io
+      version: v1
+      displayName: User
+      description: An account in a forge.
+    - kind: Org
+      name: orgs.hyperspike.io
+      version: v1
+      displayName: Org
+      description: An organization in a forge, with its teams, webhooks and secrets.
+    - kind: Repo
+      name: repoes.hyperspike.io
+      version: v1
+      displayName: Repo
+      description: A repository owned by a User or Org.
+    - kind: MigrateRepo
+      name: migraterepoes.hyperspike.io
+      version: v1
+      displayName: Migrate Repo
+      description: A repository imported from another forge or a git URL.
+    - kind: Runner
+      name: runners.hyperspike.io
+      version: v1
+      displayName: Runner
+      description: Actions runners for a forge, org or repository.
+    - kind: Auth
+      name: auths.hyperspike.io
+      version: v1
+      displayName: Auth
+      description: An OpenID Connect login source in a forge.
+    - kind: OAuthApp
+      name: oauthapps.hyperspike.io
+      version: v1
+      displayName: OAuth App
+      description: An OAuth2 and OpenID Connect application in a forge.
+    - kind: Backup
+      name: backups.hyperspike.io
+      version: v1
+      displayName: Backup
+      description: One backup of a forge's database, configuration and data.
+    - kind: Woodpecker
+      name: woodpeckers.hyperspike.io
+      version: v1
+      displayName: Woodpecker
+      description: A Woodpecker CI server that signs in to and builds a forge.
+    - kind: WoodpeckerAgent
+      name: woodpeckeragents.hyperspike.io
+      version: v1
+      displayName: Woodpecker Agent
+      description: Woodpecker agents that run a Woodpecker server's workflows.
+  description: |
+    forge-operator deploys and manages [Gitea](https://about.gitea.com) and
+    [Forgejo](https://forgejo.org), along with the users, organizations,
+    teams, repositories, runners and login sources inside them.
+
+    - **Forge deployment**: a Gitea or Forgejo StatefulSet with its Service,
+      Ingress or Gateway API routes, config and admin credentials.
+    - **Database**: Postgres through the Zalando Postgres Operator or
+      CloudNativePG, and an optional Valkey cache.
+    - **TLS** from cert-manager, and **object storage** on S3, GCS or Azure
+      Blob Storage with hardened, encrypted buckets.
+    - **Users, orgs, teams, repositories and migrations** as Kubernetes
+      resources.
+    - **Actions runners** and **Woodpecker CI**.
+    - **Backups** to object storage, and restores into a new forge.
+
+    The operator needs a Postgres operator (Zalando or CloudNativePG) for its
+    forges' databases; cert-manager, the Valkey operator and the Prometheus
+    operator are optional. See the
+    [installation guide](https://github.com/hyperspike/forge-operator/blob/main/docs/installation.md#install-with-olm).
+  displayName: Forge Operator
+  icon:
+  - base64data: PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJmb3JnZS1vcGVyYXRvciI+CiAgPHRpdGxlPmZvcmdlLW9wZXJhdG9yPC90aXRsZT4KICA8cG9seWdvbiBwb2ludHM9IjUwLDYgODUuOTYsMjMuMzIgOTQuODUsNjIuMjQgNjkuOTYsOTMuNDQgMzAuMDQsOTMuNDQgNS4xNSw2Mi4yNCAxNC4wNCwyMy4zMiIgZmlsbD0iIzc2NjA4YSIgc3Ryb2tlPSIjNzY2MDhhIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICA8cGF0aCBkPSJNMTYgNDcgTDgwIDQ3IEw4MCA1OCBMNjYgNjAgUTYwIDYyIDYwIDY4IEw2MCA3MiBMNzAgODAgTDMwIDgwIEw0MCA3MiBMNDAgNjggUTQwIDYzIDM0IDYxIFEyMiA1OCAxNiA0NyBaIiBmaWxsPSIjZmZmZmZmIi8+CiAgPHBhdGggZD0iTTcwIDEwIEw2MCAzMCBMNzAgMzAgTDYyIDQ2IEw4MCAyNCBMNzAgMjQgTDc2IDEwIFoiIGZpbGw9IiNmZmZmZmYiIHRyYW5zZm9ybT0idHJhbnNsYXRlKC02IDMpIHNjYWxlKC45MikiLz4KPC9zdmc+Cg==
+    mediatype: image/svg+xml
+  install:
+    spec:
+      deployments: null
+    strategy: ""
+  # The manager reads OLM's target namespaces from WATCH_NAMESPACE
+  # (config/manifests/manager_olm_patch.yaml); empty watches them all.
+  installModes:
+  - supported: true
+    type: OwnNamespace
+  - supported: true
+    type: SingleNamespace
+  - supported: true
+    type: MultiNamespace
+  - supported: true
+    type: AllNamespaces
+  keywords:
+  - gitea
+  - forgejo
+  - git
+  - ci
+  - runners
+  links:
+  - name: Source
+    url: https://github.com/hyperspike/forge-operator
+  - name: Documentation
+    url: https://github.com/hyperspike/forge-operator/tree/main/docs
+  maintainers:
+  - name: Hyperspike
+    email: dan@hyperspike.io
+  maturity: alpha
+  minKubeVersion: 1.29.0
+  provider:
+    name: Hyperspike
+    url: https://hyperspike.io
+  version: 0.0.0
