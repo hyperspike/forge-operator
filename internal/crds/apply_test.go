@@ -103,6 +103,52 @@ func TestRBACCoversEmbeddedCRDs(t *testing.T) {
 	}
 }
 
+// The OLM bundle's CSV lists the CRDs it owns by hand, with the names
+// OperatorHub shows; every embedded CRD must be there, at its stored version.
+func TestCSVOwnsEmbeddedCRDs(t *testing.T) {
+	crds, err := Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, crd := range crds {
+		for _, v := range crd.Spec.Versions {
+			if v.Storage {
+				want = append(want, crd.Name+"/"+v.Name+"/"+crd.Spec.Names.Kind)
+			}
+		}
+	}
+	slices.Sort(want)
+
+	data, err := os.ReadFile("../../config/manifests/bases/forge-operator.clusterserviceversion.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var csv struct {
+		Spec struct {
+			CustomResourceDefinitions struct {
+				Owned []struct {
+					Name, Version, Kind, DisplayName, Description string
+				} `json:"owned"`
+			} `json:"customresourcedefinitions"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &csv); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range csv.Spec.CustomResourceDefinitions.Owned {
+		if o.DisplayName == "" || o.Description == "" {
+			t.Errorf("owned CRD %s has no displayName or description", o.Name)
+		}
+		got = append(got, o.Name+"/"+o.Version+"/"+o.Kind)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("CSV owned CRDs %v, want the embedded CRDs %v", got, want)
+	}
+}
+
 // TestApplyAsManager applies the CRDs as a user with only the manager's
 // ClusterRole, so it fails if the RBAC isn't enough.
 func TestApplyAsManager(t *testing.T) {

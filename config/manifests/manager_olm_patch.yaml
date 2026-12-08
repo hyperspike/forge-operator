@@ -1,0 +1,12 @@
+# Under OLM the manager leaves the CRDs to OLM, and watches the namespaces
+# the OperatorGroup targets ("" for AllNamespaces, which watches them all).
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --install-crds=false
+- op: add
+  path: /spec/template/spec/containers/0/env
+  value:
+  - name: WATCH_NAMESPACE
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.annotations['olm.targetNamespaces']

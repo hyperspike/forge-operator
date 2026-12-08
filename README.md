@@ -105,8 +105,9 @@ helm install forge-operator oci://ghcr.io/hyperspike/charts/forge-operator \
 
 You also need a Postgres operator (Zalando or CloudNativePG), and optionally
 cert-manager, the Valkey operator and the Prometheus operator.
-[Installation](docs/installation.md) covers the release bundle, the
-manager's flags, upgrades and uninstalling, and
+[Installation](docs/installation.md) covers the Helm repository on GitHub
+Pages, the release bundle, OLM, the manager's flags, upgrades and
+uninstalling, and
 [Getting started](docs/getting-started.md) walks through a first instance.
 
 This project was called gitea-operator up to v0.2.0; see

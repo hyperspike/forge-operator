@@ -84,3 +84,70 @@ jobs:
         file_glob: true
         tag: ${{ github.ref }}
         overwrite: true
+  # The OLM bundle for this release, and, for a release that isn't a
+  # candidate, the catalog of every release's bundle. Both images are only
+  # files, so buildx builds them for each architecture without QEMU.
+  olm:
+    runs-on: ubuntu-latest
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        # The catalog lists every release tag.
+        fetch-depth: 0
+    - name: Install Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    - name: Generate the bundle
+      run: make bundle VERSION=${{ github.ref_name }} IMG=ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+    - name: Log in to the Container registry
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Push the bundle image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: bundle.Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ghcr.io/${{ github.repository_owner }}/forge-operator-bundle:${{ github.ref_name }}
+    - name: Render the catalog
+      if: ${{ !contains(github.ref_name, '-') }}
+      run: make catalog BUNDLE_REPO=ghcr.io/${{ github.repository_owner }}/forge-operator-bundle
+    - name: Push the catalog image
+      if: ${{ !contains(github.ref_name, '-') }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: hack/olm/catalog.Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: |
+          ghcr.io/${{ github.repository_owner }}/forge-operator-catalog:latest
+          ghcr.io/${{ github.repository_owner }}/forge-operator-catalog:${{ github.ref_name }}
+    # As with the chart, a new package is private until its visibility is
+    # set to public, and clusters pull these anonymously.
+    - name: Check the OLM images can be pulled anonymously
+      run: |
+        check() {
+          if ! token=$(curl -fsS "https://ghcr.io/token?scope=repository:$1:pull" | jq -er .token) ||
+             ! curl -fsS -o /dev/null -H "Authorization: Bearer ${token}" \
+               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+               "https://ghcr.io/v2/$1/manifests/$2"; then
+            echo "::error::ghcr.io/$1 is not public: set its visibility to public in the package settings, then re-run this job."
+            return 1
+          fi
+        }
+        owner="${{ github.repository_owner }}"
+        check "$owner/forge-operator-bundle" "$GITHUB_REF_NAME"
+        case "$GITHUB_REF_NAME" in *-*) ;; *) check "$owner/forge-operator-catalog" "$GITHUB_REF_NAME" ;; esac

@@ -1,0 +1,52 @@
+name: chart-pages
+
+# Publishes the Helm repository on GitHub Pages: an index.yaml of every
+# release's chart, which stays a release asset. It runs when publish.yaml
+# finishes a release, and by hand to rebuild the index. workflow_run runs on
+# the default branch, which the github-pages environment allows to deploy;
+# the tag a release runs on isn't. The repository's Pages source must be
+# GitHub Actions.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [publish]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  index:
+    # publish also runs, doing nothing, on pushes to main; only a release
+    # (a tag, which is the run's head_branch) adds a chart.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    - name: Build the Helm repository index
+      run: make helm-index
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: actions/upload-pages-artifact@v5
+      with:
+        path: dist/pages
+    - id: deploy
+      uses: actions/deploy-pages@v5

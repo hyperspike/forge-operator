@@ -1,0 +1,27 @@
+name: olm
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+# The bundle is generated for each release, not committed; check it still
+# generates and passes operator-sdk's validation.
+jobs:
+  bundle:
+    name: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.27
+      # With OperatorHub's rules as well as OLM's.
+      - name: Generate and validate the bundle
+        run: |
+          make bundle VERSION=v0.0.0 IMG=ghcr.io/${{ github.repository }}:latest \
+            BUNDLE_VALIDATE_FLAGS=--select-optional=suite=operatorframework
