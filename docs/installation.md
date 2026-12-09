@@ -57,6 +57,26 @@ helm install forge-operator forge-operator/forge-operator \
   --namespace forge-operator-system --create-namespace
 ```
 
+### Verifying the chart
+
+Releases sign the chart with a [provenance file](https://helm.sh/docs/topics/provenance/),
+which ghcr.io serves as the chart's provenance layer and the Helm repository
+as `forge-operator-<version>.tgz.prov`. The public key is [`KEYS`](../KEYS),
+also served at `https://hyperspike.github.io/forge-operator/KEYS`, with the
+fingerprint `<FINGERPRINT>`. Helm 3 reads only binary keyrings, so dearmor
+it first:
+
+```sh
+curl -fsSL https://hyperspike.github.io/forge-operator/KEYS | gpg --dearmor > forge-operator.gpg
+helm pull oci://ghcr.io/hyperspike/charts/forge-operator --version <version> \
+  --verify --keyring forge-operator.gpg
+# or from the Helm repository
+helm pull forge-operator/forge-operator --version <version> --verify --keyring forge-operator.gpg
+```
+
+`helm install --verify --keyring forge-operator.gpg` checks it as it
+installs. Charts from releases before <first signed release> aren't signed.
+
 The chart's [values](../dist/chart/values.yaml) cover:
 
 | Value | Default | |

@@ -269,14 +269,31 @@ CHART_VERSION = $(patsubst v%,%,$(VERSION))
 # CHART_REPO is the OCI repository releases push the chart to.
 CHART_REPO ?= oci://ghcr.io/hyperspike/charts
 
-.PHONY: helm-package
-helm-package: helm ## Package the chart for a release into dist/: make helm-package VERSION=v1.2.3
-	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
-	$(HELM) package $(HELM_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) -d dist
+# CHART_SIGN_KEY signs the packaged chart with a provenance file
+# (<chart>.tgz.prov) when it names a key in CHART_KEYRING, a secret keyring;
+# CHART_PASSPHRASE_FILE holds the key's passphrase. Releases sign with the
+# key whose public half is KEYS (hack/chart-signing-key.sh).
+CHART_SIGN_KEY ?=
+CHART_KEYRING ?=
+CHART_PASSPHRASE_FILE ?=
+CHART_SIGN_FLAGS = $(if $(CHART_SIGN_KEY),--sign --key "$(CHART_SIGN_KEY)" --keyring "$(CHART_KEYRING)" $(if $(CHART_PASSPHRASE_FILE),--passphrase-file "$(CHART_PASSPHRASE_FILE)"))
+CHART_PACKAGE = dist/forge-operator-$(CHART_VERSION).tgz
 
+.PHONY: helm-package
+helm-package: helm ## Package the chart for a release into dist/: make helm-package VERSION=v1.2.3 (CHART_SIGN_KEY= to sign it).
+	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
+	$(HELM) package $(HELM_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) -d dist $(CHART_SIGN_FLAGS)
+
+.PHONY: helm-verify
+helm-verify: helm ## Verify the packaged chart's provenance file against KEYS: make helm-verify VERSION=v1.2.3
+	$(HELM) verify $(CHART_PACKAGE) --keyring KEYS
+
+# helm push sends the provenance file next to the chart, when there is one,
+# as a layer of the chart's manifest.
 .PHONY: helm-push
-helm-push: helm-package ## Push the packaged chart to CHART_REPO (log in with helm registry login first).
-	$(HELM) push dist/forge-operator-$(CHART_VERSION).tgz $(CHART_REPO)
+helm-push: helm ## Push the chart helm-package made to CHART_REPO (log in with helm registry login first).
+	@test -f $(CHART_PACKAGE) || { echo "$(CHART_PACKAGE) is missing: run make helm-package VERSION=$(VERSION) first"; exit 1; }
+	$(HELM) push $(CHART_PACKAGE) $(CHART_REPO)
 
 .PHONY: helm-registry-login
 helm-registry-login: helm ## Log helm in to a registry: HELM_REGISTRY, HELM_REGISTRY_USER and HELM_REGISTRY_PASSWORD.
