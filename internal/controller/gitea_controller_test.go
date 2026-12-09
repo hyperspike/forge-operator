@@ -136,7 +136,8 @@ var _ = Describe("Gitea Controller", func() {
 	})
 
 	It("reports a Postgres provider whose operator isn't installed instead of failing", func() {
-		// envtest installs the Zalando CRD but not CloudNativePG's.
+		// The reconciler's mapper hides CloudNativePG's Cluster, which
+		// envtest installs.
 		g := &hyperspikeiov1.Forge{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT},
 			Spec:       hyperspikeiov1.ForgeSpec{Postgres: hyperspikeiov1.PostgresSpec{Provider: Cnpg}},
@@ -144,7 +145,8 @@ var _ = Describe("Gitea Controller", func() {
 		Expect(k8sClient.Create(ctx, g)).To(Succeed())
 
 		recorder := events.NewFakeRecorder(10)
-		r := &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: recorder}
+		mapper := hidingMapper{RESTMapper: k8sClient.RESTMapper(), hidden: cnpgClusterGVK.GroupKind()}
+		r := &ForgeReconciler{Client: mappedClient{Client: k8sClient, mapper: mapper}, Scheme: k8sClient.Scheme(), Recorder: recorder}
 		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(Equal(time.Minute))

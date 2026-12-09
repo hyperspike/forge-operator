@@ -80,6 +80,8 @@ var _ = BeforeSuite(func() {
 			// The databases and roles a Woodpecker keeps on a Gitea's cluster.
 			filepath.Join(moduleDir("github.com/cloudnative-pg/cloudnative-pg"), "config", "crd", "bases", "postgresql.cnpg.io_databases.yaml"),
 			filepath.Join(moduleDir("github.com/cloudnative-pg/cloudnative-pg"), "config", "crd", "bases", "postgresql.cnpg.io_databaseroles.yaml"),
+			// The Cluster a Gitea with spec.postgres.provider cnpg runs on.
+			filepath.Join(moduleDir("github.com/cloudnative-pg/cloudnative-pg"), "config", "crd", "bases", "postgresql.cnpg.io_clusters.yaml"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
