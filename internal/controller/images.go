@@ -44,21 +44,25 @@ const (
 	postgresExporterImage = "quay.io/prometheuscommunity/postgres-exporter:v0.15.0"
 )
 
-// cnpgMajorPattern matches the major version at the start of a CloudNativePG
-// image tag: 17 in postgresql:17, postgresql:17.6 and
-// postgresql:17-standard-trixie.
-var cnpgMajorPattern = regexp.MustCompile(`:([0-9]+)(?:[.-][^:/@]*)?(?:@.*)?$`)
+// cnpgDefaultTagPattern matches an image the operator set on a
+// CloudNativePG cluster: the default repository, on any registry, tagged
+// with a bare major version, as in postgresql:17 or
+// registry.internal/mirror/cloudnative-pg/postgresql:17.
+var cnpgDefaultTagPattern = regexp.MustCompile(`(?:^|/)cloudnative-pg/postgresql:([0-9]+)$`)
 
 // cnpgClusterImage returns the image an existing CloudNativePG cluster
-// should run: the default image, on ImageRegistry when it is set, at the
-// major version of current, the cluster's image. CloudNativePG upgrades a
-// cluster's major version in place when the image's major version changes,
-// so a new default major version must not reach clusters created before it.
-// A current image without a recognisable major version gets the default.
+// should run, given current, the image it runs. An image the operator set
+// moves to the default repository, on ImageRegistry when it is set, at the
+// major version it already runs: CloudNativePG upgrades a cluster's major
+// version in place when the image's major version changes, so a new default
+// major version must not reach clusters created before it. Any other image,
+// such as another repository, a minor or flavoured tag, a digest, or none
+// (a cluster on an image catalog), was set by the cluster's owner and is
+// kept as it is.
 func cnpgClusterImage(current string) string {
-	m := cnpgMajorPattern.FindStringSubmatch(current)
+	m := cnpgDefaultTagPattern.FindStringSubmatch(current)
 	if m == nil {
-		return defaultImage(cnpgImage)
+		return current
 	}
 	return defaultImage(cnpgImageRepo + ":" + m[1])
 }

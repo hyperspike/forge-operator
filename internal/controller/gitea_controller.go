@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"maps"
@@ -265,6 +266,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		}
 	} else {
 		if err := r.upsertPG(ctx, gitea); err != nil {
+			if stderrors.Is(err, errPostgresOperatorTooOld) {
+				// Nothing to watch for an operator upgrade; look again later.
+				r.markPostgresOperatorTooOld(gitea)
+				return ctrl.Result{RequeueAfter: time.Minute}, nil
+			}
 			return ctrl.Result{}, err
 		}
 	}
@@ -587,9 +593,9 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 		existing.Spec.Resources = cnpg.Spec.Resources
 		changed = true
 	}
-	// A new default image or --image-registry rolls the instances onto it,
-	// replicas first. The cluster keeps its major version, so it is a minor
-	// update: CloudNativePG would upgrade the major version in place.
+	// --image-registry rolls the instances onto the mirror, replicas first.
+	// The cluster keeps its major version, which CloudNativePG would
+	// otherwise upgrade in place, and an image its owner set is left alone.
 	if image := cnpgClusterImage(existing.Spec.ImageName); existing.Spec.ImageName != image {
 		existing.Spec.ImageName = image
 		changed = true
@@ -700,6 +706,9 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 		r.Recorder.Eventf(gitea, nil, corev1.EventTypeNormal, "Creating",
 			"CreateDB", "Postgres %s is being created", gitea.Name+"-"+gitea.Name)
 		if err := r.Create(ctx, pg); err != nil {
+			if zalandoVersionRejected(err) {
+				return errPostgresOperatorTooOld
+			}
 			logger.Error(err, "failed to create postgres")
 			return err
 		}

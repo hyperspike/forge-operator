@@ -18,17 +18,23 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	zalandov1 "github.com/zalando/postgres-operator/v2/pkg/apis/acid.zalan.do/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -43,17 +49,20 @@ func TestCNPGClusterImage(t *testing.T) {
 	t.Cleanup(func() { ImageRegistry = old })
 	ImageRegistry = ""
 	for current, want := range map[string]string{
-		"":                                     cnpgImage,
-		"ghcr.io/cloudnative-pg/postgresql":    cnpgImage,
+		// The operator's images keep their major version.
 		cnpg17:                                 cnpg17,
 		"ghcr.io/cloudnative-pg/postgresql:18": "ghcr.io/cloudnative-pg/postgresql:18",
-		// A minor or flavoured tag, or a digest, still names the major.
-		"ghcr.io/cloudnative-pg/postgresql:17.6":                     cnpg17,
-		"ghcr.io/cloudnative-pg/postgresql:17-standard-trixie":       cnpg17,
-		"ghcr.io/cloudnative-pg/postgresql:16@sha256:0123456789abcd": "ghcr.io/cloudnative-pg/postgresql:16",
-		// A mirror with a port isn't mistaken for a tag.
 		"registry.internal:5000/mirror/cloudnative-pg/postgresql:17": cnpg17,
-		"registry.internal:5000/mirror/cloudnative-pg/postgresql":    cnpgImage,
+		// The owner's images are kept as they are: none (an image catalog),
+		// no tag, a minor or flavoured tag, a digest, another repository.
+		"":                                  "",
+		"ghcr.io/cloudnative-pg/postgresql": "ghcr.io/cloudnative-pg/postgresql",
+		"ghcr.io/cloudnative-pg/postgresql:latest":                   "ghcr.io/cloudnative-pg/postgresql:latest",
+		"ghcr.io/cloudnative-pg/postgresql:17.6":                     "ghcr.io/cloudnative-pg/postgresql:17.6",
+		"ghcr.io/cloudnative-pg/postgresql:17-standard-trixie":       "ghcr.io/cloudnative-pg/postgresql:17-standard-trixie",
+		"ghcr.io/cloudnative-pg/postgresql@sha256:0123456789abcd":    "ghcr.io/cloudnative-pg/postgresql@sha256:0123456789abcd",
+		"ghcr.io/cloudnative-pg/postgresql:17@sha256:0123456789abcd": "ghcr.io/cloudnative-pg/postgresql:17@sha256:0123456789abcd",
+		"ghcr.io/cloudnative-pg/postgis:18":                          "ghcr.io/cloudnative-pg/postgis:18",
 	} {
 		if got := cnpgClusterImage(current); got != want {
 			t.Errorf("cnpgClusterImage(%q) = %q, want %q", current, got, want)
@@ -64,9 +73,18 @@ func TestCNPGClusterImage(t *testing.T) {
 	if got, want := cnpgClusterImage(cnpg17), "registry.internal/mirror/cloudnative-pg/postgresql:17"; got != want {
 		t.Errorf("on a mirror: got %q, want %q", got, want)
 	}
+	if got, want := cnpgClusterImage("ghcr.io/cloudnative-pg/postgis:18"), "ghcr.io/cloudnative-pg/postgis:18"; got != want {
+		t.Errorf("owner's image on a mirror: got %q, want %q", got, want)
+	}
 }
 
 func postgresVersionEnv(t *testing.T, objs ...client.Object) (*ForgeReconciler, client.Client) {
+	t.Helper()
+	scheme := postgresVersionScheme(t)
+	return postgresVersionEnvWith(t, scheme, fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build())
+}
+
+func postgresVersionScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
@@ -76,7 +94,11 @@ func postgresVersionEnv(t *testing.T, objs ...client.Object) (*ForgeReconciler, 
 			t.Fatal(err)
 		}
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	return scheme
+}
+
+func postgresVersionEnvWith(t *testing.T, scheme *runtime.Scheme, c client.Client) (*ForgeReconciler, client.Client) {
+	t.Helper()
 	return &ForgeReconciler{Client: c, Scheme: scheme, Recorder: events.NewFakeRecorder(20)}, c
 }
 
@@ -170,5 +192,83 @@ func TestZalandoMajorVersion(t *testing.T) {
 	}
 	if got.Spec.PgVersion != "17" {
 		t.Errorf("existing 17 cluster moved to %s", got.Spec.PgVersion)
+	}
+}
+
+// TestCNPGOwnerImage: an image the cluster's owner set, such as a digest or
+// another repository, survives a reconcile.
+func TestCNPGOwnerImage(t *testing.T) {
+	ctx := context.Background()
+	key := types.NamespacedName{Name: "pgv-db", Namespace: pgvNS}
+	for _, image := range []string{
+		"ghcr.io/cloudnative-pg/postgresql@sha256:0123456789abcd",
+		"ghcr.io/cloudnative-pg/postgis:17-standard-trixie",
+		"",
+	} {
+		existing := &cnpgv1.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec:       cnpgv1.ClusterSpec{ImageName: image},
+		}
+		r, c := postgresVersionEnv(t, existing)
+		if err := r.upsertCNPG(ctx, pgVersionForge()); err != nil {
+			t.Fatal(err)
+		}
+		got := &cnpgv1.Cluster{}
+		if err := c.Get(ctx, key, got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Spec.ImageName != image {
+			t.Errorf("owner's image %q became %q", image, got.Spec.ImageName)
+		}
+	}
+}
+
+// TestZalandoOperatorTooOld: when the Zalando CRD rejects the new major
+// version, the Forge reports PostgresOperatorTooOld once and waits instead
+// of failing the reconcile.
+func TestZalandoOperatorTooOld(t *testing.T) {
+	ctx := context.Background()
+	scheme := postgresVersionScheme(t)
+	rejected := apierrors.NewInvalid(
+		schema.GroupKind{Group: "acid.zalan.do", Kind: "postgresql"}, "pgv-pgv",
+		field.ErrorList{field.NotSupported(field.NewPath("spec", "postgresql", "version"), "18",
+			[]string{"13", "14", "15", "16", "17"})})
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*zalandov1.Postgresql); ok {
+				return rejected
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	r, _ := postgresVersionEnvWith(t, scheme, c)
+
+	if !zalandoVersionRejected(rejected) {
+		t.Fatal("the CRD's rejection isn't recognised")
+	}
+	if zalandoVersionRejected(apierrors.NewInvalid(schema.GroupKind{Kind: "postgresql"}, "x",
+		field.ErrorList{field.Invalid(field.NewPath("spec", "volume", "size"), "x", "bad")})) {
+		t.Error("an unrelated rejection is taken for the version's")
+	}
+
+	gitea := pgVersionForge()
+	if err := r.upsertPG(ctx, gitea); !errors.Is(err, errPostgresOperatorTooOld) {
+		t.Fatalf("upsertPG: %v, want errPostgresOperatorTooOld", err)
+	}
+	recorder := r.Recorder.(*events.FakeRecorder)
+	for len(recorder.Events) > 0 {
+		<-recorder.Events // upsertPG's Creating
+	}
+	for range 2 {
+		r.markPostgresOperatorTooOld(gitea)
+	}
+	if n := len(recorder.Events); n != 1 {
+		t.Errorf("%d events, want 1 for the transition", n)
+	}
+	for _, typ := range []string{conditionDatabaseReady, conditionReady} {
+		cond := meta.FindStatusCondition(gitea.Status.Conditions, typ)
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reasonPostgresOperatorTooOld {
+			t.Errorf("%s = %+v, want False %s", typ, cond, reasonPostgresOperatorTooOld)
+		}
 	}
 }

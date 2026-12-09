@@ -8,7 +8,8 @@
 - A Postgres operator: the
   [Zalando Postgres Operator](https://github.com/zalando/postgres-operator)
   v2.0 or later (the default `spec.postgres.provider`) or
-  [CloudNativePG](https://cloudnative-pg.io) (`provider: cnpg`). You only
+  [CloudNativePG](https://cloudnative-pg.io) v1.26.2 or later
+  (`provider: cnpg`). You only
   need the one your instances use.
 - A default StorageClass, preferably one that allows volume expansion so
   [volume sizes](gitea/database.md#volume-sizes) can grow.
