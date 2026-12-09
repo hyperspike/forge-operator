@@ -110,8 +110,8 @@ Pages, the release bundle, OLM, the manager's flags, upgrades and
 uninstalling, and
 [Getting started](docs/getting-started.md) walks through a first instance.
 
-Charts are signed: pass `--verify --keyring <keyring>` to check one against
-[`KEYS`](KEYS). Images, the chart, the OLM bundle and the release files are
+Charts are signed: pass `--verify --keyring <keyring>` to check one, where
+the keyring is [`KEYS`](KEYS) run through `gpg --dearmor`. Images, the chart, the OLM bundle and the release files are
 also signed with cosign or carry GitHub build attestations; see
 [Verifying releases](docs/signing.md).
 

@@ -29,7 +29,7 @@ images.
 LATEST=$(curl -s https://api.github.com/repos/hyperspike/forge-operator/releases/latest | jq -cr .tag_name)
 
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/' \
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|publish)\.yaml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 gh attestation verify oci://ghcr.io/hyperspike/forge-operator:$LATEST -R hyperspike/forge-operator
@@ -37,7 +37,8 @@ gh attestation verify oci://ghcr.io/hyperspike/forge-operator:$LATEST -R hypersp
 
 The same works for `anvil:$LATEST` (and `anvil:$LATEST-forgejo`),
 `forge-operator-bundle:$LATEST`, `forge-operator-catalog:$LATEST` and the
-chart, `charts/forge-operator:${LATEST#v}`. To pin the workflow, use
+chart, `charts/forge-operator:${LATEST#v}`. The regexp accepts only the
+release workflows, run for a release tag. To pin one workflow and tag, use
 `--certificate-identity` with its full ref instead, e.g.
 `https://github.com/hyperspike/forge-operator/.github/workflows/image.yaml@refs/tags/$LATEST`.
 

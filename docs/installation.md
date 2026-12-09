@@ -57,8 +57,9 @@ helm install forge-operator forge-operator/forge-operator \
   --namespace forge-operator-system --create-namespace
 ```
 
-The chart is signed: pass `--verify --keyring <keyring>` to check it
-against [`KEYS`](../KEYS). See [Verifying releases](signing.md#helm-chart-provenance).
+The chart is signed: pass `--verify --keyring <keyring>` to check it,
+where the keyring is [`KEYS`](../KEYS) run through `gpg --dearmor` (Helm
+reads only binary keyrings). See [Verifying releases](signing.md#helm-chart-provenance).
 
 The chart's [values](../dist/chart/values.yaml) cover:
 
@@ -299,7 +300,7 @@ the `cosign verify`, `gh attestation verify` and `helm --verify` commands:
 
 ```sh
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/' \
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|publish)\.yaml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

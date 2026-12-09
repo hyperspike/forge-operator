@@ -134,6 +134,7 @@ jobs:
     - name: Push the Helm chart to ghcr.io
       id: push
       run: |
+        set -o pipefail
         make helm-registry-login
         make helm-push VERSION=${{ github.ref_name }} CHART_REPO=oci://ghcr.io/${{ github.repository_owner }}/charts 2>&1 | tee push.log
         digest=$(awk '$1 == "Digest:" { print $2 }' push.log)

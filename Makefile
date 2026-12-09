@@ -277,7 +277,7 @@ CHART_REPO ?= oci://ghcr.io/hyperspike/charts
 HELM_SIGN_KEY ?=
 HELM_KEYRING ?=
 HELM_PASSPHRASE_FILE ?=
-HELM_SIGN_FLAGS = $(if $(HELM_SIGN_KEY),--sign --key '$(HELM_SIGN_KEY)' --keyring '$(HELM_KEYRING)' $(if $(HELM_PASSPHRASE_FILE),--passphrase-file '$(HELM_PASSPHRASE_FILE)'))
+HELM_SIGN_FLAGS = $(if $(HELM_SIGN_KEY),--sign --key "$(HELM_SIGN_KEY)" --keyring "$(HELM_KEYRING)" $(if $(HELM_PASSPHRASE_FILE),--passphrase-file "$(HELM_PASSPHRASE_FILE)"))
 CHART_PACKAGE = dist/forge-operator-$(CHART_VERSION).tgz
 
 # Packaging removes any .prov left from an earlier run, so an unsigned
@@ -285,6 +285,7 @@ CHART_PACKAGE = dist/forge-operator-$(CHART_VERSION).tgz
 .PHONY: helm-package
 helm-package: helm ## Package the chart for a release into dist/: make helm-package VERSION=v1.2.3 (signed when HELM_SIGN_KEY is set).
 	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
+	@test -z "$(HELM_SIGN_KEY)" || test -n "$(HELM_KEYRING)" || { echo "HELM_KEYRING is required with HELM_SIGN_KEY"; exit 1; }
 	@rm -f $(CHART_PACKAGE).prov
 	$(HELM) package $(HELM_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) -d dist $(HELM_SIGN_FLAGS)
 
