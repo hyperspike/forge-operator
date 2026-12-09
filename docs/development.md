@@ -130,7 +130,10 @@ New ghcr.io packages start private, so the first release to push one (the
 chart, the bundle, the catalog) fails its anonymous-pull check until the
 package's visibility is set to public; then re-run the job.
 
-Releases sign the chart (`.prov`) with the key whose public half is `KEYS`,
+Releases sign every image they push (operator, anvil, chart, bundle,
+catalog) keylessly with cosign and attest their build provenance, as well
+as `install.yaml` and the chart's `.tgz`; nothing needs a secret but the
+chart's GPG key. They sign the chart (`.prov`) with the key whose public half is `KEYS`,
 held in the `CHART_SIGNING_KEY` and `CHART_SIGNING_PASSPHRASE` repository
 secrets. Only the job that packages the chart reads them, and it can't
 write to the repository or the registry. `hack/chart-signing-key.sh`

@@ -307,15 +307,42 @@ runtime). The Postgres operators (Zalando, CloudNativePG) and the other
 backing operators pull their own images; mirror them through their own
 settings.
 
-## Verifying images
+## Verifying releases
 
-Release images are signed with cosign, keylessly, from the release workflow:
+Every release artifact is signed keylessly from the workflow that built it,
+and carries [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
+from GitHub's attestations:
+
+| Artifact | Built by | cosign signature | Build provenance |
+|----------|----------|:---:|:---:|
+| `ghcr.io/hyperspike/forge-operator` | `image.yaml` | ✓ | ✓ |
+| `ghcr.io/hyperspike/anvil` | `anvil-image.yaml` | ✓ | ✓ |
+| `ghcr.io/hyperspike/charts/forge-operator` | `publish.yaml` | ✓ | ✓ (and a [`.prov`](#verifying-the-chart)) |
+| `ghcr.io/hyperspike/forge-operator-bundle` | `publish.yaml` | ✓ | ✓ |
+| `ghcr.io/hyperspike/forge-operator-catalog` | `publish.yaml` | ✓ | ✓ |
+| `install.yaml`, `forge-operator-<version>.tgz` (release assets) | `publish.yaml` | | ✓ |
+
+Check an image's or the OCI chart's signature with cosign, naming the
+workflow that built it:
 
 ```sh
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/hyperspike/forge-operator/.github/workflows/image.yaml@refs/tags/$LATEST
+cosign verify ghcr.io/hyperspike/charts/forge-operator:${LATEST#v} \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/hyperspike/forge-operator/.github/workflows/publish.yaml@refs/tags/$LATEST
 ```
+
+and the build provenance of any of them with the GitHub CLI:
+
+```sh
+gh attestation verify install.yaml -R hyperspike/forge-operator
+gh attestation verify oci://ghcr.io/hyperspike/forge-operator:$LATEST -R hyperspike/forge-operator
+```
+
+Releases before <first signed release> only signed the operator and anvil
+images.
 
 ## Upgrading the operator
 
