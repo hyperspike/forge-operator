@@ -113,29 +113,40 @@ A release fails if the secrets are missing or the signature doesn't match
 
 ### Setting up or rotating the key
 
-`hack/chart-signing-key.sh` creates an RSA 4096 key in a temporary GnuPG
-home, appends its public half to `KEYS`, and sets the `HELM_SIGNING_KEY`
-and `HELM_SIGNING_PASSPHRASE` secrets with `gh`:
+forge-operator and valkey-operator sign their charts with the same key, and
+both commit the same `KEYS`. Its secret half and passphrase are the
+hyperspike organization secrets `HELM_SIGNING_KEY` and
+`HELM_SIGNING_PASSPHRASE`, which only those two repositories can use.
+
+`hack/chart-signing-key.sh`, the same script in both repositories, creates
+an RSA 4096 key in a temporary GnuPG home, sets the organization secrets with
+`gh`, and appends the public key to `KEYS`. It also deletes any repository
+secrets with those names, since they would override the organization's.
+Setting organization secrets needs the `admin:org` scope:
 
 ```sh
-BACKUP=~/forge-operator-chart-key.asc hack/chart-signing-key.sh
+gh auth refresh -h github.com -s admin:org
+BACKUP=~/hyperspike-helm-signing-key.asc hack/chart-signing-key.sh
 ```
 
 `BACKUP` writes the secret key and its passphrase to a file to keep offline;
-without it, the only copy is the repository secret, which can't be read
-back. `KEY_UID='name <email>'` sets the key's user ID. Then commit `KEYS`
-and update the fingerprint above.
+without it, the only copy is the organization secret, which can't be read
+back. `KEY_UID='name <email>'`, `ORG` and `REPOS` override the defaults.
+Then copy `KEYS` to the other repository, commit it in both, and update the
+fingerprint above in both.
 
-The key doesn't expire. Helm 4 checks a key's expiry when it verifies, not
+The key doesn't expire. Helm checks a key's expiry when it verifies, not
 when the chart was signed, so once a key expires `--verify` fails for every
 chart it signed. To rotate, run the script again: it appends the new public
 key to `KEYS` instead of replacing the old one, so older releases still
 verify.
 
-To store a key you already have instead, export it armored into the secret:
+To store a key you already have instead:
 
 ```sh
-gpg --armor --export-secret-keys <fingerprint> | gh secret set HELM_SIGNING_KEY -R hyperspike/forge-operator
-gh secret set HELM_SIGNING_PASSPHRASE -R hyperspike/forge-operator   # prompts for it
+gpg --armor --export-secret-keys <fingerprint> | gh secret set HELM_SIGNING_KEY \
+  -o hyperspike --visibility selected --repos forge-operator,valkey-operator
+gh secret set HELM_SIGNING_PASSPHRASE \
+  -o hyperspike --visibility selected --repos forge-operator,valkey-operator   # prompts for it
 gpg --armor --export <fingerprint> >> KEYS
 ```

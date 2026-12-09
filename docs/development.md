@@ -135,7 +135,7 @@ catalog) keylessly with cosign and attest their build provenance, as well
 as `install.yaml` and the chart's `.tgz`; nothing needs a secret but the
 chart's GPG key. They sign the chart (`.prov`) with a key whose public half
 is in `KEYS`, held in the `HELM_SIGNING_KEY` and `HELM_SIGNING_PASSPHRASE`
-repository secrets (the names valkey-operator uses). Only the job that
+hyperspike organization secrets, which valkey-operator signs with too. Only the job that
 packages the chart reads them, and it can't write to the repository or the
 registry. A release fails if either secret is missing or the chart doesn't
 verify against the committed `KEYS`. [Verifying releases](signing.md#setting-up-or-rotating-the-key)
