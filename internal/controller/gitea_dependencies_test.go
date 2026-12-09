@@ -37,6 +37,20 @@ type mappedClient struct {
 
 func (c mappedClient) RESTMapper() meta.RESTMapper { return c.mapper }
 
+// hidingMapper is a RESTMapper that doesn't serve one kind, as if its CRD
+// weren't installed, and maps the rest as the mapper it wraps does.
+type hidingMapper struct {
+	meta.RESTMapper
+	hidden schema.GroupKind
+}
+
+func (m hidingMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	if gk == m.hidden {
+		return nil, &meta.NoKindMatchError{GroupKind: gk, SearchedVersions: versions}
+	}
+	return m.RESTMapper.RESTMapping(gk, versions...)
+}
+
 var _ = Describe("Forge dependencies", func() {
 	var (
 		mapper   *meta.DefaultRESTMapper
