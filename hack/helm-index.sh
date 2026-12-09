@@ -3,7 +3,9 @@
 # index.yaml of the forge-operator chart every release uploaded, whose URLs
 # point at the release assets, and a page saying how to add the repository.
 # It's rebuilt from all the releases each time, so it needs no state of its
-# own and picks up releases from before it existed.
+# own and picks up releases from before it existed. KEYS, the public key the
+# charts are signed with, is served next to the index; each chart's .prov is
+# a release asset beside it.
 #
 # Usage: hack/helm-index.sh OUT_DIR PAGES_URL
 # Needs gh (GH_TOKEN in CI); HELM picks the helm binary.
@@ -38,6 +40,7 @@ done <"$work/assets"
 
 [ -f "$out/index.yaml" ] || { echo "no release carries a forge-operator chart" >&2; exit 1; }
 echo "indexed $(wc -l <"$work/assets" | tr -d ' ') charts"
+cp "$(git rev-parse --show-toplevel)/KEYS" "$out/KEYS"
 
 cat >"$out/index.html" <<HTML
 <!doctype html>
@@ -51,6 +54,9 @@ cat >"$out/index.html" <<HTML
 <pre>helm repo add forge-operator $pages_url
 helm install forge-operator forge-operator/forge-operator \\
   --namespace forge-operator-system --create-namespace</pre>
+<p>Charts are signed: check one with
+<code>helm pull forge-operator/forge-operator --verify --keyring forge-operator.gpg</code>, where
+<code>forge-operator.gpg</code> is <a href="KEYS">KEYS</a> run through <code>gpg --dearmor</code>.</p>
 <p>The chart is also published to <code>oci://ghcr.io/hyperspike/charts/forge-operator</code>.
 See the <a href="https://github.com/$repo/blob/main/docs/installation.md">installation guide</a>.</p>
 </html>

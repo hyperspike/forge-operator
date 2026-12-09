@@ -110,6 +110,11 @@ Pages, the release bundle, OLM, the manager's flags, upgrades and
 uninstalling, and
 [Getting started](docs/getting-started.md) walks through a first instance.
 
+Charts are signed: pass `--verify --keyring <keyring>` to check one, where
+the keyring is [`KEYS`](KEYS) run through `gpg --dearmor`. Images, the chart, the OLM bundle and the release files are
+also signed with cosign or carry GitHub build attestations; see
+[Verifying releases](docs/signing.md).
+
 This project was called gitea-operator up to v0.2.0; see
 [Upgrading from gitea-operator](docs/gitea/upgrading.md#upgrading-from-gitea-operator)
 to move an existing install.

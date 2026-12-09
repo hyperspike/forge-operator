@@ -269,14 +269,44 @@ CHART_VERSION = $(patsubst v%,%,$(VERSION))
 # CHART_REPO is the OCI repository releases push the chart to.
 CHART_REPO ?= oci://ghcr.io/hyperspike/charts
 
-.PHONY: helm-package
-helm-package: helm ## Package the chart for a release into dist/: make helm-package VERSION=v1.2.3
-	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
-	$(HELM) package $(HELM_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) -d dist
+# Set HELM_SIGN_KEY (the key's name, email or ID), HELM_KEYRING (a binary
+# secret keyring: `gpg --dearmor` an armored secret key export) and
+# HELM_PASSPHRASE_FILE to sign the chart: helm package then writes the .prov
+# next to the .tgz. Releases sign with a key whose public half is in KEYS;
+# see docs/signing.md.
+HELM_SIGN_KEY ?=
+HELM_KEYRING ?=
+HELM_PASSPHRASE_FILE ?=
+HELM_SIGN_FLAGS = $(if $(HELM_SIGN_KEY),--sign --key "$(HELM_SIGN_KEY)" --keyring "$(HELM_KEYRING)" $(if $(HELM_PASSPHRASE_FILE),--passphrase-file "$(HELM_PASSPHRASE_FILE)"))
+CHART_PACKAGE = dist/forge-operator-$(CHART_VERSION).tgz
 
+# Packaging removes any .prov left from an earlier run, so an unsigned
+# package never sits next to a stale signature.
+.PHONY: helm-package
+helm-package: helm ## Package the chart for a release into dist/: make helm-package VERSION=v1.2.3 (signed when HELM_SIGN_KEY is set).
+	@test -n "$(VERSION)" || { echo "VERSION is required, e.g. VERSION=v1.2.3"; exit 1; }
+	@test -z "$(HELM_SIGN_KEY)" || test -n "$(HELM_KEYRING)" || { echo "HELM_KEYRING is required with HELM_SIGN_KEY"; exit 1; }
+	@rm -f $(CHART_PACKAGE).prov
+	$(HELM) package $(HELM_CHART_DIR) --version $(CHART_VERSION) --app-version $(VERSION) -d dist $(HELM_SIGN_FLAGS)
+
+# HELM_VERIFY_KEYS holds the armored public keys a chart may be signed with.
+# Helm 3 reads only binary keyrings, so it's dearmored first.
+HELM_VERIFY_KEYS ?= KEYS
+
+.PHONY: helm-verify
+helm-verify: helm ## Verify the packaged chart's .prov against the public keys in HELM_VERIFY_KEYS: make helm-verify VERSION=v1.2.3
+	@k=$$(mktemp) && trap 'rm -f "$$k"' EXIT && gpg --dearmor <$(HELM_VERIFY_KEYS) >"$$k" && \
+		$(HELM) verify $(CHART_PACKAGE) --keyring "$$k"
+
+# helm push sends the provenance file next to the chart, when there is one,
+# as a layer of the chart's manifest.
 .PHONY: helm-push
-helm-push: helm-package ## Push the packaged chart to CHART_REPO (log in with helm registry login first).
-	$(HELM) push dist/forge-operator-$(CHART_VERSION).tgz $(CHART_REPO)
+helm-push: helm ## Push the chart helm-package made to CHART_REPO, with its .prov (log in with helm registry login first).
+	@test -f $(CHART_PACKAGE) || { echo "$(CHART_PACKAGE) not found: run make helm-package VERSION=$(VERSION)"; exit 1; }
+	$(HELM) push $(CHART_PACKAGE) $(CHART_REPO)
+
+.PHONY: helm-publish
+helm-publish: helm-package helm-push ## Package and push the chart.
 
 .PHONY: helm-registry-login
 helm-registry-login: helm ## Log helm in to a registry: HELM_REGISTRY, HELM_REGISTRY_USER and HELM_REGISTRY_PASSWORD.

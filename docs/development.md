@@ -130,6 +130,17 @@ New ghcr.io packages start private, so the first release to push one (the
 chart, the bundle, the catalog) fails its anonymous-pull check until the
 package's visibility is set to public; then re-run the job.
 
+Releases sign every image they push (operator, anvil, chart, bundle,
+catalog) keylessly with cosign and attest their build provenance, as well
+as `install.yaml` and the chart's `.tgz`; nothing needs a secret but the
+chart's GPG key. They sign the chart (`.prov`) with a key whose public half
+is in `KEYS`, held in the `HELM_SIGNING_KEY` and `HELM_SIGNING_PASSPHRASE`
+hyperspike organization secrets, which valkey-operator signs with too. Only the job that
+packages the chart reads them, and it can't write to the repository or the
+registry. A release fails if either secret is missing or the chart doesn't
+verify against the committed `KEYS`. [Verifying releases](signing.md#setting-up-or-rotating-the-key)
+covers creating and rotating the key with `hack/chart-signing-key.sh`.
+
 A development build (no `VERSION=`) runs the last release's `anvil:latest`.
 Only a tagged candidate tests the operator and anvil together as they ship.
 

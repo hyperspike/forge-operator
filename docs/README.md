@@ -14,6 +14,8 @@ Kubernetes resources.
 - [Installation](installation.md): installing the operator with Helm or the
   release bundle, its prerequisites, the manager's flags, upgrading and
   uninstalling.
+- [Verifying releases](signing.md): what each release signs or attests, and
+  how to check images, the chart and `install.yaml`.
 - [How it works](architecture.md): the operator, the anvil sidecar, what a
   `Forge` creates, and how status is reported.
 

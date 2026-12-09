@@ -57,6 +57,10 @@ helm install forge-operator forge-operator/forge-operator \
   --namespace forge-operator-system --create-namespace
 ```
 
+The chart is signed: pass `--verify --keyring <keyring>` to check it,
+where the keyring is [`KEYS`](../KEYS) run through `gpg --dearmor` (Helm
+reads only binary keyrings). See [Verifying releases](signing.md#helm-chart-provenance).
+
 The chart's [values](../dist/chart/values.yaml) cover:
 
 | Value | Default | |
@@ -287,14 +291,17 @@ runtime). The Postgres operators (Zalando, CloudNativePG) and the other
 backing operators pull their own images; mirror them through their own
 settings.
 
-## Verifying images
+## Verifying releases
 
-Release images are signed with cosign, keylessly, from the release workflow:
+Every image, the chart, the OLM bundle and catalog, and `install.yaml` are
+signed with cosign or carry GitHub build attestations, and the chart has a
+GPG `.prov` too. [Verifying releases](signing.md) lists each artifact and
+the `cosign verify`, `gh attestation verify` and `helm --verify` commands:
 
 ```sh
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/hyperspike/forge-operator/.github/workflows/image.yaml@refs/tags/$LATEST
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|publish)\.yaml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Upgrading the operator
