@@ -57,25 +57,8 @@ helm install forge-operator forge-operator/forge-operator \
   --namespace forge-operator-system --create-namespace
 ```
 
-### Verifying the chart
-
-Releases sign the chart with a [provenance file](https://helm.sh/docs/topics/provenance/),
-which ghcr.io serves as the chart's provenance layer and the Helm repository
-as `forge-operator-<version>.tgz.prov`. The public key is [`KEYS`](../KEYS),
-also served at `https://hyperspike.github.io/forge-operator/KEYS`, with the
-fingerprint `<FINGERPRINT>`. Helm 3 reads only binary keyrings, so dearmor
-it first:
-
-```sh
-curl -fsSL https://hyperspike.github.io/forge-operator/KEYS | gpg --dearmor > forge-operator.gpg
-helm pull oci://ghcr.io/hyperspike/charts/forge-operator --version <version> \
-  --verify --keyring forge-operator.gpg
-# or from the Helm repository
-helm pull forge-operator/forge-operator --version <version> --verify --keyring forge-operator.gpg
-```
-
-`helm install --verify --keyring forge-operator.gpg` checks it as it
-installs. Charts from releases before <first signed release> aren't signed.
+The chart is signed: pass `--verify --keyring <keyring>` to check it
+against [`KEYS`](../KEYS). See [Verifying releases](signing.md#helm-chart-provenance).
 
 The chart's [values](../dist/chart/values.yaml) cover:
 
@@ -309,40 +292,16 @@ settings.
 
 ## Verifying releases
 
-Every release artifact is signed keylessly from the workflow that built it,
-and carries [SLSA build provenance](https://slsa.dev/spec/v1.0/provenance)
-from GitHub's attestations:
-
-| Artifact | Built by | cosign signature | Build provenance |
-|----------|----------|:---:|:---:|
-| `ghcr.io/hyperspike/forge-operator` | `image.yaml` | ✓ | ✓ |
-| `ghcr.io/hyperspike/anvil` | `anvil-image.yaml` | ✓ | ✓ |
-| `ghcr.io/hyperspike/charts/forge-operator` | `publish.yaml` | ✓ | ✓ (and a [`.prov`](#verifying-the-chart)) |
-| `ghcr.io/hyperspike/forge-operator-bundle` | `publish.yaml` | ✓ | ✓ |
-| `ghcr.io/hyperspike/forge-operator-catalog` | `publish.yaml` | ✓ | ✓ |
-| `install.yaml`, `forge-operator-<version>.tgz` (release assets) | `publish.yaml` | | ✓ |
-
-Check an image's or the OCI chart's signature with cosign, naming the
-workflow that built it:
+Every image, the chart, the OLM bundle and catalog, and `install.yaml` are
+signed with cosign or carry GitHub build attestations, and the chart has a
+GPG `.prov` too. [Verifying releases](signing.md) lists each artifact and
+the `cosign verify`, `gh attestation verify` and `helm --verify` commands:
 
 ```sh
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/hyperspike/forge-operator/.github/workflows/image.yaml@refs/tags/$LATEST
-cosign verify ghcr.io/hyperspike/charts/forge-operator:${LATEST#v} \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/hyperspike/forge-operator/.github/workflows/publish.yaml@refs/tags/$LATEST
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
-
-and the build provenance of any of them with the GitHub CLI:
-
-```sh
-gh attestation verify install.yaml -R hyperspike/forge-operator
-gh attestation verify oci://ghcr.io/hyperspike/forge-operator:$LATEST -R hyperspike/forge-operator
-```
-
-Releases before <first signed release> only signed the operator and anvil
-images.
 
 ## Upgrading the operator
 

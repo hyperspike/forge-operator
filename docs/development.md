@@ -133,15 +133,13 @@ package's visibility is set to public; then re-run the job.
 Releases sign every image they push (operator, anvil, chart, bundle,
 catalog) keylessly with cosign and attest their build provenance, as well
 as `install.yaml` and the chart's `.tgz`; nothing needs a secret but the
-chart's GPG key. They sign the chart (`.prov`) with the key whose public half is `KEYS`,
-held in the `CHART_SIGNING_KEY` and `CHART_SIGNING_PASSPHRASE` repository
-secrets. Only the job that packages the chart reads them, and it can't
-write to the repository or the registry. `hack/chart-signing-key.sh`
-creates a new key and sets both secrets; to rotate it, run it again, commit
-the new `KEYS` and update the fingerprint in
-[installation.md](installation.md#verifying-the-chart). A release fails if
-either secret is missing or the chart doesn't verify against the committed
-`KEYS`.
+chart's GPG key. They sign the chart (`.prov`) with a key whose public half
+is in `KEYS`, held in the `HELM_SIGNING_KEY` and `HELM_SIGNING_PASSPHRASE`
+repository secrets (the names valkey-operator uses). Only the job that
+packages the chart reads them, and it can't write to the repository or the
+registry. A release fails if either secret is missing or the chart doesn't
+verify against the committed `KEYS`. [Verifying releases](signing.md#setting-up-or-rotating-the-key)
+covers creating and rotating the key with `hack/chart-signing-key.sh`.
 
 A development build (no `VERSION=`) runs the last release's `anvil:latest`.
 Only a tagged candidate tests the operator and anvil together as they ship.

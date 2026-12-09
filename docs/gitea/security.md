@@ -178,4 +178,4 @@ In the cloud, the operator's identity needs the permissions listed in the
 Every release artifact (the operator and anvil images, the chart, the OLM
 bundle and catalog, and `install.yaml`) is signed with cosign or carries
 SLSA build provenance, or both, and the chart also has a GPG `.prov`; see
-[Verifying releases](../installation.md#verifying-releases).
+[Verifying releases](../signing.md).
