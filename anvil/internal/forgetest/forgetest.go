@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	postgresImage = "postgres:17-alpine"
+	postgresImage = "postgres:18-alpine"
 	postgresPort  = "5432/tcp"
 	// dbName is the database, user and password.
 	dbName = "forge"

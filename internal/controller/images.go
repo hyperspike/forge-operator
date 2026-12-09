@@ -28,13 +28,40 @@ import (
 // Gitea release this operator version is tested with.
 const defaultForgeImage = "gitea/gitea:1.27.3"
 
-// The database images a Forge's Postgres provider runs: cnpgImage for
-// CloudNativePG clusters, and postgresExporterImage as the Zalando cluster's
-// metrics sidecar when spec.prometheus is set.
+// postgresMajorVersion is the Postgres major version a new Forge's database
+// cluster runs, with either provider. Existing clusters keep the major
+// version they were created with: a major upgrade rewrites the data
+// directory, so it is left to the cluster's owner.
+const postgresMajorVersion = "18"
+
+// The database images a Forge's Postgres provider runs: cnpgImageRepo, tagged
+// with the cluster's major version, for CloudNativePG clusters, and
+// postgresExporterImage as the Zalando cluster's metrics sidecar when
+// spec.prometheus is set.
 const (
-	cnpgImage             = "ghcr.io/cloudnative-pg/postgresql:17"
+	cnpgImageRepo         = "ghcr.io/cloudnative-pg/postgresql"
+	cnpgImage             = cnpgImageRepo + ":" + postgresMajorVersion
 	postgresExporterImage = "quay.io/prometheuscommunity/postgres-exporter:v0.15.0"
 )
+
+// cnpgMajorPattern matches the major version at the start of a CloudNativePG
+// image tag: 17 in postgresql:17, postgresql:17.6 and
+// postgresql:17-standard-trixie.
+var cnpgMajorPattern = regexp.MustCompile(`:([0-9]+)(?:[.-][^:/@]*)?(?:@.*)?$`)
+
+// cnpgClusterImage returns the image an existing CloudNativePG cluster
+// should run: the default image, on ImageRegistry when it is set, at the
+// major version of current, the cluster's image. CloudNativePG upgrades a
+// cluster's major version in place when the image's major version changes,
+// so a new default major version must not reach clusters created before it.
+// A current image without a recognisable major version gets the default.
+func cnpgClusterImage(current string) string {
+	m := cnpgMajorPattern.FindStringSubmatch(current)
+	if m == nil {
+		return defaultImage(cnpgImage)
+	}
+	return defaultImage(cnpgImageRepo + ":" + m[1])
+}
 
 // ImageRegistry, set by --image-registry, is the registry (and optional path
 // prefix) every image the operator defaults is pulled from instead of its

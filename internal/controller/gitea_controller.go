@@ -57,7 +57,7 @@ import (
 	cmetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
-	zalandov1 "github.com/zalando/postgres-operator/pkg/apis/acid.zalan.do/v1"
+	zalandov1 "github.com/zalando/postgres-operator/v2/pkg/apis/acid.zalan.do/v1"
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	valkeyv1 "hyperspike.io/valkey-operator/api/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -588,9 +588,10 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 		changed = true
 	}
 	// A new default image or --image-registry rolls the instances onto it,
-	// replicas first. The major version stays 17, so it is a minor update.
-	if existing.Spec.ImageName != cnpg.Spec.ImageName {
-		existing.Spec.ImageName = cnpg.Spec.ImageName
+	// replicas first. The cluster keeps its major version, so it is a minor
+	// update: CloudNativePG would upgrade the major version in place.
+	if image := cnpgClusterImage(existing.Spec.ImageName); existing.Spec.ImageName != image {
+		existing.Spec.ImageName = image
 		changed = true
 	}
 	if !changed {
@@ -636,7 +637,9 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 				gitea.Name: gitea.Name,
 			},
 			PostgresqlParam: zalandov1.PostgresqlParam{
-				PgVersion: "17",
+				// Only a new cluster takes this: the update below leaves an
+				// existing cluster's version alone.
+				PgVersion: postgresMajorVersion,
 				Parameters: map[string]string{
 					"shared_preload_libraries": "bg_mon,pg_stat_statements,pgextwlist,pg_auth_mon,set_user,timescaledb,pg_cron,pg_stat_kcache,pgaudit",
 				},

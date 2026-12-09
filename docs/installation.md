@@ -7,7 +7,7 @@
   `userNamespaces`.
 - A Postgres operator: the
   [Zalando Postgres Operator](https://github.com/zalando/postgres-operator)
-  (the default `spec.postgres.provider`) or
+  v2.0 or later (the default `spec.postgres.provider`) or
   [CloudNativePG](https://cloudnative-pg.io) (`provider: cnpg`). You only
   need the one your instances use.
 - A default StorageClass, preferably one that allows volume expansion so
@@ -263,7 +263,7 @@ With that set, the images to mirror are:
 | `gitea/runner:6.1.0`, `gitea/runner:6.1.0-dind-rootless` | `registry.internal/mirror/gitea/runner:…` | Gitea runners |
 | `docker:29.10.1-dind` | `registry.internal/mirror/library/docker:29.10.1-dind` | Docker-in-Docker for runners |
 | `data.forgejo.org/forgejo/runner:13.3.0` | `registry.internal/mirror/forgejo/runner:13.3.0` | Forgejo ephemeral runners |
-| `ghcr.io/cloudnative-pg/postgresql:17` | `registry.internal/mirror/cloudnative-pg/postgresql:17` | `postgres.provider: cnpg` |
+| `ghcr.io/cloudnative-pg/postgresql:18` | `registry.internal/mirror/cloudnative-pg/postgresql:18` | `postgres.provider: cnpg`; clusters created on Postgres 17 keep `:17` |
 | `quay.io/prometheuscommunity/postgres-exporter:v0.15.0` | `registry.internal/mirror/prometheuscommunity/postgres-exporter:v0.15.0` | Zalando Postgres with `spec.prometheus` |
 | `woodpeckerci/woodpecker-server:v3.21.0`, `woodpeckerci/woodpecker-agent:v3.21.0` | `registry.internal/mirror/woodpeckerci/…` | Woodpecker without `spec.image` |
 
