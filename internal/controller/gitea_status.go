@@ -21,7 +21,7 @@ import (
 	"encoding/json"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
-	zalandov1 "github.com/zalando/postgres-operator/pkg/apis/acid.zalan.do/v1"
+	zalandov1 "github.com/zalando/postgres-operator/v2/pkg/apis/acid.zalan.do/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"

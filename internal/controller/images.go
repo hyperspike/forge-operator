@@ -28,13 +28,44 @@ import (
 // Gitea release this operator version is tested with.
 const defaultForgeImage = "gitea/gitea:1.27.3"
 
-// The database images a Forge's Postgres provider runs: cnpgImage for
-// CloudNativePG clusters, and postgresExporterImage as the Zalando cluster's
-// metrics sidecar when spec.prometheus is set.
+// postgresMajorVersion is the Postgres major version a new Forge's database
+// cluster runs, with either provider. Existing clusters keep the major
+// version they were created with: a major upgrade rewrites the data
+// directory, so it is left to the cluster's owner.
+const postgresMajorVersion = "18"
+
+// The database images a Forge's Postgres provider runs: cnpgImageRepo, tagged
+// with the cluster's major version, for CloudNativePG clusters, and
+// postgresExporterImage as the Zalando cluster's metrics sidecar when
+// spec.prometheus is set.
 const (
-	cnpgImage             = "ghcr.io/cloudnative-pg/postgresql:17"
+	cnpgImageRepo         = "ghcr.io/cloudnative-pg/postgresql"
+	cnpgImage             = cnpgImageRepo + ":" + postgresMajorVersion
 	postgresExporterImage = "quay.io/prometheuscommunity/postgres-exporter:v0.15.0"
 )
+
+// cnpgDefaultTagPattern matches an image the operator set on a
+// CloudNativePG cluster: the default repository, on any registry, tagged
+// with a bare major version, as in postgresql:17 or
+// registry.internal/mirror/cloudnative-pg/postgresql:17.
+var cnpgDefaultTagPattern = regexp.MustCompile(`(?:^|/)cloudnative-pg/postgresql:([0-9]+)$`)
+
+// cnpgClusterImage returns the image an existing CloudNativePG cluster
+// should run, given current, the image it runs. An image the operator set
+// moves to the default repository, on ImageRegistry when it is set, at the
+// major version it already runs: CloudNativePG upgrades a cluster's major
+// version in place when the image's major version changes, so a new default
+// major version must not reach clusters created before it. Any other image,
+// such as another repository, a minor or flavoured tag, a digest, or none
+// (a cluster on an image catalog), was set by the cluster's owner and is
+// kept as it is.
+func cnpgClusterImage(current string) string {
+	m := cnpgDefaultTagPattern.FindStringSubmatch(current)
+	if m == nil {
+		return current
+	}
+	return defaultImage(cnpgImageRepo + ":" + m[1])
+}
 
 // ImageRegistry, set by --image-registry, is the registry (and optional path
 // prefix) every image the operator defaults is pulled from instead of its
