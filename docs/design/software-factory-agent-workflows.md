@@ -2,7 +2,7 @@
 
 Status: outline · Phase 2 of the [software factory plan](software-factory.md)
 
-> `Repo.spec.agentWorkflows` is replaced by the [agent resource](software-factory-agent.md), which commits these workflows itself. The template, committing and security rules below still apply.
+> `Repo.spec.agentWorkflows` is replaced by the [agent resource](software-factory-agent.md), which runs one workflow from the agent's own repository and commits nothing to the repositories it works on. The notes on forge access, model access, prompt order and security below still apply. The committing rules don't.
 
 ## Summary
 

@@ -38,7 +38,7 @@ The report was written before the `Gitea` kind became `Forge` (#810) and before 
 7. **The sandbox is built from gitea-runner's pod templates.** gitea-runner 6.1 merges `kubernetes.pod_template` into every job pod, metadata included. The operator sets the RuntimeClass, the deadline and its own labels there, and the egress policy selects job pods by those labels.
 8. **FQDN allowlists need Cilium and fail closed.** Plain NetworkPolicy can't express host names. On a cluster without Cilium, a Runner that lists FQDNs reports `CiliumRequired` and starts no jobs, rather than running with a policy weaker than the one it declares.
 9. **Agents get a resource of their own.** The report had nothing between a CI workflow and `AgentRun`. [`ForgeAgent`](software-factory-agent.md) describes a standing agent, and takes over from `Repo.spec.agentWorkflows` and `AgentTrigger`.
-10. **A sandboxed job isn't enough.** A bot with write access can push a branch whose workflow runs on an ordinary runner, with the repository's secrets. Both forges' source allows it. The proposal is that bots work from forks; a Phase 0 spike checks it. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+10. **A sandboxed job isn't enough.** A bot with write access can push a branch whose workflow runs on an ordinary runner, with the repository's secrets. Both forges' source allows it. On Forgejo, the automatic token of a job in that repository allows much the same. The proposal is that bots work from forks, and that agent jobs run in a repository of their own; a Phase 0 spike checks it. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
 
 ## Phases
 
@@ -46,7 +46,7 @@ Each phase ships on its own. Each PR follows the usual rules: both forges handle
 
 ### Phase 0: spikes
 
-- **Escaping the sandbox through another runner.** Do this one first, because it can change Phase 1. On Gitea 1.27.3 and Forgejo 17.0.2, with an agent runner and an ordinary runner on the same org, have a bot with write access push a branch that adds a workflow for the ordinary runner, then one that only changes a script that existing CI runs. Record which runner takes the job and which secrets it gets. Then repeat with the bot working from a fork. This decides [how agents are contained](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
+- **Escaping the sandbox through another runner.** Do this one first, because it can change Phase 1. On Gitea 1.27.3 and Forgejo 17.0.2, with an agent runner and an ordinary runner on the same org, have a bot with write access push a branch that adds a workflow for the ordinary runner, then one that only changes a script that existing CI runs. Record which runner takes the job and which secrets it gets. Then repeat with the bot working from a fork, as a restricted user. From a job in the main repository, also try pushing a branch with the job's automatic token and opening a PR from it as the bot. Last, run the proposed setup end to end: the job in the agent's home repository, started by `workflow_dispatch`. This decides [how agents are contained](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
 - **gitea-mcp against Forgejo v17**, tool by tool, and arm64 images for gitea-mcp and forgejo-mcp. This decides [MCP](software-factory-mcp.md).
 - **Forgejo Authorized Integrations with the cluster's ServiceAccount issuer**, on minikube and on EKS or GKE. This decides [workload identity](software-factory-workload-identity.md).
 - **agentgateway v1.8 in front of a Kubernetes-backend runner on minikube.** Check that job pods get no key and that Cilium allows only the forge and the gateway. Then, on Forgejo, check whether gitea-runner passes Actions OIDC to jobs, and whether agentgateway's access log can name the repository from the job's OIDC token. This checks the [agent runner](software-factory-agent-runners.md) egress design end to end before it's built, and decides how [caller identity](software-factory-agent-runners.md#later-caller-identity-at-the-gateway) works.
@@ -67,7 +67,7 @@ Done when a workflow on an agent runner, triggered by an issue label, pushes a b
 - Raise the default Gitea image to 28.x, then turn on Gitea's native audit log with `Forge.spec.audit`.
 - [Forgejo audit in anvil](anvil-forgejo-audit.md).
 - [`Forge.spec.mcp`](software-factory-mcp.md), shaped by the Phase 0 spike.
-- [`ForgeAgent`](software-factory-agent.md), which commits the [workflow templates](software-factory-agent-workflows.md). This is the centre of the phase: it turns the Phase 1 pieces into one object.
+- [`ForgeAgent`](software-factory-agent.md), which runs each agent from a home repository and manages its forks. This is the centre of the phase: it turns the Phase 1 pieces into one object.
 
 ### Phase 3: scale and secretless identity
 
