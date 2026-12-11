@@ -110,6 +110,28 @@ var _ = Describe("Runner config", func() {
 		Expect(out).NotTo(HaveKey("container"))
 	})
 
+	It("labels a Kubernetes-backend Runner's job pods so the forge admits them", func() {
+		r := runner(hyperspikeiov1.RunnerSpec{
+			Backend: hyperspikeiov1.RunnerBackendKubernetes,
+			Labels:  []string{"ubuntu-latest:kubernetes://docker.gitea.com/runner-images:ubuntu-latest"},
+		})
+		Expect(parse(r)).To(HaveKeyWithValue("kubernetes", HaveKeyWithValue("pod_template",
+			HaveKeyWithValue("metadata", HaveKeyWithValue("labels", Equal(map[string]any{
+				"hyperspike.io/role":       "runner",
+				"hyperspike.io/runner":     "ci",
+				"hyperspike.io/runner-job": "true",
+			}))))))
+		// None of them is in the runner StatefulSet's selector, which would
+		// make it adopt job pods.
+		sts := runnerStatefulSet(r, testTarget("https://git.example"))
+		for k := range runnerJobPodLabels(r) {
+			Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(k))
+		}
+
+		r.Spec.Backend = hyperspikeiov1.RunnerBackendDocker
+		Expect(parse(r)).NotTo(HaveKey("kubernetes"))
+	})
+
 	It("mounts the config, points act_runner at it, and rolls the pods when it changes", func() {
 		r := runner(hyperspikeiov1.RunnerSpec{Labels: []string{"a:host"}})
 		tmpl := render(r)

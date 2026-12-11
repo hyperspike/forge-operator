@@ -379,6 +379,18 @@ It needs Kubernetes 1.30+, works with Persistent and, on Gitea, Ephemeral
 runners, and isn't available to Ephemeral runners on Forgejo
 (`KubernetesBackendUnsupported`), which run forgejo-runner.
 
+Job pods carry these labels, through gitea-runner's `kubernetes.pod_template`:
+
+| Label | Value |
+|-------|-------|
+| `hyperspike.io/role` | `runner`, which the forge's NetworkPolicy admits to its HTTP and SSH ports, as it does runner pods |
+| `hyperspike.io/runner` | the `Runner`'s name |
+| `hyperspike.io/runner-job` | `true` |
+
+Select job pods with the last two, for your own NetworkPolicies, for
+example. They aren't in the runner StatefulSet's selector, so it never
+adopts a job pod.
+
 ## Deleting
 
 Deleting a `Runner` removes its runners from the org or instance, then

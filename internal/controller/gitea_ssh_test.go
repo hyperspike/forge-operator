@@ -257,7 +257,7 @@ var _ = Describe("Gitea SSH and scheduling", func() {
 		It("applies node selector, tolerations and affinity to an existing StatefulSet", func() {
 			Expect(r.upsertGiteaSts(ctx, gitea, "", nil)).To(Succeed())
 			update(func(g *hyperspikeiov1.Forge) {
-				g.Spec.NodeSelector = map[string]string{"node.example.com/public-ip": "true"}
+				g.Spec.NodeSelector = map[string]string{"node.example.com/public-ip": labelTrue}
 				g.Spec.Tolerations = []corev1.Toleration{{Key: "edge", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
 				g.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
 					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
