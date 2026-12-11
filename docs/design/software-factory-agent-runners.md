@@ -310,7 +310,7 @@ llm-d, vLLM and `InferencePool`s remain the user's to run.
 
 ## Open questions
 
-- **Escaping through another runner (Phase 0 spike).** This design limits the job pod, not what the bot can make other runners do by pushing a workflow. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox). Until that is settled, an agent runner alone must not be described as containing an agent that has write access.
+- **Escaping through another runner (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)).** This design limits the job pod, not what the bot can make other runners do by pushing a workflow. The spike showed that on both forges, so an agent runner alone must never be described as containing an agent that has write access. [`ForgeAgent`](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox) closes it with a home repository and a fork.
 - **Cilium DNS rules and search paths.** Refusing names outside the allowlist breaks a resolver that gives up on the first REFUSED, rather than trying the next search domain. glibc and musl both carry on, but check the agent images in the e2e test.
 - **The forge's URL without Cilium (Phase 0 spike).** See [above](#the-forges-url-from-a-job). The answer decides whether plain NetworkPolicy can support a Forge with an ingress.
 - **Services in other namespaces when watching a set of namespaces.** Should a gateway outside the watched namespaces be allowed? The simplest rule is no.
