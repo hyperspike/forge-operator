@@ -1,4 +1,4 @@
-# An on-demand backup. The Gitea needs spec.backup set (see v1_gitea.yaml's
+# An on-demand backup. The Gitea needs spec.backup set (see v1_forge.yaml's
 # comment); the operator also creates Backups on spec.backup.schedule.
 apiVersion: hyperspike.io/v1
 kind: Backup

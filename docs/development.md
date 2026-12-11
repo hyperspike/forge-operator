@@ -74,7 +74,7 @@ make build-installer IMG=localhost:5000/controller:$TAG
 kubectl apply -f dist/install.yaml
 kubectl -n forge-operator-system rollout status deployment/forge-operator-controller-manager
 
-kubectl apply -f config/samples/v1_gitea.yaml
+kubectl apply -f config/samples/v1_forge.yaml
 make tunnel                # in another shell: reach the ingress
 ```
 
