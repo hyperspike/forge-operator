@@ -21,7 +21,7 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 | 7 | Merge queue | [software-factory-merge-queue.md](software-factory-merge-queue.md) | 3 | Outline |
 | 8 | Agent-scale defaults on `Forge` | [software-factory-forge-profile.md](software-factory-forge-profile.md) | 3 | Outline |
 | 9 | `AgentRun` on agent-sandbox | [software-factory-agentrun.md](software-factory-agentrun.md) | 4 | Deferred |
-| 10 | An agent resource (working name `ForgeAgent`) | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
+| 10 | `ForgeAgent`, a standing agent | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
 
 "Ready for review" means the API and behaviour are decided and the design can be implemented once it is approved. "Outline" means the shape is set, but the details wait until earlier phases land. "Blocked on a spike" means a Phase 0 experiment decides the API.
 

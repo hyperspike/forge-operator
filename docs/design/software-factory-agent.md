@@ -1,8 +1,6 @@
-# Design: an agent resource
+# Design: `ForgeAgent`
 
 Status: outline · Phase 2 of the [software factory plan](software-factory.md)
-
-The kind is called `ForgeAgent` here as a **working name**. See [Name](#name).
 
 ## Summary
 
@@ -96,7 +94,7 @@ Details the spike has to settle:
 
 ## Name
 
-`Agent` would fit the other kinds (`User`, `Org`, `Repo`, `Runner`), but kagent already has an `Agent` kind. The plan treats kagent as a partner, so one cluster may well run both, and `kubectl get agents` would be ambiguous. The name has to be settled before the API is implemented. The kind used for one execution, `AgentRun`, should follow it.
+`Agent` would fit the other kinds (`User`, `Org`, `Repo`, `Runner`), but kagent already has an `Agent` kind. The plan treats kagent as a partner, so one cluster may well run both, and `kubectl get agents` would be ambiguous. `ForgeAgent` avoids that and says what it belongs to.
 
 ## Open questions
 
@@ -110,4 +108,3 @@ Details the spike has to settle:
 
 - [Bot users](software-factory-bot-users.md) and [agent runners](software-factory-agent-runners.md) have shipped.
 - The sandbox escape spike has picked an option.
-- The name is settled.
