@@ -149,6 +149,12 @@ So a bot that works from a fork, but whose job runs in the main repository, stil
 - **Missed webhooks.** Should the operator also look for labelled issues now and then, as Ephemeral Runners poll the job queue?
 - **Runs per issue.** With read access the bot can't add labels, so it can't start itself. Should there still be a limit on how often one issue can start it?
 - **Instructions.** Should the prompt live in the resource, or in the repository, where changes to it are reviewed? The repository looks better, and most agent CLIs already read a file from it.
+- **MicroVMs outside the cluster.** An [agent runner](software-factory-agent-runners.md) with a Kata RuntimeClass would run each job in a VM, on nodes that support virtualization. Running agents in VMs somewhere else isn't covered, and [#850](https://github.com/hyperspike/forge-operator/discussions/850) asks who needs it. The reason matters, because each one points to a different design:
+  - *The nodes can't run VMs.* A node pool that can may be enough, with no new API.
+  - *No agent code on the cluster at all.* This needs an external sandbox, probably as another place an [`AgentRun`](software-factory-agentrun.md) can run.
+  - *More capacity than the cluster has.* A Runner in a second cluster may be enough.
+
+  An external sandbox can't rely on this plan's egress limits, which are Kubernetes network policies. It would need its own default-deny egress, a way to reach the forge and the model gateway from outside, and a way to get the bot's token to the VM.
 - **Budgets.** Limits on concurrent runs belong here. Limits on model spending belong to the gateway.
 
 ## Entry criteria
