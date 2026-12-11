@@ -156,7 +156,7 @@ to work together against a `Forge` named `gitea` on CloudNativePG:
 
 | Sample | Creates |
 |--------|---------|
-| [`v1_gitea.yaml`](../config/samples/v1_gitea.yaml) | The instance, with every optional feature commented in place. It sets `valkey: true`, so install the Valkey operator or remove that line |
+| [`v1_forge.yaml`](../config/samples/v1_forge.yaml) | The instance, with every optional feature commented in place. It sets `valkey: true`, so install the Valkey operator or remove that line |
 | [`user.yaml`](../config/samples/user.yaml) | Users `demo` and `demo2`, their password Secret, and an access token for `demo` (Secret `demo-ci-token`) |
 | [`org.yaml`](../config/samples/org.yaml) | Org `test` with a team containing `demo` |
 | [`repo.yaml`](../config/samples/repo.yaml) | `test/repo-sample` with topics, branch protection, a label and an Actions variable, and `demo/demo-dotfiles` |
@@ -169,7 +169,7 @@ Apply the ones you want into a fresh namespace, the instance first:
 
 ```sh
 kubectl create namespace samples
-kubectl -n samples apply -f config/samples/v1_gitea.yaml
+kubectl -n samples apply -f config/samples/v1_forge.yaml
 kubectl -n samples wait forge/gitea --for=condition=Ready --timeout=10m
 kubectl -n samples apply -f config/samples/user.yaml \
   -f config/samples/org.yaml -f config/samples/repo.yaml \
