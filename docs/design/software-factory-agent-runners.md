@@ -1,6 +1,6 @@
 # Design: agent runners
 
-Status: ready for review · Phase 1 of the [code factory plan](code-factory.md)
+Status: ready for review · Phase 1 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -10,7 +10,7 @@ Status: ready for review · Phase 1 of the [code factory plan](code-factory.md)
 2. **A deadline.** A hard limit on how long a job pod lives, enforced by the kubelet, mirroring Copilot's 59-minute cap.
 3. **Default-deny egress.** A job can reach only the forge, a model gateway, cluster DNS and the hosts the spec names. On Cilium this is a CiliumNetworkPolicy with DNS-aware FQDN rules. Without Cilium it is a plain NetworkPolicy, and FQDN entries are refused.
 
-The model gateway, such as agentgateway or LiteLLM, holds the model provider's keys and runs outside the Runner's namespace. Job pods get its URL as `MODEL_GATEWAY_URL` and never see a key. The bot's forge token reaches the job as an Actions secret (see [bot users](code-factory-bot-users.md)), so the Runner holds no credentials of its own.
+The model gateway, such as agentgateway or LiteLLM, holds the model provider's keys and runs outside the Runner's namespace. Job pods get its URL as `MODEL_GATEWAY_URL` and never see a key. The bot's forge token reaches the job as an Actions secret (see [bot users](software-factory-bot-users.md)), so the Runner holds no credentials of its own.
 
 ```yaml
 apiVersion: hyperspike.io/v1
@@ -261,7 +261,7 @@ actions/checkout, and most agent tools, use the URL the forge gives the job (`gi
 
 The controller reads the gateway Service and watches it, so a changed selector or port updates the policy. It doesn't require the gateway to be agentgateway. Any HTTP proxy that adds provider keys works, and the docs cover agentgateway and LiteLLM.
 
-`MODEL_GATEWAY_URL` is `<scheme>://<service>.<namespace>.svc:<port>`. Agent CLIs each read their own variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and so on). The workflow templates in [agent workflows](code-factory-agent-workflows.md) map it, which keeps per-agent knowledge out of the Runner.
+`MODEL_GATEWAY_URL` is `<scheme>://<service>.<namespace>.svc:<port>`. Agent CLIs each read their own variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and so on). The workflow templates in [agent workflows](software-factory-agent-workflows.md) map it, which keeps per-agent knowledge out of the Runner.
 
 The gateway's namespace must not be the Runner's. The runner's ServiceAccount holds `pods/exec` in its own namespace (`runnerJobRules`), so anything acting as it could exec into a gateway pod there and read the provider keys. A gateway in the Runner's namespace stops the Runner with `ModelGatewayInRunnerNamespace`.
 
@@ -310,6 +310,7 @@ llm-d, vLLM and `InferencePool`s remain the user's to run.
 
 ## Open questions
 
+- **Escaping through another runner (Phase 0 spike).** This design limits the job pod, not what the bot can make other runners do by pushing a workflow. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox). Until that is settled, an agent runner alone must not be described as containing an agent that has write access.
 - **Cilium DNS rules and search paths.** Refusing names outside the allowlist breaks a resolver that gives up on the first REFUSED, rather than trying the next search domain. glibc and musl both carry on, but check the agent images in the e2e test.
 - **The forge's URL without Cilium (Phase 0 spike).** See [above](#the-forges-url-from-a-job). The answer decides whether plain NetworkPolicy can support a Forge with an ingress.
 - **Services in other namespaces when watching a set of namespaces.** Should a gateway outside the watched namespaces be allowed? The simplest rule is no.

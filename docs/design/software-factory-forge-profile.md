@@ -1,6 +1,6 @@
 # Design: agent-scale defaults on `Forge`
 
-Status: outline · Phase 3 of the [code factory plan](code-factory.md)
+Status: outline · Phase 3 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -21,7 +21,7 @@ Each one is applied through fields the operator already has, or through `spec.co
 ## Entry criteria
 
 - **A load test.** Many small pushes, short-lived branches and concurrent PRs from a set of bots, run on the minikube kvm2 environment against the default settings and then the preset. Each default stays only if the numbers show it helps. Without the test, the preset would encode guesses.
-- **Bots.** [Bot users](code-factory-bot-users.md) exist, so the load test can use realistic identities and tokens.
+- **Bots.** [Bot users](software-factory-bot-users.md) exist, so the load test can use realistic identities and tokens.
 
 ## Open questions
 
