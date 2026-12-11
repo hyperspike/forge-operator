@@ -121,7 +121,9 @@ to move an existing install.
 
 ## Documentation
 
-The [documentation](docs/README.md) has guides for each feature:
+The documentation is at
+[docs.hyperspike.io/forge-operator](https://docs.hyperspike.io/forge-operator/),
+and in [`docs/`](docs/README.md). It has guides for each feature:
 
 - [How it works](docs/architecture.md): the operator, the anvil sidecar and
   what a `Forge` creates
