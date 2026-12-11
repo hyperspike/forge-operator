@@ -259,7 +259,7 @@ actions/checkout, and most agent tools, use the URL the forge gives the job (`gi
 
 ### Model gateway
 
-The controller reads the gateway Service and watches it, so a changed selector or port updates the policy. It doesn't require the gateway to be agentgateway. Any HTTP proxy that adds provider keys works, and the docs cover agentgateway and LiteLLM.
+The controller reads the gateway Service and watches it, so a changed selector or port updates the policy. It doesn't require the gateway to be agentgateway. Any HTTP proxy that adds provider credentials works, and the docs cover agentgateway and LiteLLM. Those credentials need not be static keys. The Claude and OpenAI APIs accept SPIRE JWT-SVIDs through workload identity federation, so a gateway with a SPIFFE identity can exchange it for short-lived provider tokens. That is the gateway's configuration, not the Runner's. The isolation rules below apply either way, since a federated token is still worth stealing for its lifetime.
 
 `MODEL_GATEWAY_URL` is `<scheme>://<service>.<namespace>.svc:<port>`. Agent CLIs each read their own variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and so on). The workflow templates in [agent workflows](software-factory-agent-workflows.md) map it, which keeps per-agent knowledge out of the Runner.
 
