@@ -1,6 +1,6 @@
 # Design: bot users with scoped, rotating tokens
 
-Status: ready for review · Phase 1 of the [code factory plan](code-factory.md)
+Status: ready for review · Phase 1 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -67,7 +67,7 @@ These facts come from reading the forges' source, at Gitea v1.27.3 (the operator
 
 - **Changing how non-bot users get tokens.** Admin-minted tokens would also lift the `sourceId` rule for people's accounts. That change affects existing users, so it is tracked separately in #824.
 - **Gitea deploy tokens.** They give git access without API access or the bot's identity, which is not what an agent needs. A `Repo.spec.deployTokens` field could come later for git-only consumers.
-- **Secretless tokens.** Pods authenticating with a projected ServiceAccount token is [workload identity](code-factory-workload-identity.md), Phase 3.
+- **Secretless tokens.** Pods authenticating with a projected ServiceAccount token is [workload identity](software-factory-workload-identity.md), Phase 3.
 - **Bots on a forge reached through `instance.connection` on Gitea.** The operator holds only an admin token for those, and Gitea needs the admin's password to mint another user's token. Such a User reports `AdminPasswordRequired`. A Phase 0 spike looks for a way around this; see the open questions.
 
 ## API
@@ -166,7 +166,7 @@ Repositories []string `json:"repositories,omitempty"`
 ### Creating a bot
 
 1. Create the account with `POST /admin/users`, with `must_change_password: false`, `send_notify: false` and a random 32-byte password. The password is never written anywhere, so nobody, including the operator, can sign in with it.
-2. On Gitea 28 and later, `PATCH /admin/users/{name}` with `{"type": "Bot"}` and no auth fields. On Forgejo with `is_bot`, `PATCH` with `{"is_bot": true}`. Both are detected through the forge capability set (see [the plan](code-factory.md#cross-cutting-decisions)), not by hard-coded version checks in the User controller.
+2. On Gitea 28 and later, `PATCH /admin/users/{name}` with `{"type": "Bot"}` and no auth fields. On Forgejo with `is_bot`, `PATCH` with `{"is_bot": true}`. Both are detected through the forge capability set (see [the plan](software-factory.md#cross-cutting-decisions)), not by hard-coded version checks in the User controller.
 3. The bot type is checked on every reconcile, as the other account fields are now, so a type changed in the web UI is set back.
 
 No password Secret is created for a bot. `passwordRef` and `password()` are not called for one.
@@ -193,6 +193,8 @@ Non-bot users keep signing in as themselves. Moving them onto the same path is #
 
 - **Forgejo v15+:** `repositories` is sent as `[{owner, name}]`. It is recorded in a new Secret annotation, `hyperspike.io/token-repositories`, next to the scopes, and a change replaces the token, as a scope change does now.
 - **Gitea, and Forgejo < v15:** the token isn't created. If it already exists, because `repositories` was added to an existing token, the existing token is revoked and its Secret deleted. Keeping a broader token than the spec allows would be failing open. The other tokens on the User are still synced, and `Ready` is False with `TokenRepositoriesUnsupported`, naming the token.
+
+> **Write access is under review.** The examples here give the bot write access to the repository. That may let an agent run code outside its sandbox, so a Phase 0 spike compares it with working from a fork. If forks win, `bot: true` also has to make the account a restricted user, which `User` can't do today. See [keeping the agent in its sandbox](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox).
 
 **Narrowing a bot on Gitea.** A Gitea PAT reaches every repository its account can reach. A bot's account starts out with access to none, so it is narrowed by giving it access only where it needs it: as a collaborator on `Repo.spec.collaborators`, or as a member of a team without `includeAllRepos`. The docs should present this as the Gitea way to do it, and warn against adding a bot to an org's Owners team.
 

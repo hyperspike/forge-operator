@@ -1,6 +1,6 @@
 # Design: a managed MCP server per forge
 
-Status: blocked on a Phase 0 spike · Phase 2 of the [code factory plan](code-factory.md)
+Status: blocked on a Phase 0 spike · Phase 2 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -38,12 +38,12 @@ If neither image publishes arm64, the operator can't make it a default image. Th
 
 - **Spec:** `enabled`, `image` (default chosen by the spike), `replicas`, `resources`, `readOnly`, and `clientsFrom` (NetworkPolicy peers, like `networkPolicy.clientsFrom`). There is no PodTemplateSpec.
 - **Objects:** a Deployment, a Service, a NetworkPolicy, and, with `spec.tls`, a cert-manager Certificate, as the forge's own Service has. They are owned by the Forge and named `<forge>-mcp`.
-- **No stored token.** The server is started with no PAT. Requests without a bearer token fail. Agents send their bot's token, from the same Actions secret their workflow already uses (see [bot users](code-factory-bot-users.md)).
+- **No stored token.** The server is started with no PAT. Requests without a bearer token fail. Agents send their bot's token, from the same Actions secret their workflow already uses (see [bot users](software-factory-bot-users.md)).
 - **Network.**
   - Ingress allows `clientsFrom`, plus job pods of agent Runners (`hyperspike.io/runner-job: "true"`) on this forge.
   - The MCP pods' egress goes only to the forge's pods.
   - The forge's ingress policy admits the MCP pods.
-  - [Agent runners](code-factory-agent-runners.md) on this forge allow egress to the MCP Service automatically, like the forge itself.
+  - [Agent runners](software-factory-agent-runners.md) on this forge allow egress to the MCP Service automatically, like the forge itself.
   - Job pods get `FORGE_MCP_URL`.
 - **Behind a gateway (optional, docs only).** The docs show agentgateway fronting the MCP Service, so that agents reach forge tools and third-party tools through one JWT and RBAC policy point. The operator doesn't configure agentgateway.
 - **OAuth 2.1 mode** is deferred. It needs an OAuth app per client, which `OAuthApp` could provide, but no one has asked for it.

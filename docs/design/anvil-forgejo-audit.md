@@ -1,6 +1,6 @@
 # Design: an audit log for Forgejo, derived by anvil
 
-Status: draft · Phase 2 of the [code factory plan](code-factory.md)
+Status: draft · Phase 2 of the [software factory plan](software-factory.md)
 
 ## Summary
 

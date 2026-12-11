@@ -1,10 +1,10 @@
 # Design: secretless workload identity on Forgejo
 
-Status: blocked on a Phase 0 spike · Phase 3 of the [code factory plan](code-factory.md)
+Status: blocked on a Phase 0 spike · Phase 3 of the [software factory plan](software-factory.md)
 
 ## Summary
 
-Forgejo v16's **Authorized Integrations** let a JWT from a trusted OIDC issuer act as a user, with set scopes and repositories, if its claims match rules. Registering the cluster's ServiceAccount issuer for a [bot](code-factory-bot-users.md) would let pods call Forgejo with a projected ServiceAccount token, with no token Secret at all. This mirrors how the operator already binds IRSA and GKE or Azure workload identity to the forge's own ServiceAccount.
+Forgejo v16's **Authorized Integrations** let a JWT from a trusted OIDC issuer act as a user, with set scopes and repositories, if its claims match rules. Registering the cluster's ServiceAccount issuer for a [bot](software-factory-bot-users.md) would let pods call Forgejo with a projected ServiceAccount token, with no token Secret at all. This mirrors how the operator already binds IRSA and GKE or Azure workload identity to the forge's own ServiceAccount.
 
 ```yaml
 apiVersion: hyperspike.io/v1

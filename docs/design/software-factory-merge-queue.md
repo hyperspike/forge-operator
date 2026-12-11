@@ -1,6 +1,6 @@
 # Design: a merge queue
 
-Status: outline · Phase 3 of the [code factory plan](code-factory.md)
+Status: outline · Phase 3 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -10,7 +10,7 @@ Many agent PRs into one branch cause storms of rebases and CI runs, and neither 
 
 [gitea-mq](https://pkg.go.dev/github.com/Mic92/gitea-mq) already supports both forges. The docs add a recipe: a bot `User` for it with a token, a webhook from `Repo.spec.webhooks`, and its Deployment. The operator ships nothing for it.
 
-Decide whether to go further by running it against the [agent-scale load test](code-factory-forge-profile.md): many concurrent bot PRs into one protected branch.
+Decide whether to go further by running it against the [agent-scale load test](software-factory-forge-profile.md): many concurrent bot PRs into one protected branch.
 
 ## Step 2, if needed: `MergeQueue`
 
