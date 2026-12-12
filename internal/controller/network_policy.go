@@ -143,36 +143,43 @@ func numberedPort(n int) []netv1.NetworkPolicyPort {
 	return []netv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p}}
 }
 
-// runnersPeer admits the runner and job pods of the Runners that register
-// with gitea: pods labeled as runners for this Forge, in the namespaces
-// that hold such a Runner. Labels alone aren't enough, since anyone who
-// can create a pod can set them; the namespaces bound who that is. None
-// with no Runners.
-func runnersPeer(gitea *hyperv1.Forge, runnerNamespaces []string) []netv1.NetworkPolicyPeer {
-	if len(runnerNamespaces) == 0 {
+// forgeClients are the sorted namespaces of the operator's objects that
+// work for a Forge, whose pods its NetworkPolicies admit.
+type forgeClients struct {
+	// runners hold Runners that register with it.
+	runners []string
+	// woodpeckers hold Woodpeckers that build it.
+	woodpeckers []string
+}
+
+// forgeClientPeer admits the pods with role that work for gitea: pods
+// labeled with that role and this Forge, in namespaces, which hold the
+// objects that run them. Labels alone aren't enough, since anyone who can
+// create a pod can set them; the namespaces bound who that is. None with
+// no namespaces.
+func forgeClientPeer(gitea *hyperv1.Forge, role string, namespaces []string) []netv1.NetworkPolicyPeer {
+	if len(namespaces) == 0 {
 		return nil
 	}
 	pods := forgeLabels(client.ObjectKeyFromObject(gitea))
-	pods[roleLabel] = roleRunner
+	pods[roleLabel] = role
 	return []netv1.NetworkPolicyPeer{{
 		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-			Key: namespaceNameLabel, Operator: metav1.LabelSelectorOpIn, Values: runnerNamespaces,
+			Key: namespaceNameLabel, Operator: metav1.LabelSelectorOpIn, Values: namespaces,
 		}}},
 		PodSelector: &metav1.LabelSelector{MatchLabels: pods},
 	}}
 }
 
 // giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
-// runnerNamespaces are the sorted namespaces of the Runners that register
-// with it.
-func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, runnerNamespaces []string) *netv1.NetworkPolicy {
+func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) *netv1.NetworkPolicy {
 	np := gitea.Spec.NetworkPolicy
-	runners := runnersPeer(gitea, runnerNamespaces)
+	runners := forgeClientPeer(gitea, roleRunner, clients.runners)
 	ingress, _ := ingressPeers(gitea)
 
 	httpFrom := append([]netv1.NetworkPolicyPeer{}, ingress...)
 	httpFrom = append(httpFrom, runners...)
-	httpFrom = append(httpFrom, woodpeckerPeer())
+	httpFrom = append(httpFrom, forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...)
 	if operatorNamespace != "" {
 		httpFrom = append(httpFrom, namespacePeer(operatorNamespace))
 	}
@@ -207,15 +214,6 @@ func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, runnerNa
 			PolicyTypes: []netv1.PolicyType{netv1.PolicyTypeIngress},
 			Ingress:     rules,
 		},
-	}
-}
-
-// woodpeckerPeer is the Woodpecker servers, in any namespace, which call
-// Gitea's API and keep their database on its Postgres cluster.
-func woodpeckerPeer() netv1.NetworkPolicyPeer {
-	return netv1.NetworkPolicyPeer{
-		NamespaceSelector: &metav1.LabelSelector{},
-		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{roleLabel: roleWoodpecker}},
 	}
 }
 
@@ -257,15 +255,16 @@ func databasePods(gitea *hyperv1.Forge) (map[string]string, string) {
 
 // desiredNetworkPolicies returns the policies for the instance, keyed by name.
 // Disabled, it returns none.
-func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, runnerNamespaces []string) map[string]*netv1.NetworkPolicy {
+func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) map[string]*netv1.NetworkPolicy {
 	out := map[string]*netv1.NetworkPolicy{}
 	if gitea.Spec.NetworkPolicy == nil || !gitea.Spec.NetworkPolicy.Enabled {
 		return out
 	}
 	add := func(p *netv1.NetworkPolicy) { out[p.Name] = p }
-	add(giteaNetworkPolicy(gitea, operatorNamespace, runnerNamespaces))
+	add(giteaNetworkPolicy(gitea, operatorNamespace, clients))
 	pods, opNS := databasePods(gitea)
-	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort, woodpeckerPeer()))
+	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
+		forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...))
 	if gitea.Spec.Valkey {
 		add(backendNetworkPolicy(gitea, gitea.Name+"-valkey", map[string]string{
 			"app.kubernetes.io/name":     "valkey",
@@ -285,14 +284,14 @@ func networkPolicyNames(gitea *hyperv1.Forge) []string {
 // deletes the ones it no longer wants (all of them when disabled).
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
-	var runnerNamespaces []string
+	var clients forgeClients
 	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
 		var err error
-		if runnerNamespaces, err = forgeRunnerNamespaces(ctx, r.Client, gitea); err != nil {
+		if clients, err = forgeClientNamespaces(ctx, r.Client, gitea); err != nil {
 			return err
 		}
 	}
-	want := desiredNetworkPolicies(gitea, r.OperatorNamespace, runnerNamespaces)
+	want := desiredNetworkPolicies(gitea, r.OperatorNamespace, clients)
 	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
 		if _, ok := ingressPeers(gitea); !ok {
 			if gitea.Spec.Gateway != nil {
@@ -346,36 +345,80 @@ func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hype
 	return nil
 }
 
-// forgeRunnerNamespaces are the sorted namespaces of the Runners that
-// register with gitea.
-func forgeRunnerNamespaces(ctx context.Context, c client.Client, gitea *hyperv1.Forge) ([]string, error) {
+// forgeClientNamespaces finds the namespaces of the Runners and
+// Woodpeckers that work for gitea.
+func forgeClientNamespaces(ctx context.Context, c client.Client, gitea *hyperv1.Forge) (forgeClients, error) {
+	key := client.ObjectKeyFromObject(gitea)
 	runners := &hyperv1.RunnerList{}
 	if err := c.List(ctx, runners); err != nil {
-		return nil, err
+		return forgeClients{}, err
 	}
-	key := client.ObjectKeyFromObject(gitea)
+	runnerNS, err := namespacesOf(ctx, c, key, runners.Items, runnerForge)
+	if err != nil {
+		return forgeClients{}, err
+	}
+	wps := &hyperv1.WoodpeckerList{}
+	if err := c.List(ctx, wps); err != nil {
+		return forgeClients{}, err
+	}
+	wpNS, err := namespacesOf(ctx, c, key, wps.Items, woodpeckerForgeKey)
+	if err != nil {
+		return forgeClients{}, err
+	}
+	return forgeClients{runners: runnerNS, woodpeckers: wpNS}, nil
+}
+
+// namespacesOf are the sorted namespaces of the items that forgeOf says
+// work for the Forge key.
+func namespacesOf[T any, P interface {
+	*T
+	client.Object
+}](ctx context.Context, c client.Client, key types.NamespacedName, items []T,
+	forgeOf func(context.Context, client.Client, P) (types.NamespacedName, bool, error)) ([]string, error) {
 	seen := map[string]bool{}
-	for i := range runners.Items {
-		forge, ok, err := runnerForge(ctx, c, &runners.Items[i])
+	for i := range items {
+		obj := P(&items[i])
+		forge, ok, err := forgeOf(ctx, c, obj)
 		if err != nil {
 			return nil, err
 		}
 		if ok && forge == key {
-			seen[runners.Items[i].Namespace] = true
+			seen[obj.GetNamespace()] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
-// runnerForgeRequests maps a Runner to the Forge it registers with, so the
-// Forge's NetworkPolicy follows the namespaces its Runners are in.
-func runnerForgeRequests(c client.Client) handler.MapFunc {
+// woodpeckerForgeKey is the Forge a Woodpecker builds, read from its spec
+// and its Org's, without building a client. ok is false for an Org that
+// doesn't exist.
+func woodpeckerForgeKey(ctx context.Context, c client.Client, wp *hyperv1.Woodpecker) (types.NamespacedName, bool, error) {
+	if wp.Spec.Instance != nil {
+		return instanceKey(*wp.Spec.Instance, wp.Namespace), true, nil
+	}
+	if wp.Spec.Org == nil {
+		return types.NamespacedName{}, false, nil
+	}
+	org := &hyperv1.Org{}
+	if err := c.Get(ctx, woodpeckerOrgKey(wp), org); err != nil {
+		return types.NamespacedName{}, false, client.IgnoreNotFound(err)
+	}
+	if org.Spec.Instance.Connection != nil || org.Spec.Instance.Name == "" {
+		return types.NamespacedName{}, false, nil
+	}
+	return instanceKey(org.Spec.Instance, org.Namespace), true, nil
+}
+
+// forgeClientRequests maps a Runner or Woodpecker to the Forge it works
+// for, so the Forge's NetworkPolicies follow the namespaces they are in.
+func forgeClientRequests[P client.Object](c client.Client,
+	forgeOf func(context.Context, client.Client, P) (types.NamespacedName, bool, error)) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		runner, ok := obj.(*hyperv1.Runner)
+		o, ok := obj.(P)
 		if !ok {
 			return nil
 		}
-		forge, ok, err := runnerForge(ctx, c, runner)
+		forge, ok, err := forgeOf(ctx, c, o)
 		if err != nil || !ok {
 			return nil
 		}

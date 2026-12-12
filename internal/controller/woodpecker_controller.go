@@ -577,6 +577,9 @@ func woodpeckerServerPod(wp *hyperv1.Woodpecker, f *woodpeckerForge, oauth woodp
 	applyRestricted(&pod, openShift)
 	l := woodpeckerLabels(wp.Name)
 	l[roleLabel] = roleWoodpecker
+	// The Forge's NetworkPolicies admit its Woodpeckers by these, from
+	// their namespaces.
+	maps.Copy(l, forgeLabels(client.ObjectKeyFromObject(f.git)))
 	tmpl := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels: l,

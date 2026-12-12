@@ -39,7 +39,7 @@ spec:
 
 - **gitea-runner's Kubernetes backend** (v6.1.0, `docs/kubernetes.md`, `act/container/kubernetes.go`) starts each job as a pod in the runner's namespace. `kubernetes.pod_template` in `config.yaml` is merged into every job pod as a whole manifest, metadata included, like a strategic merge patch. A container named `job` merges into the job container. Job pods mount no ServiceAccount token unless the template asks for one, and they carry `app.kubernetes.io/managed-by: gitea-runner` and `com.gitea.runner.uuid`. By default, the runner copies files into the job over `pods/exec`. The `auto` and `direct` transfer modes instead have the job fetch them from the runner pod.
 - **Forgejo.** Ephemeral runners on Forgejo run forgejo-runner, which has no Kubernetes backend, and the Runner reports `KubernetesBackendUnsupported`. Persistent runners on Forgejo run gitea-runner, which does have one. Persistent with the Kubernetes backend is still one pod per job: only the runner pod persists, and it runs no jobs itself. Forgejo gets the same sandbox through `mode: Persistent`.
-- **The forge's ingress policy** (`giteaNetworkPolicy`) admits pods labelled `hyperspike.io/role: runner` in any namespace to the forge's HTTP and SSH ports. Runner pods carry that label, but Kubernetes-backend job pods don't today.
+- **The forge's ingress policy** (`giteaNetworkPolicy`) admits pods labelled `hyperspike.io/role: runner`, `hyperspike.io/instance` and `hyperspike.io/instance-namespace` (the Forge's name and namespace) to the forge's HTTP and SSH ports, from the namespaces of the Runners that register with it. Woodpecker servers are admitted the same way by `hyperspike.io/role: woodpecker`. Runner pods and Kubernetes-backend job pods carry these labels. The namespace is the boundary, since anyone who can create pods there can set the labels.
 - **No Cilium support exists yet.** The operator writes only `networking.k8s.io` NetworkPolicies, for ingress. Optional APIs are detected through the RESTMapper, as `detectGatewayAPI` does in `gitea_gateway.go`.
 - **The egress pattern** comes from the [report](../reports/Code%20factories%20for%20forge%20operator.md#kubernetes-now-has-a-standard-sandbox-and-the-egress-pattern-is-settled). Default-deny makes the gateway the only way out. Cilium's DNS proxy closes off DNS exfiltration through cluster DNS, which agent-sandbox [#1045](https://github.com/kubernetes-sigs/agent-sandbox/issues/1045) records. The forge is the one destination the operator controls, so forge access uses the bot's own scoped token, with no gateway in between.
 
@@ -192,7 +192,9 @@ kubernetes:
   pod_template:
     metadata:
       labels:
-        hyperspike.io/role: runner            # the forge's ingress policy admits it
+        hyperspike.io/role: runner            # with the next two, the forge's ingress policy admits it
+        hyperspike.io/instance: git
+        hyperspike.io/instance-namespace: forge
         hyperspike.io/runner: agents          # the egress policy selects it
         hyperspike.io/runner-job: "true"
     spec:
@@ -206,7 +208,7 @@ kubernetes:
         - {name: MODEL_GATEWAY_URL, value: "http://agentgateway.ai.svc:8080"}
 ```
 
-- **Labels.** Job pods get `hyperspike.io/runner` and `hyperspike.io/runner-job`, which are new, rather than the runner pods' `labels(runner.Name)`. That set is the runner StatefulSet's selector, and a StatefulSet adopts orphan pods matching its selector. `hyperspike.io/role: runner` lets job pods reach the forge's HTTP and SSH ports under the forge's existing ingress policy. The same label is set on job pods of Kubernetes-backend Runners without `agent`, which fixes the same gap for them.
+- **Labels.** Job pods get `hyperspike.io/runner` and `hyperspike.io/runner-job`, which are new, rather than the runner pods' `labels(runner.Name)`. That set is the runner StatefulSet's selector, and a StatefulSet adopts orphan pods matching its selector. `hyperspike.io/role: runner` with the Forge's `hyperspike.io/instance` and `hyperspike.io/instance-namespace` lets job pods reach the forge's HTTP and SSH ports under the forge's ingress policy, from the Runner's namespace. Job pods of Kubernetes-backend Runners without `agent` carry them too.
 - **Deadline.** `activeDeadlineSeconds` is `maxDurationMinutes × 60`. gitea-runner's `runner.timeout` is set one minute shorter, unless `config.timeoutMinutes` is lower still. The runner then cancels the job and reports it as failed before the kubelet kills the pod.
 - **Transfer mode.** It stays at the default, `pods/exec`, so a job never needs to connect to the runner pod. If the Runner enables the cache, the egress policy allows job pods to reach the runner pod on the cache port. The operator then pins `cache.port` to 8088, because a random port can't be written into a policy.
 - **Config hash.** The pod template is part of `config.yaml`, so a change to `agent` changes the runner config hash and rolls the runner pods, as other config changes do.
@@ -286,7 +288,7 @@ The gateway's namespace must not be the Runner's. The runner's ServiceAccount ho
 
 ## Rollout
 
-1. **Job pod labels.** `hyperspike.io/role: runner` on every Kubernetes-backend Runner's job pods. This is small and independently useful.
+1. **Job pod labels and the forge's ingress policy.** `hyperspike.io/role: runner` and the Forge's instance labels on every Kubernetes-backend Runner's job pods, and the forge's ingress policy narrowed to its own runners and Woodpeckers, from their namespaces. Done in #859.
 2. **The `agent` API.** The RuntimeClass and deadline, with no egress yet: pod template, conditions and docs.
 3. **NetworkPolicy egress.** Forge, DNS, gateway, CIDRs and runner cache, plus ordering.
 4. **CiliumNetworkPolicy.** Detection, FQDNs and DNS rules.

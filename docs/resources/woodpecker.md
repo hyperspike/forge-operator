@@ -79,9 +79,10 @@ The server reads every credential from a mounted file (`*_FILE`
 settings), never from its environment. It reaches Gitea through the
 in-cluster Service, trusting the instance's CA when it has its own, and
 sends browsers to Gitea's public URL to sign in. Its pods are labelled
-`hyperspike.io/role: woodpecker`, which the Gitea's
+`hyperspike.io/role: woodpecker`, `hyperspike.io/instance: <gitea>` and
+`hyperspike.io/instance-namespace: <its namespace>`, which the Gitea's
 [NetworkPolicies](../gitea/security.md#networkpolicies) admit to Gitea and
-its database.
+its database from the Woodpecker's namespace.
 
 With `org`, only the org's members can sign in and only its repositories
 can be activated (`WOODPECKER_ORGS`). `admins` are made Woodpecker admins

@@ -2684,8 +2684,10 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
-		// A Runner's namespace joins its Forge's NetworkPolicy.
-		Watches(&hyperv1.Runner{}, handler.EnqueueRequestsFromMapFunc(runnerForgeRequests(mgr.GetClient())))
+		// A Runner's or Woodpecker's namespace joins its Forge's
+		// NetworkPolicies.
+		Watches(&hyperv1.Runner{}, handler.EnqueueRequestsFromMapFunc(forgeClientRequests(mgr.GetClient(), runnerForge))).
+		Watches(&hyperv1.Woodpecker{}, handler.EnqueueRequestsFromMapFunc(forgeClientRequests(mgr.GetClient(), woodpeckerForgeKey)))
 	if zalandoEnabled {
 		b = b.Owns(&zalandov1.Postgresql{})
 	}
