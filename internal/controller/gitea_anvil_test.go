@@ -101,7 +101,7 @@ var _ = Describe("anvil sidecar", func() {
 		gitea.Spec.TLS = true
 		Expect(r.upsertGiteaSts(ctx, gitea, "aaaa", nil)).To(Succeed())
 		Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
-		Expect(containerNamed(sts.Spec.Template.Spec.Containers, anvilContainer).Env).To(ContainElement(corev1.EnvVar{Name: "GITEA_TLS", Value: iniTrue}))
+		Expect(containerNamed(sts.Spec.Template.Spec.Containers, anvilContainer).Env).To(ContainElement(corev1.EnvVar{Name: "GITEA_TLS", Value: "true"}))
 	})
 
 	It("passes the admin account's ID to anvil, optional until the operator records it", func() {

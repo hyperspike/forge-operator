@@ -18,6 +18,8 @@ package controller
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	hyperspikeClient "hyperspike.io/forge-operator/internal/client"
@@ -70,18 +72,35 @@ var (
 
 // newForgeInfo works out the forge and its capabilities from the version
 // its API reports. Forgejo reports its own version with the Gitea version
-// it is compatible with appended, as "17.0.2+gitea-1.22.0". A version that
-// doesn't parse has no capabilities, so controllers fail closed.
+// it is compatible with appended, as "17.0.2+gitea-1.22.0".
 //
-// A pre-release or development build counts as the release it leads to:
-// 28.0.0-rc1 has Gitea 28's capabilities.
+// The forge is told apart by that suffix rather than by isForgejo on
+// spec.image: a Runner holds only an API client for the forge it registers
+// with, and the version it reports is what that forge can actually do.
+//
+// A version with more than it should after major.minor.patch, such as
+// "1.27.3_hs" or "1.27.3.1" from a custom build, counts as the release its
+// leading numbers name. One with no leading number has no capabilities, so
+// controllers fail closed.
+//
+// A release candidate counts as the release it leads to: 28.0.0-rc1 has
+// Gitea 28's capabilities, since features are frozen by then. A development
+// build doesn't: Gitea's main reports "1.28.0+dev-40-gabc" and Forgejo's
+// "16.0.0-dev-5-gabc" from the first day of the cycle, before that release's
+// features land, so such a build counts as the release before it.
 func newForgeInfo(version string) forgeInfo {
 	f := forgeInfo{forgejo: strings.Contains(version, "+gitea-"), version: version}
-	v, ok := parseVersion(version)
+	v, ok := parseForgeVersion(version)
 	if !ok {
 		return f
 	}
-	atLeast := func(min forgeVersion) bool { return !v.less(min) }
+	dev := devBuild.MatchString(version)
+	atLeast := func(min forgeVersion) bool {
+		if dev {
+			return min.less(v)
+		}
+		return !v.less(min)
+	}
 	if f.forgejo {
 		f.ephemeral = atLeast(forgejoEphemeralRunners)
 		f.repoLimitedTokens = atLeast(forgejoRepoLimitedToken)
@@ -95,6 +114,35 @@ func newForgeInfo(version string) forgeInfo {
 	f.audit = atLeast(giteaAudit)
 	f.actionsOIDC = atLeast(giteaActionsOIDC)
 	return f
+}
+
+// devBuild matches a development build of the release a version names:
+// Gitea's 1.28.0+dev-40-gabc and Forgejo's 16.0.0-dev-5-gabc+gitea-1.22.0.
+var devBuild = regexp.MustCompile(`^v?\d+(?:\.\d+){0,2}[-+]dev\b`)
+
+// leadingVersion matches the major[.minor[.patch]] a version starts with.
+var leadingVersion = regexp.MustCompile(`^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?`)
+
+// parseForgeVersion parses the version a forge's API reports. It takes what
+// parseVersion takes and, failing that, the leading numbers of a version
+// from a custom build that parseVersion rejects.
+func parseForgeVersion(s string) (forgeVersion, bool) {
+	if v, ok := parseVersion(s); ok {
+		return v, true
+	}
+	m := leadingVersion.FindStringSubmatch(s)
+	if m == nil {
+		return forgeVersion{}, false
+	}
+	var v forgeVersion
+	v.major, _ = strconv.Atoi(m[1])
+	if m[2] != "" {
+		v.minor, _ = strconv.Atoi(m[2])
+	}
+	if m[3] != "" {
+		v.patch, _ = strconv.Atoi(m[3])
+	}
+	return v, true
 }
 
 // detectForge asks the forge for its version and works out what it can do.

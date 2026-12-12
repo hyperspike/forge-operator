@@ -391,6 +391,15 @@ Select job pods with the last two, for your own NetworkPolicies, for
 example. They aren't in the runner StatefulSet's selector, so it never
 adopts a job pod.
 
+Labels aren't an authentication boundary: any pod that can be created with
+these labels, in any namespace, matches them, and reaches the forge's HTTP
+and SSH ports as a runner does. Use them to select job pods, not to trust
+them, and limit who can create pods where that matters.
+
+Upgrading to an operator that writes these labels changes each
+Kubernetes-backend Runner's config, so its runner pods restart once, and a
+job still running is stopped after `shutdown_timeout`.
+
 ## Deleting
 
 Deleting a `Runner` removes its runners from the org or instance, then

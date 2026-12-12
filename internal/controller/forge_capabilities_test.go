@@ -26,7 +26,13 @@ func TestNewForgeInfo(t *testing.T) {
 		"1.26.2":             {ephemeral: true},
 		"v1.27.3":            {ephemeral: true},
 		"1.27.3+dev-12-gabc": {ephemeral: true},
+		"1.26.2+dev-3-gabc":  {},
 		"28.0.0-rc1":         {ephemeral: true, botType: true, audit: true},
+		"28.0.0+dev-40-gabc": {ephemeral: true},
+		// A custom build's version counts as its leading numbers.
+		"1.27.3_hs":          {ephemeral: true},
+		"1.27.3.1":           {ephemeral: true},
+		"1.27.3 (build abc)": {ephemeral: true},
 		"28.4.0":             {ephemeral: true, botType: true, audit: true},
 		"29":                 {ephemeral: true, botType: true, audit: true, actionsOIDC: true},
 		// Forgejo reports the Gitea version it is compatible with too,
@@ -35,7 +41,10 @@ func TestNewForgeInfo(t *testing.T) {
 		"15.0.0+gitea-1.22.0":                 {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true},
 		"16.0.0+gitea-1.22.0":                 {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true, adminTokenAPI: true},
 		"17.0.2+gitea-1.22.0":                 {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true, adminTokenAPI: true},
-		"18.0.0-dev-123-gabcdef+gitea-1.22.0": {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true, adminTokenAPI: true, botType: true},
+		"18.0.0-dev-123-gabcdef+gitea-1.22.0": {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true, adminTokenAPI: true},
+		"18.0.0-rc1+gitea-1.22.0":             {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true, adminTokenAPI: true, botType: true},
+		// A development build counts as the release before the one it names.
+		"16.0.0-dev-5-gabc+gitea-1.22.0": {forgejo: true, ephemeral: true, repoLimitedTokens: true, actionsOIDC: true},
 		// An unparsable version has no capabilities.
 		"main":             {},
 		"dev+gitea-1.22.0": {forgejo: true},
