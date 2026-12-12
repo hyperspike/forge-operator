@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -251,6 +252,47 @@ var _ = Describe("NetworkPolicies", func() {
 		Expect(ruleFor(all["np"], "http")[0].From).To(ContainElements(anyPeer(roleRunner), anyPeer(roleWoodpecker)))
 		Expect(ruleFor(all["np"], "ssh")[0].From).To(ContainElement(anyPeer(roleRunner)))
 		Expect(all["np-db"].Spec.Ingress[0].From).To(ContainElement(anyPeer(roleWoodpecker)))
+	})
+
+	It("resolves an unset clientScope to Forge for a new Forge and Cluster for one that predates it", func() {
+		rec := events.NewFakeRecorder(5)
+		r := &ForgeReconciler{Recorder: rec}
+
+		fresh := instance()
+		r.resolveClientScope(fresh)
+		Expect(fresh.Status.ClientScope).To(Equal(hyperspikeiov1.ClientScopeForge))
+		Expect(clusterClientScope(fresh)).To(BeFalse())
+		Expect(rec.Events).To(BeEmpty())
+
+		old := instance()
+		old.Status.Image = "gitea/gitea:1.26.2"
+		r.resolveClientScope(old)
+		Expect(old.Status.ClientScope).To(Equal(hyperspikeiov1.ClientScopeCluster))
+		Expect(clusterClientScope(old)).To(BeTrue())
+		Expect(rec.Events).To(Receive(ContainSubstring("NetworkPolicyClientScope")))
+
+		// Recorded once: a later reconcile keeps it, without another event.
+		r.resolveClientScope(old)
+		Expect(old.Status.ClientScope).To(Equal(hyperspikeiov1.ClientScopeCluster))
+		Expect(rec.Events).To(BeEmpty())
+
+		// The spec wins over what was recorded.
+		old.Spec.NetworkPolicy.ClientScope = hyperspikeiov1.ClientScopeForge
+		Expect(clusterClientScope(old)).To(BeFalse())
+		fresh.Spec.NetworkPolicy.ClientScope = hyperspikeiov1.ClientScopeCluster
+		Expect(clusterClientScope(fresh)).To(BeTrue())
+	})
+
+	It("reconciles every Forge when a client's Forge can't be read", func() {
+		newGitea(ctx, "np-fallback")
+		g := &hyperspikeiov1.Forge{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "np-fallback", Namespace: DEFAULT}, g)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, g) })
+		failing := forgeClientHandler(k8sClient, func(context.Context, client.Client, *hyperspikeiov1.Runner) (types.NamespacedName, bool, error) {
+			return types.NamespacedName{}, false, errors.New("cache unavailable")
+		})
+		rn := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "np-fallback", Namespace: DEFAULT}}
+		Expect(created(failing, rn)).To(ContainElement(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(g)}))
 	})
 
 	It("creates, updates and deletes the policies", func() {

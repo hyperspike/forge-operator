@@ -574,6 +574,7 @@ _Appears in:_
 | `image` _string_ | image is the image the forge's pod last ran ready. Changes to<br />spec.image are checked against it. |  | Optional: \{\} <br /> |
 | `version` _string_ | version is the forge release that image is: the one its tag names,<br />or for a tag that doesn't name one release (latest, nightly, 1.27,<br />a pre-release), the one the forge's API reports. |  | Optional: \{\} <br /> |
 | `host` _string_ | host is the external hostname the instance is served at, from<br />spec.gateway.host or spec.ingress.host. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope is the spec.networkPolicy.clientScope in effect when it is<br />unset: Forge for a Forge created with this release or later, Cluster<br />for one that existed before it, so upgrading doesn't cut off its<br />runners. Recorded once; set spec.networkPolicy.clientScope to change<br />it. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 
 
 #### ForgeUpgradeSpec
@@ -953,6 +954,7 @@ Forge's NetworkPolicies admit.
 
 
 _Appears in:_
+- [ForgeStatus](#forgestatus)
 - [NetworkPolicySpec](#networkpolicyspec)
 
 | Field | Description |
@@ -990,7 +992,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled creates the policies; disabling it deletes them. |  | Required: \{\} <br /> |
 | `ingressFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | ingressFrom selects the ingress controller, or the Gateway<br />implementation's proxies with spec.gateway, which reach Gitea's HTTP<br />port (and its SSH port with spec.gateway.ssh). Defaults by<br />spec.ingress.className: the ingress-nginx namespace for nginx, and<br />namespaces labeled network.openshift.io/policy-group: ingress for<br />openshift-default. Other classes and spec.gateway have no default; set<br />it, or the Ingress or Gateway can't reach Gitea. |  | Optional: \{\} <br /> |
-| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope chooses which runner and Woodpecker pods are admitted.<br />Forge, the default, admits only pods labeled hyperspike.io/role and<br />with this Forge's hyperspike.io/instance and<br />hyperspike.io/instance-namespace labels, in the namespaces holding<br />Runners or Woodpeckers that work for it. Cluster admits any pod<br />labeled hyperspike.io/role: runner or woodpecker, in any namespace:<br />it keeps Runners with spec.remote or a connection that point at this<br />Forge working without clientsFrom, but also admits every CI job pod<br />in the cluster. | Forge | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
+| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope chooses which runner and Woodpecker pods are admitted.<br />Forge admits only pods labeled hyperspike.io/role and with this<br />Forge's hyperspike.io/instance and hyperspike.io/instance-namespace<br />labels, in the namespaces holding Runners or Woodpeckers that work<br />for it. Cluster admits any pod labeled hyperspike.io/role: runner or<br />woodpecker, in any namespace: it keeps Runners with spec.remote or a<br />connection that point at this Forge working without clientsFrom, but<br />also admits every CI job pod in the cluster. Unset, a Forge created<br />with this release or later uses Forge, and one that existed before<br />keeps Cluster, which its runners relied on; status.clientScope<br />reports which. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 | `clientsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH<br />ports, such as CI systems. |  | Optional: \{\} <br /> |
 | `operatorsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | operatorsFrom selects the operators that manage the database and cache,<br />which connect to the pods they manage. Defaults to the postgres-operator<br />(Zalando) or cnpg-system (CNPG) namespace, and valkey-operator-system. |  | Optional: \{\} <br /> |
 | `metricsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | metricsFrom selects Prometheus, which scrapes metrics when<br />spec.prometheus is set. Defaults to every namespace, for the metrics<br />ports only. |  | Optional: \{\} <br /> |

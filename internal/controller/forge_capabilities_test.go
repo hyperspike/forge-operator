@@ -26,9 +26,13 @@ func TestNewForgeInfo(t *testing.T) {
 		"1.26.2":             {ephemeral: true},
 		"v1.27.3":            {ephemeral: true},
 		"1.27.3+dev-12-gabc": {ephemeral: true},
-		"1.26.2+dev-3-gabc":  {},
 		"28.0.0-rc1":         {ephemeral: true, botType: true, audit: true},
+		// A main build names a .0 release and counts as the one before;
+		// a patch-level dev build is from a release branch and counts as
+		// the release it names.
 		"28.0.0+dev-40-gabc": {ephemeral: true},
+		"1.26.2+dev-3-gabc":  {ephemeral: true},
+		"1.27.0+dev-3-gabc":  {ephemeral: true},
 		// A custom build's version counts as its leading numbers.
 		"1.27.3_hs":          {ephemeral: true},
 		"1.27.3.1":           {ephemeral: true},

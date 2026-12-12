@@ -73,15 +73,19 @@ admit its namespace with `clientsFrom`.
 `hyperspike.io/role: runner` or `woodpecker`, in any namespace, as
 operators before it did. That keeps remote Runners and pods that haven't
 been relabelled yet working, but also admits every CI job pod in the
-cluster, which runs whatever code its workflow does. The default,
-`Forge`, is the scoping above.
+cluster, which runs whatever code its workflow does. `clientScope: Forge`
+is the scoping above.
 
-On upgrade the policies are rewritten as soon as the Gitea reconciles,
-which can be before its runner, job and Woodpecker server pods restart
-with the new labels: until they do, those pods can't reach Gitea (and
-Woodpecker its database), and jobs running in them fail. Set
-`clientScope: Cluster` for the upgrade to avoid that, and remove it once
-the pods have rolled.
+Left unset, `clientScope` is `Forge` for a Gitea created with this release
+or later, and `Cluster` for one that already existed, so upgrading the
+operator doesn't cut off the runners it admitted before; the Gitea's
+`status.clientScope` says which, and a Warning event
+(`NetworkPolicyClientScope`) on an existing Gitea suggests narrowing it.
+To move an existing Gitea to `Forge`, set it once its runner, job and
+Woodpecker server pods have restarted with the new labels, and admit any
+`Runner` with `remote` or a `connection` through `clientsFrom` first.
+Until those pods have restarted they can't reach Gitea (and Woodpecker
+its database), and jobs running in them fail.
 
 Woodpecker's workflow pods clone over Gitea's HTTP port and aren't
 labelled by the operator; admit their namespace with `clientsFrom`.

@@ -87,14 +87,17 @@ var (
 // Gitea 28's capabilities, since features are frozen by then. A development
 // build doesn't: Gitea's main reports "1.28.0+dev-40-gabc" and Forgejo's
 // "16.0.0-dev-5-gabc" from the first day of the cycle, before that release's
-// features land, so such a build counts as the release before it.
+// features land, so such a build counts as the release before it. Only a
+// main build names a .0 release; a patch-level dev build, such as
+// "1.26.2+dev", is from a release branch, whose features are already out,
+// and counts as the release it names.
 func newForgeInfo(version string) forgeInfo {
 	f := forgeInfo{forgejo: strings.Contains(version, "+gitea-"), version: version}
 	v, ok := parseForgeVersion(version)
 	if !ok {
 		return f
 	}
-	dev := devBuild.MatchString(version)
+	dev := v.patch == 0 && devBuild.MatchString(version)
 	atLeast := func(min forgeVersion) bool {
 		if dev {
 			return min.less(v)

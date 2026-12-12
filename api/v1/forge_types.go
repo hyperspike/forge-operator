@@ -378,16 +378,17 @@ type NetworkPolicySpec struct {
 	IngressFrom []netv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
 
 	// clientScope chooses which runner and Woodpecker pods are admitted.
-	// Forge, the default, admits only pods labeled hyperspike.io/role and
-	// with this Forge's hyperspike.io/instance and
-	// hyperspike.io/instance-namespace labels, in the namespaces holding
-	// Runners or Woodpeckers that work for it. Cluster admits any pod
-	// labeled hyperspike.io/role: runner or woodpecker, in any namespace:
-	// it keeps Runners with spec.remote or a connection that point at this
-	// Forge working without clientsFrom, but also admits every CI job pod
-	// in the cluster.
+	// Forge admits only pods labeled hyperspike.io/role and with this
+	// Forge's hyperspike.io/instance and hyperspike.io/instance-namespace
+	// labels, in the namespaces holding Runners or Woodpeckers that work
+	// for it. Cluster admits any pod labeled hyperspike.io/role: runner or
+	// woodpecker, in any namespace: it keeps Runners with spec.remote or a
+	// connection that point at this Forge working without clientsFrom, but
+	// also admits every CI job pod in the cluster. Unset, a Forge created
+	// with this release or later uses Forge, and one that existed before
+	// keeps Cluster, which its runners relied on; status.clientScope
+	// reports which.
 	// +kubebuilder:validation:Enum=Forge;Cluster
-	// +kubebuilder:default:=Forge
 	// +optional
 	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
 
@@ -878,6 +879,15 @@ type ForgeStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Host string `json:"host,omitempty"`
+
+	// clientScope is the spec.networkPolicy.clientScope in effect when it is
+	// unset: Forge for a Forge created with this release or later, Cluster
+	// for one that existed before it, so upgrading doesn't cut off its
+	// runners. Recorded once; set spec.networkPolicy.clientScope to change
+	// it.
+	// +kubebuilder:validation:Enum=Forge;Cluster
+	// +optional
+	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
 }
 
 // GiteaBackupStatus reports a Gitea's backups.

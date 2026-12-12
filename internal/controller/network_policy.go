@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -180,11 +181,43 @@ func forgeClientPeer(gitea *hyperv1.Forge, role string, namespaces []string) []n
 	}}
 }
 
-// clusterClientScope is whether gitea opted out of admitting only its own
-// runners and Woodpeckers.
+// clusterClientScope is whether gitea admits any runner and Woodpecker pod
+// rather than only its own: spec.networkPolicy.clientScope, or when that is
+// unset, the scope status.clientScope recorded.
 func clusterClientScope(gitea *hyperv1.Forge) bool {
-	np := gitea.Spec.NetworkPolicy
-	return np != nil && np.ClientScope == hyperv1.ClientScopeCluster
+	if np := gitea.Spec.NetworkPolicy; np != nil && np.ClientScope != "" {
+		return np.ClientScope == hyperv1.ClientScopeCluster
+	}
+	return gitea.Status.ClientScope == hyperv1.ClientScopeCluster
+}
+
+// resolveClientScope records in status the scope an unset
+// spec.networkPolicy.clientScope stands for, once. A Forge whose status is
+// still empty is new, and gets Forge. One with a status was reconciled by an
+// earlier release, which admitted every runner in the cluster; its runners
+// with spec.remote or a connection, and its pods not yet relabeled, rely on
+// that, so it keeps Cluster, with a Warning event saying how to narrow it.
+func (r *ForgeReconciler) resolveClientScope(gitea *hyperv1.Forge) {
+	if gitea.Status.ClientScope != "" {
+		return
+	}
+	if forgeIsNew(gitea) {
+		gitea.Status.ClientScope = hyperv1.ClientScopeForge
+		return
+	}
+	gitea.Status.ClientScope = hyperv1.ClientScopeCluster
+	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled && np.ClientScope == "" {
+		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "NetworkPolicyClientScope", "Reconcile",
+			"this Forge predates spec.networkPolicy.clientScope, so its NetworkPolicies still admit every runner "+
+				"and Woodpecker pod in the cluster; set clientScope: Forge to admit only its own")
+	}
+}
+
+// forgeIsNew is whether no reconcile has written gitea's status yet.
+func forgeIsNew(gitea *hyperv1.Forge) bool {
+	st := gitea.Status
+	return len(st.Conditions) == 0 && !st.Ready && st.Backup == nil &&
+		st.Image == "" && st.Version == "" && st.Host == ""
 }
 
 // giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
@@ -443,7 +476,15 @@ func forgeClientHandler[P client.Object](c client.Client,
 				continue
 			}
 			forge, ok, err := forgeOf(ctx, c, o)
-			if err != nil || !ok {
+			if err != nil {
+				// Without the Forge, reconcile them all rather than leave
+				// one's policies stale until something else touches it.
+				log.FromContext(ctx).Error(err, "finding the Forge of a client; reconciling every Forge",
+					"kind", fmt.Sprintf("%T", o), "name", o.GetName(), "namespace", o.GetNamespace())
+				enqueueAllForges(ctx, c, q)
+				continue
+			}
+			if !ok {
 				continue
 			}
 			q.Add(reconcile.Request{NamespacedName: forge})
@@ -462,6 +503,20 @@ func forgeClientHandler[P client.Object](c client.Client,
 		GenericFunc: func(ctx context.Context, e event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			enqueue(ctx, q, e.Object)
 		},
+	}
+}
+
+// enqueueAllForges queues every Forge, for when a client's Forge can't be
+// told. A failing list is logged; the Forges' periodic requeues and the next
+// event catch up.
+func enqueueAllForges(ctx context.Context, c client.Client, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	forges := &hyperv1.ForgeList{}
+	if err := c.List(ctx, forges); err != nil {
+		log.FromContext(ctx).Error(err, "listing Forges")
+		return
+	}
+	for i := range forges.Items {
+		q.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&forges.Items[i])})
 	}
 }
 
