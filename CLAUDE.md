@@ -145,6 +145,9 @@ module through `replace` directives, so after changing the root `go.mod` run
   mid-reconcile, and emit events only on transitions. User, Org, Repo,
   MigrateRepo and Runner do the same through `finishStatus`, each reporting
   a `Ready` condition; `status.provisioned` is deprecated but still set.
+  Every kind with conditions also sets `status.observedGeneration` to the
+  generation it reconciled, before the status is compared and written
+  (`TestStatusObservedGeneration` checks the field exists).
 - Controllers watch what they wait on (`instance_watch.go`, owned objects)
   instead of polling with `RequeueAfter`; keep `RequeueAfter` for things
   with no watch, such as Gitea's API answering.

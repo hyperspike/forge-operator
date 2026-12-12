@@ -83,6 +83,7 @@ func (r *RunnerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	before := runner.DeepCopy()
 	res, err := r.reconcileRunner(ctx, runner)
+	runner.Status.ObservedGeneration = runner.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, runner.Status)
 	return finishStatus(ctx, r.Client, runner, before, changed, res, err)
 }

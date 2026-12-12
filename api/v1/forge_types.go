@@ -845,6 +845,12 @@ type IngressSpec struct {
 
 // ForgeStatus is the observed state of a Gitea or Forgejo instance.
 type ForgeStatus struct {
+	// observedGeneration is the metadata.generation the controller last
+	// reconciled; the conditions describe that spec. It is behind
+	// metadata.generation while a spec change hasn't been reconciled yet.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	// conditions report the instance's state. "Ready" is True once Gitea's
 	// API answers; DatabaseReady, CacheReady and InstanceReady report the
 	// parts it waits for.

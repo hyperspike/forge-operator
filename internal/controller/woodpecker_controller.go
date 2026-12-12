@@ -134,6 +134,7 @@ func (r *WoodpeckerReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	before := wp.DeepCopy()
 	res, err := r.reconcileWoodpecker(ctx, wp)
+	wp.Status.ObservedGeneration = wp.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, wp.Status)
 	return finishStatus(ctx, r.Client, wp, before, changed, res, err)
 }
