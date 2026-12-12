@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
@@ -28,7 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -41,6 +45,22 @@ const (
 	roleLabel  = "hyperspike.io/role"
 	roleRunner = "runner"
 )
+
+// Labels naming the Forge a pod belongs to or works for, such as the Forge
+// a runner pod registers with. A Forge's name alone isn't unique across
+// namespaces, so its namespace is a label of its own.
+const (
+	instanceLabel          = "hyperspike.io/instance"
+	instanceNamespaceLabel = "hyperspike.io/instance-namespace"
+)
+
+// forgeLabels label a pod as working for forge; none for a zero key.
+func forgeLabels(forge types.NamespacedName) map[string]string {
+	if forge.Name == "" {
+		return nil
+	}
+	return map[string]string{instanceLabel: forge.Name, instanceNamespaceLabel: forge.Namespace}
+}
 
 // Defaults for NetworkPolicySpec peers.
 const (
@@ -123,17 +143,36 @@ func numberedPort(n int) []netv1.NetworkPolicyPort {
 	return []netv1.NetworkPolicyPort{{Protocol: &tcp, Port: &p}}
 }
 
-// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
-func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string) *netv1.NetworkPolicy {
-	np := gitea.Spec.NetworkPolicy
-	runners := netv1.NetworkPolicyPeer{
-		NamespaceSelector: &metav1.LabelSelector{},
-		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{roleLabel: roleRunner}},
+// runnersPeer admits the runner and job pods of the Runners that register
+// with gitea: pods labeled as runners for this Forge, in the namespaces
+// that hold such a Runner. Labels alone aren't enough, since anyone who
+// can create a pod can set them; the namespaces bound who that is. None
+// with no Runners.
+func runnersPeer(gitea *hyperv1.Forge, runnerNamespaces []string) []netv1.NetworkPolicyPeer {
+	if len(runnerNamespaces) == 0 {
+		return nil
 	}
+	pods := forgeLabels(client.ObjectKeyFromObject(gitea))
+	pods[roleLabel] = roleRunner
+	return []netv1.NetworkPolicyPeer{{
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: namespaceNameLabel, Operator: metav1.LabelSelectorOpIn, Values: runnerNamespaces,
+		}}},
+		PodSelector: &metav1.LabelSelector{MatchLabels: pods},
+	}}
+}
+
+// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
+// runnerNamespaces are the sorted namespaces of the Runners that register
+// with it.
+func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, runnerNamespaces []string) *netv1.NetworkPolicy {
+	np := gitea.Spec.NetworkPolicy
+	runners := runnersPeer(gitea, runnerNamespaces)
 	ingress, _ := ingressPeers(gitea)
 
 	httpFrom := append([]netv1.NetworkPolicyPeer{}, ingress...)
-	httpFrom = append(httpFrom, runners, woodpeckerPeer())
+	httpFrom = append(httpFrom, runners...)
+	httpFrom = append(httpFrom, woodpeckerPeer())
 	if operatorNamespace != "" {
 		httpFrom = append(httpFrom, namespacePeer(operatorNamespace))
 	}
@@ -144,12 +183,16 @@ func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string) *netv1.N
 		// The LoadBalancer's clients are outside the cluster: allow all.
 		rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort("ssh")})
 	} else {
-		sshFrom := append([]netv1.NetworkPolicyPeer{runners}, np.ClientsFrom...)
+		sshFrom := append(append([]netv1.NetworkPolicyPeer{}, runners...), np.ClientsFrom...)
 		if gatewaySSHEnabled(gitea) {
 			// The Gateway's proxies forward SSH through the TCPRoute.
 			sshFrom = append(sshFrom, ingress...)
 		}
-		rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort("ssh"), From: sshFrom})
+		// A rule with no peers admits everyone, so with none SSH has no
+		// rule and admits no one.
+		if len(sshFrom) > 0 {
+			rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort("ssh"), From: sshFrom})
+		}
 	}
 	if gitea.Spec.Prometheus {
 		// Gitea serves /metrics on its HTTP port, anvil on its own.
@@ -214,13 +257,13 @@ func databasePods(gitea *hyperv1.Forge) (map[string]string, string) {
 
 // desiredNetworkPolicies returns the policies for the instance, keyed by name.
 // Disabled, it returns none.
-func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string) map[string]*netv1.NetworkPolicy {
+func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, runnerNamespaces []string) map[string]*netv1.NetworkPolicy {
 	out := map[string]*netv1.NetworkPolicy{}
 	if gitea.Spec.NetworkPolicy == nil || !gitea.Spec.NetworkPolicy.Enabled {
 		return out
 	}
 	add := func(p *netv1.NetworkPolicy) { out[p.Name] = p }
-	add(giteaNetworkPolicy(gitea, operatorNamespace))
+	add(giteaNetworkPolicy(gitea, operatorNamespace, runnerNamespaces))
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort, woodpeckerPeer()))
 	if gitea.Spec.Valkey {
@@ -242,7 +285,14 @@ func networkPolicyNames(gitea *hyperv1.Forge) []string {
 // deletes the ones it no longer wants (all of them when disabled).
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
-	want := desiredNetworkPolicies(gitea, r.OperatorNamespace)
+	var runnerNamespaces []string
+	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
+		var err error
+		if runnerNamespaces, err = forgeRunnerNamespaces(ctx, r.Client, gitea); err != nil {
+			return err
+		}
+	}
+	want := desiredNetworkPolicies(gitea, r.OperatorNamespace, runnerNamespaces)
 	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
 		if _, ok := ingressPeers(gitea); !ok {
 			if gitea.Spec.Gateway != nil {
@@ -294,4 +344,41 @@ func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hype
 		}
 	}
 	return nil
+}
+
+// forgeRunnerNamespaces are the sorted namespaces of the Runners that
+// register with gitea.
+func forgeRunnerNamespaces(ctx context.Context, c client.Client, gitea *hyperv1.Forge) ([]string, error) {
+	runners := &hyperv1.RunnerList{}
+	if err := c.List(ctx, runners); err != nil {
+		return nil, err
+	}
+	key := client.ObjectKeyFromObject(gitea)
+	seen := map[string]bool{}
+	for i := range runners.Items {
+		forge, ok, err := runnerForge(ctx, c, &runners.Items[i])
+		if err != nil {
+			return nil, err
+		}
+		if ok && forge == key {
+			seen[runners.Items[i].Namespace] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// runnerForgeRequests maps a Runner to the Forge it registers with, so the
+// Forge's NetworkPolicy follows the namespaces its Runners are in.
+func runnerForgeRequests(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		runner, ok := obj.(*hyperv1.Runner)
+		if !ok {
+			return nil
+		}
+		forge, ok, err := runnerForge(ctx, c, runner)
+		if err != nil || !ok {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: forge}}
+	}
 }

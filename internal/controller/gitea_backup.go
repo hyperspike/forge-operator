@@ -45,7 +45,7 @@ const (
 
 	// Labels on the Backups the schedule creates. backupInstanceLabel is
 	// also set on Backups created by hand, by the Backup controller.
-	backupInstanceLabel  = "hyperspike.io/instance"
+	backupInstanceLabel  = instanceLabel
 	backupScheduledLabel = "hyperspike.io/scheduled"
 
 	// BackupScheduled is the Gitea condition reporting the backup schedule.

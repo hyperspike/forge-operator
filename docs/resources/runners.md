@@ -111,9 +111,10 @@ The operator can't remove a remote forge's registrations: scaling down or
 deleting the `Runner` leaves offline runners named `<runner>-<n>.<namespace>`
 for the forge's admins to remove.
 
-The runner pods are labelled `hyperspike.io/role: runner`, which the
-instance's [NetworkPolicies](../gitea/security.md#networkpolicies) let
-through.
+The runner pods are labelled `hyperspike.io/role: runner`. A `Runner` with
+`remote` isn't admitted by a managed instance's
+[NetworkPolicies](../gitea/security.md#networkpolicies), even when it points
+at one; admit its namespace there with `clientsFrom`.
 
 ## Ephemeral runners
 
@@ -383,22 +384,25 @@ Job pods carry these labels, through gitea-runner's `kubernetes.pod_template`:
 
 | Label | Value |
 |-------|-------|
-| `hyperspike.io/role` | `runner`, which the forge's NetworkPolicy admits to its HTTP and SSH ports, as it does runner pods |
+| `hyperspike.io/role` | `runner` |
+| `hyperspike.io/instance`, `hyperspike.io/instance-namespace` | the name and namespace of the managed forge the `Runner` registers with |
 | `hyperspike.io/runner` | the `Runner`'s name |
 | `hyperspike.io/runner-job` | `true` |
 
+Runner pods carry the first two rows too. The forge's NetworkPolicy admits
+pods with those labels, from the namespaces of its `Runner`s, to its HTTP
+and SSH ports (see [NetworkPolicies](../gitea/security.md#networkpolicies)).
 Select job pods with the last two, for your own NetworkPolicies, for
-example. They aren't in the runner StatefulSet's selector, so it never
+example. None of them is in the runner StatefulSet's selector, so it never
 adopts a job pod.
 
-Labels aren't an authentication boundary: any pod that can be created with
-these labels, in any namespace, matches them, and reaches the forge's HTTP
-and SSH ports as a runner does. Use them to select job pods, not to trust
-them, and limit who can create pods where that matters.
+Labels aren't an authentication boundary: anyone who can create pods in a
+`Runner`'s namespace can set them. Use them to select job pods, not to
+trust them, and limit who can create pods in those namespaces.
 
-Upgrading to an operator that writes these labels changes each
-Kubernetes-backend Runner's config, so its runner pods restart once, and a
-job still running is stopped after `shutdown_timeout`.
+Upgrading to an operator that writes these labels restarts the runner
+pods of every `Runner` on a managed forge once, and a job still running is
+stopped after `shutdown_timeout`.
 
 ## Deleting
 

@@ -25,6 +25,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -39,6 +41,8 @@ var _ = Describe("NetworkPolicies", func() {
 		return g
 	}
 	nsPeer := func(name string) netv1.NetworkPolicyPeer { return namespacePeer(name) }
+	// runnerNS hold the Runners that register with the instance.
+	runnerNS := []string{"ci", "team-a"}
 	ruleFor := func(p *netv1.NetworkPolicy, port string) []netv1.NetworkPolicyIngressRule {
 		var out []netv1.NetworkPolicyIngressRule
 		for _, r := range p.Spec.Ingress {
@@ -54,30 +58,46 @@ var _ = Describe("NetworkPolicies", func() {
 	It("creates nothing when disabled", func() {
 		g := instance()
 		g.Spec.NetworkPolicy.Enabled = false
-		Expect(desiredNetworkPolicies(g, opNS)).To(BeEmpty())
+		Expect(desiredNetworkPolicies(g, opNS, runnerNS)).To(BeEmpty())
 		g.Spec.NetworkPolicy = nil
-		Expect(desiredNetworkPolicies(g, opNS)).To(BeEmpty())
+		Expect(desiredNetworkPolicies(g, opNS, runnerNS)).To(BeEmpty())
 	})
 
 	It("admits the ingress controller, runners and the operator to Gitea's HTTP port", func() {
-		p := desiredNetworkPolicies(instance(), opNS)["np"]
+		p := desiredNetworkPolicies(instance(), opNS, runnerNS)["np"]
 		Expect(p.Spec.PolicyTypes).To(Equal([]netv1.PolicyType{netv1.PolicyTypeIngress}), "egress stays open")
 		Expect(p.Spec.PodSelector.MatchExpressions).To(ContainElement(HaveField("Key", roleLabel)), "runner pods excluded")
 
 		http := ruleFor(p, "http")
 		Expect(http).To(HaveLen(1))
 		Expect(http[0].From).To(ContainElements(nsPeer(nginxNamespace), nsPeer(opNS)))
-		Expect(http[0].From).To(ContainElement(HaveField("PodSelector.MatchLabels", HaveKeyWithValue(roleLabel, roleRunner))))
+		runners := netv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key: namespaceNameLabel, Operator: metav1.LabelSelectorOpIn, Values: runnerNS,
+			}}},
+			PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				roleLabel: roleRunner, instanceLabel: "np", instanceNamespaceLabel: DEFAULT,
+			}},
+		}
+		Expect(http[0].From).To(ContainElement(runners), "this Forge's runners, in its Runners' namespaces")
 
 		ssh := ruleFor(p, "ssh")
 		Expect(ssh).To(HaveLen(1))
-		Expect(ssh[0].From).To(HaveLen(1), "only runners by default")
+		Expect(ssh[0].From).To(Equal([]netv1.NetworkPolicyPeer{runners}), "only runners by default")
+	})
+
+	It("admits no runners, and nothing to SSH, when no Runner registers with the instance", func() {
+		p := desiredNetworkPolicies(instance(), opNS, nil)["np"]
+		Expect(runnersPeer(instance(), nil)).To(BeEmpty())
+		Expect(ruleFor(p, "http")[0].From).To(ContainElements(nsPeer(nginxNamespace), nsPeer(opNS), woodpeckerPeer()))
+		Expect(ruleFor(p, "http")[0].From).To(HaveLen(3))
+		Expect(ruleFor(p, "ssh")).To(BeEmpty(), "a rule with no peers would admit everyone")
 	})
 
 	It("opens SSH to everyone with externalSSH", func() {
 		g := instance()
 		g.Spec.ExternalSSH = true
-		ssh := ruleFor(desiredNetworkPolicies(g, opNS)["np"], "ssh")
+		ssh := ruleFor(desiredNetworkPolicies(g, opNS, runnerNS)["np"], "ssh")
 		Expect(ssh).To(HaveLen(1))
 		Expect(ssh[0].From).To(BeEmpty())
 	})
@@ -95,13 +115,13 @@ var _ = Describe("NetworkPolicies", func() {
 
 		g.Spec.NetworkPolicy.IngressFrom = []netv1.NetworkPolicyPeer{nsPeer("traefik")}
 		g.Spec.NetworkPolicy.ClientsFrom = []netv1.NetworkPolicyPeer{nsPeer("woodpecker")}
-		p := desiredNetworkPolicies(g, opNS)["np"]
+		p := desiredNetworkPolicies(g, opNS, runnerNS)["np"]
 		Expect(ruleFor(p, "http")[0].From).To(ContainElements(nsPeer("traefik"), nsPeer("woodpecker")))
 		Expect(ruleFor(p, "ssh")[0].From).To(ContainElement(nsPeer("woodpecker")))
 	})
 
 	It("admits Gitea, the cluster's own pods and its operator to the database", func() {
-		p := desiredNetworkPolicies(instance(), opNS)["np-db"]
+		p := desiredNetworkPolicies(instance(), opNS, runnerNS)["np-db"]
 		Expect(p.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{"cluster-name": "np-np", "application": "spilo"}))
 		from := p.Spec.Ingress[0].From
 		Expect(p.Spec.Ingress[0].Ports).To(BeEmpty(), "all ports, for replication and the operator")
@@ -111,18 +131,18 @@ var _ = Describe("NetworkPolicies", func() {
 
 		g := instance()
 		g.Spec.Postgres.Provider = "cnpg"
-		cnpg := desiredNetworkPolicies(g, opNS)["np-db"]
+		cnpg := desiredNetworkPolicies(g, opNS, runnerNS)["np-db"]
 		Expect(cnpg.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{"cnpg.io/cluster": "np-db"}))
 		Expect(cnpg.Spec.Ingress[0].From).To(ContainElement(nsPeer(cnpgOperatorNamespace)))
 	})
 
 	It("covers Valkey only when enabled, and metrics only with prometheus", func() {
 		g := instance()
-		Expect(desiredNetworkPolicies(g, opNS)).NotTo(HaveKey("np-valkey"))
+		Expect(desiredNetworkPolicies(g, opNS, runnerNS)).NotTo(HaveKey("np-valkey"))
 		g.Spec.Valkey = true
 		g.Spec.Prometheus = true
 		g.Spec.NetworkPolicy.OperatorsFrom = []netv1.NetworkPolicyPeer{nsPeer("operators")}
-		all := desiredNetworkPolicies(g, opNS)
+		all := desiredNetworkPolicies(g, opNS, runnerNS)
 		Expect(all).To(HaveKey("np-valkey"))
 		Expect(all["np-valkey"].Spec.Ingress[0].From).To(ContainElement(nsPeer("operators")))
 		Expect(all["np-valkey"].Spec.Ingress[0].From).NotTo(ContainElement(nsPeer(valkeyOperatorNamespace)))
@@ -130,14 +150,48 @@ var _ = Describe("NetworkPolicies", func() {
 		Expect(ruleFor(all["np-db"], "9187")).To(HaveLen(1))
 		Expect(ruleFor(all["np"], "http")).To(HaveLen(2), "ingress rule and metrics rule")
 		Expect(ruleFor(all["np"], anvilMetricsPortName)).To(HaveLen(1), "anvil's metrics")
-		Expect(ruleFor(desiredNetworkPolicies(instance(), opNS)["np"], anvilMetricsPortName)).To(BeEmpty())
+		Expect(ruleFor(desiredNetworkPolicies(instance(), opNS, runnerNS)["np"], anvilMetricsPortName)).To(BeEmpty())
 	})
 
-	It("labels runner pods with their role, outside the immutable selector", func() {
+	It("labels runner pods with their role and Forge, outside the immutable selector", func() {
 		runner := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: DEFAULT}, Spec: hyperspikeiov1.RunnerSpec{Replicas: new(int32(1))}}
-		sts := runnerStatefulSet(runner, testTarget("http://git"))
+		t := testTarget("http://git")
+		t.forge = types.NamespacedName{Name: "ci-forge", Namespace: "forges"}
+		sts := runnerStatefulSet(runner, t)
 		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(roleLabel, roleRunner))
-		Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(roleLabel))
+		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(instanceLabel, "ci-forge"))
+		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(instanceNamespaceLabel, "forges"))
+		for _, k := range []string{roleLabel, instanceLabel, instanceNamespaceLabel} {
+			Expect(sts.Spec.Selector.MatchLabels).NotTo(HaveKey(k))
+		}
+
+		// spec.remote's forge isn't one the operator deploys.
+		Expect(runnerStatefulSet(runner, testTarget("http://git")).Spec.Template.Labels).NotTo(HaveKey(instanceLabel))
+	})
+
+	It("finds the namespaces of the Runners that register with a Forge, directly or through an Org", func() {
+		g := &hyperspikeiov1.Forge{ObjectMeta: metav1.ObjectMeta{Name: "np-runners", Namespace: DEFAULT}}
+		org := &hyperspikeiov1.Org{ObjectMeta: metav1.ObjectMeta{Name: "np-runners-org", Namespace: DEFAULT},
+			Spec: hyperspikeiov1.OrgSpec{Instance: hyperspikeiov1.InstanceType{Name: g.Name}}}
+		Expect(k8sClient.Create(ctx, org)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, org) })
+		mk := func(name string, spec hyperspikeiov1.RunnerSpec) *hyperspikeiov1.Runner {
+			return &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: DEFAULT}, Spec: spec}
+		}
+		direct := mk("np-runners-direct", hyperspikeiov1.RunnerSpec{Instance: &hyperspikeiov1.InstanceType{Name: g.Name}})
+		viaOrg := mk("np-runners-org", hyperspikeiov1.RunnerSpec{Org: &hyperspikeiov1.OrgRef{Name: org.Name}})
+		other := mk("np-runners-other", hyperspikeiov1.RunnerSpec{Instance: &hyperspikeiov1.InstanceType{Name: "elsewhere"}})
+
+		Expect(forgeRunnerNamespaces(ctx, k8sClient, g)).To(BeEmpty())
+		Expect(runnerForgeRequests(k8sClient)(ctx, other)).To(Equal([]reconcile.Request{{
+			NamespacedName: types.NamespacedName{Name: "elsewhere", Namespace: DEFAULT}}}))
+		for _, rn := range []*hyperspikeiov1.Runner{direct, viaOrg} {
+			Expect(runnerForgeRequests(k8sClient)(ctx, rn)).To(Equal([]reconcile.Request{{
+				NamespacedName: client.ObjectKeyFromObject(g)}}))
+		}
+		Expect(k8sClient.Create(ctx, viaOrg)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, viaOrg) })
+		Expect(forgeRunnerNamespaces(ctx, k8sClient, g)).To(Equal([]string{DEFAULT}))
 	})
 
 	It("creates, updates and deletes the policies", func() {

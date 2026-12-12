@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	hclient "hyperspike.io/forge-operator/internal/client"
@@ -2682,7 +2683,9 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: 3}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
-		Owns(&corev1.ServiceAccount{})
+		Owns(&corev1.ServiceAccount{}).
+		// A Runner's namespace joins its Forge's NetworkPolicy.
+		Watches(&hyperv1.Runner{}, handler.EnqueueRequestsFromMapFunc(runnerForgeRequests(mgr.GetClient())))
 	if zalandoEnabled {
 		b = b.Owns(&zalandov1.Postgresql{})
 	}

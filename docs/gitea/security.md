@@ -50,10 +50,21 @@ mirrors, migrations and webhooks. They need a CNI that enforces them.
 
 | Port | Accepts |
 |------|---------|
-| Gitea HTTP | `ingressFrom`, runners (pods labelled `hyperspike.io/role: runner`, any namespace), Woodpecker servers (`hyperspike.io/role: woodpecker`, any namespace), the operator's namespace, `clientsFrom` |
+| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (`hyperspike.io/role: woodpecker`, any namespace), the operator's namespace, `clientsFrom` |
 | Gitea SSH | runners and `clientsFrom`; plus `ingressFrom` with `gateway.ssh`, or everyone with `externalSSH` |
 | Postgres, Valkey | Gitea, their own cluster's pods, `operatorsFrom`; Postgres also Woodpecker servers |
 | Metrics (with `prometheus`) | `metricsFrom` |
+
+Runners are the runner and job pods of the `Runner`s that register with
+this Gitea, directly or through an `Org`: pods labelled
+`hyperspike.io/role: runner`, `hyperspike.io/instance: <gitea>` and
+`hyperspike.io/instance-namespace: <its namespace>`, in a namespace that
+holds such a `Runner`. The namespaces follow the `Runner`s as they are
+created and deleted. With no such `Runner`, no runner is admitted, and SSH
+has no rule unless `clientsFrom`, `gateway.ssh` or `externalSSH` gives it
+one. The namespace is the boundary: anyone who can create pods there can
+set the labels. A `Runner` with `remote` pointing at this Gitea isn't one
+of them; admit its namespace with `clientsFrom`.
 
 Woodpecker's workflow pods clone over Gitea's HTTP port and aren't
 labelled by the operator; admit their namespace with `clientsFrom`.
