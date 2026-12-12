@@ -254,6 +254,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `sourceID` _integer_ | sourceID is the ID of the login source in Gitea. The source is matched<br />by name (the Auth's name); the ID is recorded for reference. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the state of the login source in Gitea. "Ready" is<br />True once the source exists and matches the spec. "RestartPending" is<br />True while Gitea restarts to load changed provider settings (client<br />ID, client secret, discovery URL or scopes), which it reads only at<br />startup; it's removed once Gitea has restarted. |  | Optional: \{\} <br /> |
 
@@ -568,6 +569,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the instance's state. "Ready" is True once Gitea's<br />API answers; DatabaseReady, CacheReady and InstanceReady report the<br />parts it waits for. |  | Optional: \{\} <br /> |
 | `ready` _boolean_ | ready mirrors the Ready condition.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Required: \{\} <br /> |
 | `backup` _[GiteaBackupStatus](#giteabackupstatus)_ | backup reports the instance's backups. |  | Optional: \{\} <br /> |
@@ -916,6 +918,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the migration's state. "Ready" is True once the<br />repository exists in the forge, and False, with a reason such as<br />OwnerNotReady or MigrationFailed, until then. "Synced" is True while<br />the repository matches the spec, and False with reason<br />ImmutableFieldChanged when url or mirror changed after the migration. |  | Optional: \{\} <br /> |
 
 
@@ -1033,6 +1036,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `applicationID` _integer_ | applicationID is the id of the application in the forge. |  | Optional: \{\} <br /> |
 | `clientID` _string_ | clientID is the application's client ID. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
 | `issuer` _string_ | issuer is the forge's OpenID Connect issuer URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
@@ -1140,6 +1144,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the org exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `teams` _string array_ | teams the operator manages: the ones spec.teams declares, including<br />any that already existed in the forge. A team is deleted once the spec<br />drops it; teams created in the forge are left alone. |  | MaxItems: 256 <br />items:MaxLength: 255 <br />Optional: \{\} <br /> |
 | `webhooks` _[WebhookStatus](#webhookstatus) array_ | webhooks the operator created. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
@@ -1317,6 +1322,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the repository exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `managed` _[RepoManagedStatus](#repomanagedstatus)_ | managed records the topics, collaborators, branch protections,<br />deploy keys, webhooks, labels and teams the operator created. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
@@ -1498,6 +1504,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `tls` _boolean_ | tls is true when the runners connect to their forge over TLS. |  | Optional: \{\} <br /> |
 | `url` _string_ | url the runners connect to their forge at. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `queuedJobs` _integer_ | queuedJobs is, for an Ephemeral Runner, the number of the forge's<br />queued jobs assigned to it: each queued job goes to the Runner with<br />the fewest labels that match it. |  | Optional: \{\} <br /> |
@@ -1724,6 +1731,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `provisioned` _boolean_ | provisioned is true once the user exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessTokenStatus](#accesstokenstatus) array_ | tokens are the access tokens the operator created. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
@@ -1870,6 +1878,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the agents' state. "Ready" is True once their<br />secret, RBAC and StatefulSet are in place. |  | Optional: \{\} <br /> |
 | `server` _string_ | server is the gRPC address the agents connect to. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
 
@@ -2040,6 +2049,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the server's state. "Ready" is True once its<br />OAuth2 application, database and Deployment are in place and the<br />server is available. With spec.grpc, "GRPCReady" is True once the<br />Ingress is in place, or the Gateways accepted the GRPCRoute, and the<br />certificate, if requested, is issued. |  | Optional: \{\} <br /> |
 | `url` _string_ | url is the server's public URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `grpcAddress` _string_ | grpcAddress is the in-cluster host:port agents connect to. |  | MaxLength: 512 <br />Optional: \{\} <br /> |

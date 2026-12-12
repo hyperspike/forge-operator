@@ -227,9 +227,11 @@ func (r *ForgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if migrating {
 		markReady(&gitea, false, reasonMigrating,
 			fmt.Sprintf("waiting for the objects of Gitea %s to move to this Forge", gitea.Name))
+		gitea.Status.ObservedGeneration = gitea.Generation
 		return ctrl.Result{}, r.writeGiteaStatus(ctx, &gitea, before)
 	}
 	res, err := r.reconcileGitea(ctx, &gitea)
+	gitea.Status.ObservedGeneration = gitea.Generation
 	if serr := r.writeGiteaStatus(ctx, &gitea, before); serr != nil {
 		if err != nil {
 			logger.Error(serr, "failed to write Gitea status")

@@ -3175,6 +3175,13 @@ spec:
                   image is the image the forge's pod last ran ready. Changes to
                   spec.image are checked against it.
                 type: string
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled; the conditions describe that spec. It is behind
+                  metadata.generation while a spec change hasn't been reconciled yet.
+                format: int64
+                type: integer
               ready:
                 description: |-
                   ready mirrors the Ready condition.

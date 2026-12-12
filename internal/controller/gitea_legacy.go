@@ -337,6 +337,12 @@ func (r *GiteaReconciler) mirrorStatus(ctx context.Context, gitea *hyperv1.Gitea
 	if old := meta.FindStatusCondition(gitea.Status.Conditions, conditionMigrated); old != nil {
 		meta.SetStatusCondition(&status.Conditions, *old)
 	}
+	// The Gitea's spec is the Forge's, so the Gitea is observed at its
+	// generation once the Forge is at its own.
+	status.ObservedGeneration = before.Status.ObservedGeneration
+	if forge.Status.ObservedGeneration == forge.Generation {
+		status.ObservedGeneration = gitea.Generation
+	}
 	gitea.Status = *status
 	if c := meta.FindStatusCondition(before.Status.Conditions, conditionMigrated); c == nil || c.Reason != reason {
 		r.Recorder.Eventf(gitea, forge, corev1.EventTypeNormal, reason, "Migrate", "%s", msg)
