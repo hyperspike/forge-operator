@@ -57,7 +57,7 @@ The agent's job runs in the **home repository**, not in the main repository or t
 2. The forge's webhook tells the operator. The operator starts the home repository's workflow with `workflow_dispatch`, passing the repository and issue number as inputs.
 3. The job runs on the agent's Runner. It clones the main repository, runs the command, and pushes a branch to the fork with the bot's token.
 4. The bot opens a PR from the fork.
-5. A person reads the change and approves its CI run, then reviews and merges as for any other PR.
+5. A person reads the change and approves its CI run. Who reviews it then depends on its [blast radius](software-factory-review-tiers.md): a low-risk PR is approved by the triage bot and merged by the queue, and a high-risk one waits for a named owner.
 
 ### Opting in
 
@@ -90,6 +90,7 @@ Each one stops the agent on the repositories it affects. None falls back to a we
 
 - **An approval for every push.** CI on an agent's PR waits for a person each time the bot pushes. Agents should run the tests in their own sandbox first, and not rely on CI to find their mistakes.
 - **No secrets in that CI.** A check that logs in to a registry, for example, fails on an agent's PR, as it does on any fork PR.
+- **Review sorted by risk, not size.** Without [review tiers](software-factory-review-tiers.md), every agent PR takes the same human review, and the queue grows faster than people can clear it.
 
 ## Security: keeping the agent in its sandbox
 
