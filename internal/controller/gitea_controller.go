@@ -50,8 +50,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	hclient "hyperspike.io/forge-operator/internal/client"
 
@@ -2685,9 +2685,11 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
 		// A Runner's or Woodpecker's namespace joins its Forge's
-		// NetworkPolicies.
-		Watches(&hyperv1.Runner{}, handler.EnqueueRequestsFromMapFunc(forgeClientRequests(mgr.GetClient(), runnerForge))).
-		Watches(&hyperv1.Woodpecker{}, handler.EnqueueRequestsFromMapFunc(forgeClientRequests(mgr.GetClient(), woodpeckerForgeKey)))
+		// NetworkPolicies; an Org decides the Forge of those that name it.
+		Watches(&hyperv1.Runner{}, forgeClientHandler(mgr.GetClient(), runnerForge)).
+		Watches(&hyperv1.Woodpecker{}, forgeClientHandler(mgr.GetClient(), woodpeckerForgeKey)).
+		Watches(&hyperv1.Org{}, forgeClientHandler(mgr.GetClient(), orgForgeKey),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	if zalandoEnabled {
 		b = b.Owns(&zalandov1.Postgresql{})
 	}

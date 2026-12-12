@@ -84,6 +84,11 @@ sends browsers to Gitea's public URL to sign in. Its pods are labelled
 [NetworkPolicies](../gitea/security.md#networkpolicies) admit to Gitea and
 its database from the Woodpecker's namespace.
 
+Upgrading to an operator that writes the `hyperspike.io/instance` labels
+restarts every Woodpecker server once. With NetworkPolicies enabled, the
+Gitea's policies can be rewritten before the server rolls: until it comes
+back with the new labels, it can't reach Gitea or its database.
+
 With `org`, only the org's members can sign in and only its repositories
 can be activated (`WOODPECKER_ORGS`). `admins` are made Woodpecker admins
 when they sign in; Woodpecker never takes admin away again. Repositories

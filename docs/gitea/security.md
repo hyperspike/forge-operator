@@ -66,8 +66,22 @@ that build this Gitea. The namespaces follow the `Runner`s and
 runner is admitted, and SSH has no rule unless `clientsFrom`,
 `gateway.ssh` or `externalSSH` gives it one. The namespace is the
 boundary: anyone who can create pods there can set the labels. A `Runner`
-with `remote` pointing at this Gitea isn't one of them; admit its
-namespace with `clientsFrom`.
+with `remote` or a `connection` pointing at this Gitea isn't one of them;
+admit its namespace with `clientsFrom`.
+
+`clientScope: Cluster` opts out of this, admitting any pod labelled
+`hyperspike.io/role: runner` or `woodpecker`, in any namespace, as
+operators before it did. That keeps remote Runners and pods that haven't
+been relabelled yet working, but also admits every CI job pod in the
+cluster, which runs whatever code its workflow does. The default,
+`Forge`, is the scoping above.
+
+On upgrade the policies are rewritten as soon as the Gitea reconciles,
+which can be before its runner, job and Woodpecker server pods restart
+with the new labels: until they do, those pods can't reach Gitea (and
+Woodpecker its database), and jobs running in them fail. Set
+`clientScope: Cluster` for the upgrade to avoid that, and remove it once
+the pods have rolled.
 
 Woodpecker's workflow pods clone over Gitea's HTTP port and aren't
 labelled by the operator; admit their namespace with `clientsFrom`.

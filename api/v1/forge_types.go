@@ -352,13 +352,14 @@ type GiteaBackupSpec struct {
 //
 // With them enabled:
 //   - Gitea's HTTP port accepts the ingress controller or Gateway
-//     (ingressFrom), runners (pods labeled hyperspike.io/role: runner, in
-//     any namespace), this operator's namespace and clientsFrom.
+//     (ingressFrom), this Forge's runners and Woodpeckers (see
+//     clientScope), this operator's namespace and clientsFrom.
 //   - Gitea's SSH port accepts runners and clientsFrom, plus ingressFrom
 //     with spec.gateway.ssh, or everyone when externalSSH is set (the
 //     LoadBalancer's clients are outside the cluster).
 //   - Postgres and Valkey accept Gitea, their own cluster's pods (replication)
-//     and the operators that manage them (operatorsFrom).
+//     and the operators that manage them (operatorsFrom); Postgres also
+//     accepts this Forge's Woodpeckers.
 //   - With prometheus set, metrics ports accept metricsFrom.
 type NetworkPolicySpec struct {
 	// enabled creates the policies; disabling it deletes them.
@@ -375,6 +376,20 @@ type NetworkPolicySpec struct {
 	// +listType=atomic
 	// +optional
 	IngressFrom []netv1.NetworkPolicyPeer `json:"ingressFrom,omitempty"`
+
+	// clientScope chooses which runner and Woodpecker pods are admitted.
+	// Forge, the default, admits only pods labeled hyperspike.io/role and
+	// with this Forge's hyperspike.io/instance and
+	// hyperspike.io/instance-namespace labels, in the namespaces holding
+	// Runners or Woodpeckers that work for it. Cluster admits any pod
+	// labeled hyperspike.io/role: runner or woodpecker, in any namespace:
+	// it keeps Runners with spec.remote or a connection that point at this
+	// Forge working without clientsFrom, but also admits every CI job pod
+	// in the cluster.
+	// +kubebuilder:validation:Enum=Forge;Cluster
+	// +kubebuilder:default:=Forge
+	// +optional
+	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
 
 	// clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH
 	// ports, such as CI systems.
@@ -396,6 +411,19 @@ type NetworkPolicySpec struct {
 	// +optional
 	MetricsFrom []netv1.NetworkPolicyPeer `json:"metricsFrom,omitempty"`
 }
+
+// NetworkPolicyClientScope chooses which runner and Woodpecker pods a
+// Forge's NetworkPolicies admit.
+type NetworkPolicyClientScope string
+
+const (
+	// ClientScopeForge admits only the Forge's own runners and Woodpeckers,
+	// from the namespaces of the objects that run them.
+	ClientScopeForge NetworkPolicyClientScope = "Forge"
+	// ClientScopeCluster admits any runner or Woodpecker pod in the
+	// cluster, as before the Forge scope existed.
+	ClientScopeCluster NetworkPolicyClientScope = "Cluster"
+)
 
 // GiteaStorageSpec sets volume sizes. A size can grow after creation when the
 // volume's StorageClass allows expansion; it can't shrink. A size that can't

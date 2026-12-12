@@ -1638,6 +1638,22 @@ spec:
                   networkPolicy creates NetworkPolicies that only let expected clients
                   reach Gitea, its database and its cache.
                 properties:
+                  clientScope:
+                    default: Forge
+                    description: |-
+                      clientScope chooses which runner and Woodpecker pods are admitted.
+                      Forge, the default, admits only pods labeled hyperspike.io/role and
+                      with this Forge's hyperspike.io/instance and
+                      hyperspike.io/instance-namespace labels, in the namespaces holding
+                      Runners or Woodpeckers that work for it. Cluster admits any pod
+                      labeled hyperspike.io/role: runner or woodpecker, in any namespace:
+                      it keeps Runners with spec.remote or a connection that point at this
+                      Forge working without clientsFrom, but also admits every CI job pod
+                      in the cluster.
+                    enum:
+                    - Forge
+                    - Cluster
+                    type: string
                   clientsFrom:
                     description: |-
                       clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH

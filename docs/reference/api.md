@@ -943,6 +943,24 @@ _Appears in:_
 | `password` _string_ | password to authenticate to remote_url with, or a token. It is stored<br />in the Repo. |  | Optional: \{\} <br /> |
 
 
+#### NetworkPolicyClientScope
+
+_Underlying type:_ _string_
+
+NetworkPolicyClientScope chooses which runner and Woodpecker pods a
+Forge's NetworkPolicies admit.
+
+
+
+_Appears in:_
+- [NetworkPolicySpec](#networkpolicyspec)
+
+| Field | Description |
+| --- | --- |
+| `Forge` | ClientScopeForge admits only the Forge's own runners and Woodpeckers,<br />from the namespaces of the objects that run them.<br /> |
+| `Cluster` | ClientScopeCluster admits any runner or Woodpecker pod in the<br />cluster, as before the Forge scope existed.<br /> |
+
+
 #### NetworkPolicySpec
 
 
@@ -953,13 +971,14 @@ webhooks. Policies select pods; the cluster's CNI must enforce them.
 
 With them enabled:
   - Gitea's HTTP port accepts the ingress controller or Gateway
-    (ingressFrom), runners (pods labeled hyperspike.io/role: runner, in
-    any namespace), this operator's namespace and clientsFrom.
+    (ingressFrom), this Forge's runners and Woodpeckers (see
+    clientScope), this operator's namespace and clientsFrom.
   - Gitea's SSH port accepts runners and clientsFrom, plus ingressFrom
     with spec.gateway.ssh, or everyone when externalSSH is set (the
     LoadBalancer's clients are outside the cluster).
   - Postgres and Valkey accept Gitea, their own cluster's pods (replication)
-    and the operators that manage them (operatorsFrom).
+    and the operators that manage them (operatorsFrom); Postgres also
+    accepts this Forge's Woodpeckers.
   - With prometheus set, metrics ports accept metricsFrom.
 
 
@@ -971,6 +990,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled creates the policies; disabling it deletes them. |  | Required: \{\} <br /> |
 | `ingressFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | ingressFrom selects the ingress controller, or the Gateway<br />implementation's proxies with spec.gateway, which reach Gitea's HTTP<br />port (and its SSH port with spec.gateway.ssh). Defaults by<br />spec.ingress.className: the ingress-nginx namespace for nginx, and<br />namespaces labeled network.openshift.io/policy-group: ingress for<br />openshift-default. Other classes and spec.gateway have no default; set<br />it, or the Ingress or Gateway can't reach Gitea. |  | Optional: \{\} <br /> |
+| `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope chooses which runner and Woodpecker pods are admitted.<br />Forge, the default, admits only pods labeled hyperspike.io/role and<br />with this Forge's hyperspike.io/instance and<br />hyperspike.io/instance-namespace labels, in the namespaces holding<br />Runners or Woodpeckers that work for it. Cluster admits any pod<br />labeled hyperspike.io/role: runner or woodpecker, in any namespace:<br />it keeps Runners with spec.remote or a connection that point at this<br />Forge working without clientsFrom, but also admits every CI job pod<br />in the cluster. | Forge | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 | `clientsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | clientsFrom selects other in-cluster clients of Gitea's HTTP and SSH<br />ports, such as CI systems. |  | Optional: \{\} <br /> |
 | `operatorsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | operatorsFrom selects the operators that manage the database and cache,<br />which connect to the pods they manage. Defaults to the postgres-operator<br />(Zalando) or cnpg-system (CNPG) namespace, and valkey-operator-system. |  | Optional: \{\} <br /> |
 | `metricsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | metricsFrom selects Prometheus, which scrapes metrics when<br />spec.prometheus is set. Defaults to every namespace, for the metrics<br />ports only. |  | Optional: \{\} <br /> |

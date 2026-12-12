@@ -114,7 +114,8 @@ for the forge's admins to remove.
 The runner pods are labelled `hyperspike.io/role: runner`. A `Runner` with
 `remote` isn't admitted by a managed instance's
 [NetworkPolicies](../gitea/security.md#networkpolicies), even when it points
-at one; admit its namespace there with `clientsFrom`.
+at one; admit its namespace there with `clientsFrom`, or set the instance's
+`networkPolicy.clientScope: Cluster`.
 
 ## Ephemeral runners
 
@@ -402,7 +403,13 @@ trust them, and limit who can create pods in those namespaces.
 
 Upgrading to an operator that writes these labels restarts the runner
 pods of every `Runner` on a managed forge once, and a job still running is
-stopped after `shutdown_timeout`.
+stopped after `shutdown_timeout`. With
+[NetworkPolicies](../gitea/security.md#networkpolicies) enabled, the
+forge's policies are rewritten as soon as it reconciles, which can be
+before the runner pods restart: until they come back with the new labels,
+the old runner and Ephemeral pods, and any job they are running, can't
+reach the forge, so those jobs fail. Upgrade between jobs, or set the
+forge's `networkPolicy.clientScope: Cluster` for the upgrade.
 
 ## Deleting
 

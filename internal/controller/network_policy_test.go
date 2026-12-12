@@ -25,7 +25,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
@@ -186,7 +189,8 @@ var _ = Describe("NetworkPolicies", func() {
 		}
 		direct := mk("np-runners-direct", hyperspikeiov1.RunnerSpec{Instance: &hyperspikeiov1.InstanceType{Name: g.Name}})
 		viaOrg := mk("np-runners-org", hyperspikeiov1.RunnerSpec{Org: &hyperspikeiov1.OrgRef{Name: org.Name}})
-		other := mk("np-runners-other", hyperspikeiov1.RunnerSpec{Instance: &hyperspikeiov1.InstanceType{Name: "elsewhere"}})
+		elsewhere := types.NamespacedName{Name: "elsewhere", Namespace: DEFAULT}
+		other := mk("np-runners-other", hyperspikeiov1.RunnerSpec{Instance: &hyperspikeiov1.InstanceType{Name: elsewhere.Name}})
 
 		namespaces := func() forgeClients {
 			GinkgoHelper()
@@ -194,22 +198,59 @@ var _ = Describe("NetworkPolicies", func() {
 			Expect(err).NotTo(HaveOccurred())
 			return c
 		}
-		requests := forgeClientRequests(k8sClient, runnerForge)
+		runners := forgeClientHandler(k8sClient, runnerForge)
 		Expect(namespaces().runners).To(BeEmpty())
-		Expect(requests(ctx, other)).To(Equal([]reconcile.Request{{
-			NamespacedName: types.NamespacedName{Name: "elsewhere", Namespace: DEFAULT}}}))
+		Expect(created(runners, other)).To(Equal([]reconcile.Request{{
+			NamespacedName: elsewhere}}))
 		for _, rn := range []*hyperspikeiov1.Runner{direct, viaOrg} {
-			Expect(requests(ctx, rn)).To(Equal([]reconcile.Request{{
+			Expect(created(runners, rn)).To(Equal([]reconcile.Request{{
 				NamespacedName: client.ObjectKeyFromObject(g)}}))
 		}
+		// Moving to another Forge reconciles both.
+		Expect(updated(runners, other, direct)).To(ConsistOf(
+			reconcile.Request{NamespacedName: elsewhere},
+			reconcile.Request{NamespacedName: client.ObjectKeyFromObject(g)}))
 		Expect(k8sClient.Create(ctx, viaOrg)).To(Succeed())
 		DeferCleanup(func() { cleanup(ctx, viaOrg) })
 		Expect(namespaces().runners).To(Equal([]string{DEFAULT}))
 
 		wp := &hyperspikeiov1.Woodpecker{ObjectMeta: metav1.ObjectMeta{Name: "np-runners-wp", Namespace: DEFAULT},
 			Spec: hyperspikeiov1.WoodpeckerSpec{Org: &hyperspikeiov1.OrgRef{Name: org.Name}}}
-		Expect(forgeClientRequests(k8sClient, woodpeckerForgeKey)(ctx, wp)).To(Equal([]reconcile.Request{{
+		woodpeckers := forgeClientHandler(k8sClient, woodpeckerForgeKey)
+		Expect(created(woodpeckers, wp)).To(Equal([]reconcile.Request{{
 			NamespacedName: client.ObjectKeyFromObject(g)}}))
+		// A connection, or an instance with no name, isn't a Forge.
+		for _, inst := range []hyperspikeiov1.InstanceType{{}, {Connection: &hyperspikeiov1.GiteaConnection{}}} {
+			wp.Spec.Instance = &inst
+			Expect(created(woodpeckers, wp)).To(BeEmpty())
+		}
+
+		// Pointing the Org at another Forge, or deleting it, reconciles
+		// the Forge it worked in, which then drops its Runners.
+		orgs := forgeClientHandler(k8sClient, orgForgeKey)
+		moved := org.DeepCopy()
+		moved.Spec.Instance.Name = elsewhere.Name
+		Expect(updated(orgs, org, moved)).To(ConsistOf(
+			reconcile.Request{NamespacedName: client.ObjectKeyFromObject(g)},
+			reconcile.Request{NamespacedName: elsewhere}))
+		Expect(deleted(orgs, org)).To(Equal([]reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(g)}}))
+		Expect(k8sClient.Delete(ctx, org)).To(Succeed())
+		Eventually(func() []string { return namespaces().runners }).Should(BeEmpty())
+	})
+
+	It("admits any runner or Woodpecker with clientScope Cluster", func() {
+		g := instance()
+		g.Spec.NetworkPolicy.ClientScope = hyperspikeiov1.ClientScopeCluster
+		all := desiredNetworkPolicies(g, opNS, forgeClients{})
+		anyPeer := func(role string) netv1.NetworkPolicyPeer {
+			return netv1.NetworkPolicyPeer{
+				NamespaceSelector: &metav1.LabelSelector{},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{roleLabel: role}},
+			}
+		}
+		Expect(ruleFor(all["np"], "http")[0].From).To(ContainElements(anyPeer(roleRunner), anyPeer(roleWoodpecker)))
+		Expect(ruleFor(all["np"], "ssh")[0].From).To(ContainElement(anyPeer(roleRunner)))
+		Expect(all["np-db"].Spec.Ingress[0].From).To(ContainElement(anyPeer(roleWoodpecker)))
 	})
 
 	It("creates, updates and deletes the policies", func() {
@@ -248,3 +289,36 @@ var _ = Describe("NetworkPolicies", func() {
 		Expect(k8sClient.Get(ctx, key, &netv1.NetworkPolicy{})).NotTo(Succeed())
 	})
 })
+
+// handled runs fn against h with a fresh queue and returns what it enqueued.
+func handled(fn func(workqueue.TypedRateLimitingInterface[reconcile.Request])) []reconcile.Request {
+	GinkgoHelper()
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q.ShutDown()
+	fn(q)
+	var out []reconcile.Request
+	for q.Len() > 0 {
+		r, _ := q.Get()
+		out = append(out, r)
+		q.Done(r)
+	}
+	return out
+}
+
+func created(h handler.EventHandler, obj client.Object) []reconcile.Request {
+	return handled(func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		h.Create(context.Background(), event.CreateEvent{Object: obj}, q)
+	})
+}
+
+func updated(h handler.EventHandler, old, obj client.Object) []reconcile.Request {
+	return handled(func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		h.Update(context.Background(), event.UpdateEvent{ObjectOld: old, ObjectNew: obj}, q)
+	})
+}
+
+func deleted(h handler.EventHandler, obj client.Object) []reconcile.Request {
+	return handled(func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		h.Delete(context.Background(), event.DeleteEvent{Object: obj}, q)
+	})
+}

@@ -28,8 +28,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -156,8 +158,15 @@ type forgeClients struct {
 // labeled with that role and this Forge, in namespaces, which hold the
 // objects that run them. Labels alone aren't enough, since anyone who can
 // create a pod can set them; the namespaces bound who that is. None with
-// no namespaces.
+// no namespaces. With clientScope Cluster it admits any pod with role, in
+// any namespace.
 func forgeClientPeer(gitea *hyperv1.Forge, role string, namespaces []string) []netv1.NetworkPolicyPeer {
+	if clusterClientScope(gitea) {
+		return []netv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{roleLabel: role}},
+		}}
+	}
 	if len(namespaces) == 0 {
 		return nil
 	}
@@ -169,6 +178,13 @@ func forgeClientPeer(gitea *hyperv1.Forge, role string, namespaces []string) []n
 		}}},
 		PodSelector: &metav1.LabelSelector{MatchLabels: pods},
 	}}
+}
+
+// clusterClientScope is whether gitea opted out of admitting only its own
+// runners and Woodpeckers.
+func clusterClientScope(gitea *hyperv1.Forge) bool {
+	np := gitea.Spec.NetworkPolicy
+	return np != nil && np.ClientScope == hyperv1.ClientScopeCluster
 }
 
 // giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
@@ -285,7 +301,7 @@ func networkPolicyNames(gitea *hyperv1.Forge) []string {
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
 	var clients forgeClients
-	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
+	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled && !clusterClientScope(gitea) {
 		var err error
 		if clients, err = forgeClientNamespaces(ctx, r.Client, gitea); err != nil {
 			return err
@@ -393,8 +409,11 @@ func namespacesOf[T any, P interface {
 // and its Org's, without building a client. ok is false for an Org that
 // doesn't exist.
 func woodpeckerForgeKey(ctx context.Context, c client.Client, wp *hyperv1.Woodpecker) (types.NamespacedName, bool, error) {
-	if wp.Spec.Instance != nil {
-		return instanceKey(*wp.Spec.Instance, wp.Namespace), true, nil
+	if instance := wp.Spec.Instance; instance != nil {
+		if instance.Connection != nil || instance.Name == "" {
+			return types.NamespacedName{}, false, nil
+		}
+		return instanceKey(*instance, wp.Namespace), true, nil
 	}
 	if wp.Spec.Org == nil {
 		return types.NamespacedName{}, false, nil
@@ -409,19 +428,48 @@ func woodpeckerForgeKey(ctx context.Context, c client.Client, wp *hyperv1.Woodpe
 	return instanceKey(org.Spec.Instance, org.Namespace), true, nil
 }
 
-// forgeClientRequests maps a Runner or Woodpecker to the Forge it works
-// for, so the Forge's NetworkPolicies follow the namespaces they are in.
-func forgeClientRequests[P client.Object](c client.Client,
-	forgeOf func(context.Context, client.Client, P) (types.NamespacedName, bool, error)) handler.MapFunc {
-	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		o, ok := obj.(P)
-		if !ok {
-			return nil
+// forgeClientHandler maps a Runner, Woodpecker or Org to the Forge it
+// works for, so the Forge's NetworkPolicies follow the namespaces of its
+// clients. An update enqueues the Forge before and after it, so a client
+// that moves to another Forge, or an Org pointed at another one, leaves the
+// old Forge's policies too; deleting an Org reconciles its Forge, which
+// then drops the Org's Runners and Woodpeckers.
+func forgeClientHandler[P client.Object](c client.Client,
+	forgeOf func(context.Context, client.Client, P) (types.NamespacedName, bool, error)) handler.EventHandler {
+	enqueue := func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request], objs ...client.Object) {
+		for _, obj := range objs {
+			o, ok := obj.(P)
+			if !ok {
+				continue
+			}
+			forge, ok, err := forgeOf(ctx, c, o)
+			if err != nil || !ok {
+				continue
+			}
+			q.Add(reconcile.Request{NamespacedName: forge})
 		}
-		forge, ok, err := forgeOf(ctx, c, o)
-		if err != nil || !ok {
-			return nil
-		}
-		return []reconcile.Request{{NamespacedName: forge}}
 	}
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, q, e.Object)
+		},
+		UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, q, e.ObjectOld, e.ObjectNew)
+		},
+		DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, q, e.Object)
+		},
+		GenericFunc: func(ctx context.Context, e event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, q, e.Object)
+		},
+	}
+}
+
+// orgForgeKey is the Forge an Org works in, read from its spec. ok is
+// false for an Org that connects to a forge the operator doesn't deploy.
+func orgForgeKey(_ context.Context, _ client.Client, org *hyperv1.Org) (types.NamespacedName, bool, error) {
+	if org.Spec.Instance.Connection != nil || org.Spec.Instance.Name == "" {
+		return types.NamespacedName{}, false, nil
+	}
+	return instanceKey(org.Spec.Instance, org.Namespace), true, nil
 }
