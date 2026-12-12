@@ -4,7 +4,7 @@ Status: draft · index of the software factory designs · research in the [softw
 
 ## Summary
 
-The [report](../reports/Code%20factories%20for%20forge%20operator.md) (#808) surveyed software factories, the platforms where AI agents rather than people write most branches and pull requests. It concluded that the forge, not the agent product, is where policy is enforced, and it proposed nine extensions to forge-operator, in four phases. This document is the plan that came out of that research, plus a tenth proposal added since. It records the decisions, links to one design per proposal, and lists where the plan now differs from the report.
+The [report](../reports/Code%20factories%20for%20forge%20operator.md) (#808) surveyed software factories, the platforms where AI agents rather than people write most branches and pull requests. It concluded that the forge, not the agent product, is where policy is enforced, and it proposed nine extensions to forge-operator, in four phases. This document is the plan that came out of that research, plus two proposals added since. It records the decisions, links to one design per proposal, and lists where the plan now differs from the report.
 
 forge-operator stays out of the agent runtime. It never ships an agent CLI or a model server. What it does own: identities agents act as, a sandbox they can't reach out of, a trail that names them, and forge settings that hold up under agent load.
 
@@ -22,6 +22,7 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 | 8 | Agent-scale defaults on `Forge` | [software-factory-forge-profile.md](software-factory-forge-profile.md) | 3 | Outline |
 | 9 | `AgentRun` on agent-sandbox | [software-factory-agentrun.md](software-factory-agentrun.md) | 4 | Deferred |
 | 10 | `ForgeAgent`, a standing agent | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
+| 11 | Review by blast radius | [software-factory-review-tiers.md](software-factory-review-tiers.md) | 3 | Outline |
 
 "Ready for review" means the API and behaviour are decided and the design can be implemented once it is approved. "Outline" means the shape is set, but the details wait until earlier phases land. "Blocked on a spike" means a Phase 0 experiment decides the API.
 
@@ -78,6 +79,7 @@ Done when a workflow on an agent runner, triggered by an issue label, pushes a b
 
 - [Workload identity on Forgejo](software-factory-workload-identity.md), if its spike passed.
 - [Merge queue](software-factory-merge-queue.md): gitea-mq first, a controller only if it falls short.
+- [Review by blast radius](software-factory-review-tiers.md): a triage bot approves low-risk PRs and routes high-risk ones to a named owner, so the queue only waits on review that matters.
 - [`Forge.spec.profile: Agents`](software-factory-forge-profile.md), backed by a load test.
 - Model gateway routing headers and cache metrics, in the [agent runners](software-factory-agent-runners.md#later-routing-for-self-hosted-models) design.
 
