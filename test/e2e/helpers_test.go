@@ -2,8 +2,10 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +39,11 @@ func kubectlIn(stdin string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// kubectlGet runs kubectl get.
+func kubectlGet(args ...string) (string, error) {
+	return kubectl(append([]string{"get"}, args...)...)
+}
+
 // apply applies a manifest in a namespace.
 func apply(ns, manifest string) error {
 	_, err := kubectlIn(manifest, "apply", "-n", ns, "-f", "-")
@@ -68,7 +75,7 @@ func secretValue(ns, name, key string) (string, error) {
 // dumpNamespace writes what's in a namespace, and the operator's recent log,
 // to the Ginkgo output, for a failed spec.
 func dumpNamespace(ns string) {
-	kinds := strings.Join([]string{forges, users, orgs, repos, auths, "pods", "statefulsets"}, ",")
+	kinds := strings.Join([]string{forges, users, orgs, repos, auths, runners, "pods", "statefulsets"}, ",")
 	for _, args := range [][]string{
 		{"get", kinds, "-n", ns, "-o", "wide"},
 		{"get", "events", "-n", ns, "--sort-by=.lastTimestamp"},
@@ -147,7 +154,7 @@ func portForward(ns, svc string, port int) (string, func(), error) {
 // whose finalizer can't finish, because the forge is already gone, lose
 // their finalizers so the namespace doesn't hang terminating.
 func cleanup(ns string) {
-	managed := strings.Join([]string{repos, orgs, users, auths}, ",")
+	managed := strings.Join([]string{runners, repos, orgs, users, auths}, ",")
 	if _, err := kubectl("delete", managed, "--all", "-n", ns, "--wait=true", "--timeout=2m"); err != nil {
 		_, _ = fmt.Fprintf(GinkgoWriter, "deleting managed resources in %s: %v\n", ns, err)
 		left, _ := kubectl("get", managed, "-n", ns, "-o", "name")
@@ -161,9 +168,26 @@ func cleanup(ns string) {
 // getAs requests a forge API path with basic auth and returns the status and
 // body.
 func getAs(base, path, user, password string) (int, string, error) {
-	req, err := http.NewRequest(http.MethodGet, base+path, nil)
+	return requestAs(http.MethodGet, base+path, user, password, nil)
+}
+
+// requestAs sends a request with basic auth, and body, if not nil, as JSON,
+// and returns the status and body.
+func requestAs(method, url, user, password string, body any) (int, string, error) {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, "", err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, r)
 	if err != nil {
 		return 0, "", err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.SetBasicAuth(user, password)
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
@@ -171,6 +195,6 @@ func getAs(base, path, user, password string) (int, string, error) {
 		return 0, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(body), err
+	got, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(got), err
 }
