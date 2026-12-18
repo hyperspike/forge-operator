@@ -50,7 +50,7 @@ mirrors, migrations and webhooks. They need a CNI that enforces them.
 
 | Port | Accepts |
 |------|---------|
-| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (see below), the operator's namespace, `clientsFrom` |
+| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (see below), the operator's namespace, the [MCP server](mcp.md) with `spec.mcp`, `clientsFrom` |
 | Gitea SSH | runners and `clientsFrom`; plus `ingressFrom` with `gateway.ssh`, or everyone with `externalSSH` |
 | Postgres, Valkey | Gitea, their own cluster's pods, `operatorsFrom`; Postgres also Woodpecker servers |
 | Metrics (with `prometheus`) | `metricsFrom` |
@@ -97,7 +97,9 @@ set it, or the Ingress or Gateway can't reach Gitea (a Warning event says
 so). `operatorsFrom` defaults to the `postgres-operator` (Zalando) or
 `cnpg-system` (CloudNativePG) namespace and `valkey-operator-system`.
 
-Disabling `networkPolicy` deletes the policies.
+Disabling `networkPolicy` deletes the policies. The [MCP server](mcp.md#who-can-reach-it)'s
+policy, `<name>-mcp`, is the exception: it exists whenever `spec.mcp` is
+enabled, and limits the server's egress as well as its ingress.
 
 The operator's own metrics endpoint has an optional NetworkPolicy too; see
 [Monitoring](monitoring.md#the-operators-metrics).

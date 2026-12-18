@@ -232,6 +232,11 @@ func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, clients 
 	if operatorNamespace != "" {
 		httpFrom = append(httpFrom, namespacePeer(operatorNamespace))
 	}
+	if mcpEnabled(gitea) {
+		httpFrom = append(httpFrom, netv1.NetworkPolicyPeer{
+			PodSelector: &metav1.LabelSelector{MatchLabels: mcpSelector(gitea)},
+		})
+	}
 	httpFrom = append(httpFrom, np.ClientsFrom...)
 	rules := []netv1.NetworkPolicyIngressRule{{Ports: namedPort("http"), From: httpFrom}}
 
@@ -303,13 +308,17 @@ func databasePods(gitea *hyperv1.Forge) (map[string]string, string) {
 }
 
 // desiredNetworkPolicies returns the policies for the instance, keyed by name.
-// Disabled, it returns none.
+// With spec.networkPolicy disabled it returns only the MCP server's, which
+// spec.mcp always has.
 func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) map[string]*netv1.NetworkPolicy {
 	out := map[string]*netv1.NetworkPolicy{}
+	add := func(p *netv1.NetworkPolicy) { out[p.Name] = p }
+	if mcpEnabled(gitea) {
+		add(mcpNetworkPolicy(gitea, clients))
+	}
 	if gitea.Spec.NetworkPolicy == nil || !gitea.Spec.NetworkPolicy.Enabled {
 		return out
 	}
-	add := func(p *netv1.NetworkPolicy) { out[p.Name] = p }
 	add(giteaNetworkPolicy(gitea, operatorNamespace, clients))
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
@@ -326,7 +335,7 @@ func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clie
 // networkPolicyNames are every policy the operator may create for an
 // instance, so disabled ones can be deleted.
 func networkPolicyNames(gitea *hyperv1.Forge) []string {
-	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey"}
+	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea)}
 }
 
 // upsertNetworkPolicies creates or updates the instance's NetworkPolicies and
@@ -334,7 +343,8 @@ func networkPolicyNames(gitea *hyperv1.Forge) []string {
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
 	var clients forgeClients
-	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled && !clusterClientScope(gitea) {
+	np := gitea.Spec.NetworkPolicy
+	if (mcpEnabled(gitea) || (np != nil && np.Enabled)) && !clusterClientScope(gitea) {
 		var err error
 		if clients, err = forgeClientNamespaces(ctx, r.Client, gitea); err != nil {
 			return err

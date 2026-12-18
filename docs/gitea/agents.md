@@ -11,6 +11,11 @@ the parts the operator ships today:
 - a model gateway, which holds the model provider's key so that job pods
   never see it.
 
+The forge can also run an [MCP server](mcp.md) (`spec.mcp`), which
+gives the agent the forge's issues, pull requests and repositories as
+tools, with the bot's token. The workflow below calls the API directly,
+which works without it.
+
 A planned `ForgeAgent` kind will set the same thing up from one resource
 ([design](../design/software-factory-agent.md)). Until then you wire the
 pieces together yourself, as below.
