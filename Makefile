@@ -559,12 +559,15 @@ HOST_ARCH = $(shell go env GOHOSTARCH)
 # download-tool fetches the release asset $(3) from the release URL $(2) to
 # $(1), if it doesn't exist, and checks it against the release's
 # checksums.txt, since these binaries build the published bundle and catalog.
+# GitHub's release downloads sometimes stall on connect, so curl gives up on
+# a connection after 30s and retries instead of hanging the job.
+DOWNLOAD_CURL = curl -fsSL --connect-timeout 30 --retry 5 --retry-delay 5 --retry-all-errors
 define download-tool
 @[ -f $(1) ] || { \
 set -e; \
 echo "Downloading $(2)/$(3)" ;\
-curl -fsSL -o $(1).tmp $(2)/$(3) ;\
-want=$$(curl -fsSL $(2)/checksums.txt | awk '$$2 == "$(3)" { print $$1 }') ;\
+$(DOWNLOAD_CURL) -o $(1).tmp $(2)/$(3) ;\
+want=$$($(DOWNLOAD_CURL) $(2)/checksums.txt | awk '$$2 == "$(3)" { print $$1 }') ;\
 got=$$( (sha256sum $(1).tmp 2>/dev/null || shasum -a 256 $(1).tmp) | awk '{ print $$1 }') ;\
 if [ -z "$$want" ] || [ "$$want" != "$$got" ]; then \
   echo "checksum mismatch for $(3): want '$$want', got '$$got'"; rm -f $(1).tmp; exit 1; \
