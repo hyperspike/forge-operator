@@ -243,7 +243,7 @@ func (r *RunnerReconciler) reconcileEphemeral(ctx context.Context, runner *hyper
 				"whose runners are gitea-runner and start a pod per job", 0)
 	}
 
-	if err := r.upsertEphemeralObjects(ctx, runner, m, f); err != nil {
+	if err := r.upsertEphemeralObjects(ctx, runner, m, t, f); err != nil {
 		return fail(err)
 	}
 	r.reconcileRunnerWebhook(ctx, runner, m, f)
@@ -309,7 +309,7 @@ func (r *RunnerReconciler) reconcileEphemeral(ctx context.Context, runner *hyper
 // upsertEphemeralObjects keeps what an Ephemeral Runner's pods share and
 // removes the StatefulSet of a Runner that was Persistent.
 func (r *RunnerReconciler) upsertEphemeralObjects(ctx context.Context, runner *hyperv1.Runner,
-	m *managedRunner, f forgeInfo) error {
+	m *managedRunner, t runnerTarget, f forgeInfo) error {
 	if err := r.upsertRunnerSA(ctx, runner); err != nil {
 		return fmt.Errorf("service account: %w", err)
 	}
@@ -324,7 +324,7 @@ func (r *RunnerReconciler) upsertEphemeralObjects(ctx context.Context, runner *h
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
-	if err := r.upsertRunnerConfig(ctx, runner, m.forge, f.forgejo); err != nil {
+	if err := r.upsertRunnerConfig(ctx, runner, t, f.forgejo); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
 	sts := &appsv1.StatefulSet{}
@@ -721,7 +721,7 @@ func forgetRunnerMetrics(runner *hyperv1.Runner) {
 // the StatefulSet's, and no restarts, so the pod ends with its job.
 func ephemeralTemplate(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (*corev1.PodTemplateSpec, error) {
 	tmpl := runnerStatefulSet(runner, t).Spec.Template
-	if err := applyRunnerConfig(runner, &tmpl, t.forge, forgejo); err != nil {
+	if err := applyRunnerConfig(runner, &tmpl, t, forgejo); err != nil {
 		return nil, err
 	}
 	applyRunnerCA(t, &tmpl)

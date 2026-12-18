@@ -67,10 +67,12 @@ With neither, it admits no one. The server itself may reach only the
 forge's pods and cluster DNS. With `spec.networkPolicy.enabled`, the
 forge's own policy admits the server's pods to its HTTP port.
 
-[Agent runners](../resources/runners.md#agent-runners) deny job pods all
-egress they don't list, and don't yet allow the MCP server on their own.
-Until they do, list the server in the Runner's `agent.egress.cidrs`, or
-call the forge's API directly as the [agent guide](agents.md) does.
+[Agent runners](../resources/runners.md#agent-runners) that register
+with this forge allow their job pods to reach the server, and give them
+its URL as `FORGE_MCP_URL`; enabling or disabling `spec.mcp` updates
+their egress policy and rolls their runner pods. Other clients need a
+peer in `clientsFrom`, and egress of their own if their namespace
+denies it.
 
 ## Options
 

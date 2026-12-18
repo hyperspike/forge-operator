@@ -70,6 +70,9 @@ const (
 	// modelGatewayEnv is the variable job pods find the model gateway's URL
 	// in.
 	modelGatewayEnv = "MODEL_GATEWAY_URL"
+	// forgeMCPEnv is the variable job pods find their Forge's MCP server's
+	// URL in.
+	forgeMCPEnv = "FORGE_MCP_URL"
 )
 
 // Where cluster DNS runs: CoreDNS keeps the kube-dns label.
@@ -145,8 +148,9 @@ func modelGatewayURL(runner *hyperv1.Runner) string {
 
 // agentPodTemplate is what an agent Runner adds to gitea-runner's job pod
 // template: the RuntimeClass, the deadline, no Kubernetes credentials or
-// other Services' addresses, and the model gateway's URL.
-func agentPodTemplate(runner *hyperv1.Runner) map[string]any {
+// other Services' addresses, and the URLs of the model gateway and of
+// mcpURL, the Forge's MCP server, when there are any.
+func agentPodTemplate(runner *hyperv1.Runner, mcpURL string) map[string]any {
 	agent := runner.Spec.Agent
 	spec := map[string]any{
 		"activeDeadlineSeconds":        int64(agentMaxDuration(agent)) * 60,
@@ -156,11 +160,14 @@ func agentPodTemplate(runner *hyperv1.Runner) map[string]any {
 	if agent.RuntimeClassName != "" {
 		spec["runtimeClassName"] = agent.RuntimeClassName
 	}
-	if url := modelGatewayURL(runner); url != "" {
-		spec["containers"] = []any{map[string]any{
-			"name": "job",
-			"env":  []any{map[string]any{"name": modelGatewayEnv, "value": url}},
-		}}
+	var env []any
+	for _, v := range [][2]string{{modelGatewayEnv, modelGatewayURL(runner)}, {forgeMCPEnv, mcpURL}} {
+		if v[1] != "" {
+			env = append(env, map[string]any{"name": v[0], "value": v[1]})
+		}
+	}
+	if len(env) > 0 {
+		spec["containers"] = []any{map[string]any{"name": "job", "env": env}}
 	}
 	return spec
 }
@@ -179,8 +186,8 @@ func agentJobTimeoutMinutes(runner *hyperv1.Runner) int32 {
 
 // agentPeerRules are the destinations an agent Runner's job pods may reach
 // that a NetworkPolicy can select, besides cluster DNS: the forge's pods,
-// the ingress controller in front of it, the model gateway's pods, the
-// runner pods' cache server and the CIDRs. forge is the Forge the runners
+// its MCP server's, the ingress controller in front of it, the model
+// gateway's pods, the runner pods' cache server and the CIDRs. forge is the Forge the runners
 // register with, nil for any other. unselectable reports a Forge behind a
 // Gateway whose proxies nothing selects.
 func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev1.Service) (
@@ -194,6 +201,17 @@ func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev
 			}},
 			Ports: append(namedPort("http"), namedPort("ssh")...),
 		})
+		// The MCP server's NetworkPolicy admits the job pods, which carry
+		// the runner role and the Forge's labels.
+		if mcpEnabled(forge) {
+			rules = append(rules, netv1.NetworkPolicyEgressRule{
+				To: []netv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: forge.Namespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: mcpSelector(forge)},
+				}},
+				Ports: namedPort(mcpPortName),
+			})
+		}
 		// Jobs reach the forge at its ROOT_URL, the external host, which
 		// the cluster routes to the ingress controller's pods.
 		if forge.Spec.NetworkPolicy == nil {
