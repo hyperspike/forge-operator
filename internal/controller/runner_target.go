@@ -224,6 +224,9 @@ type runnerTarget struct {
 	// with, zero for any other; its pods are labeled with it so the
 	// Forge's NetworkPolicy admits them.
 	forge types.NamespacedName
+	// mcpURL is the MCP server of that Forge, empty when it runs none.
+	// Agent Runners' job pods find it in FORGE_MCP_URL.
+	mcpURL string
 }
 
 // managedTarget is the target of a forge the operator talks to: the URL
@@ -245,6 +248,9 @@ func managedTarget(runner *hyperv1.Runner, m *managedRunner) runnerTarget {
 			LocalObjectReference: corev1.LocalObjectReference{Name: runnerCAName(runner)},
 		}}
 		t.caHash = shortHash(m.h.CA)
+	}
+	if f := m.h.Instance; f != nil && mcpEnabled(f) {
+		t.mcpURL = mcpURL(f)
 	}
 	return t
 }

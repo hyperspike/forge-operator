@@ -156,7 +156,7 @@ func literal(v string) string {
 //
 // forgejo renders it for forgejo-runner, which doesn't expand ${NAME}, so
 // nothing is escaped.
-func runnerConfigYAML(runner *hyperv1.Runner, forge types.NamespacedName, forgejo bool) (string, error) {
+func runnerConfigYAML(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (string, error) {
 	literal := literal
 	if forgejo {
 		literal = func(v string) string { return v }
@@ -188,9 +188,9 @@ func runnerConfigYAML(runner *hyperv1.Runner, forge types.NamespacedName, forgej
 	// forgejo-runner has no Kubernetes backend; Forgejo's Kubernetes-backend
 	// Runners are Persistent, and run gitea-runner.
 	if kubernetesBackend(runner) && !forgejo {
-		tmpl := map[string]any{"metadata": map[string]any{"labels": runnerJobPodLabels(runner, forge)}}
+		tmpl := map[string]any{"metadata": map[string]any{"labels": runnerJobPodLabels(runner, t.forge)}}
 		if runner.Spec.Agent != nil {
-			tmpl["spec"] = agentPodTemplate(runner)
+			tmpl["spec"] = agentPodTemplate(runner, t.mcpURL)
 		}
 		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: tmpl}
 	}
@@ -215,8 +215,8 @@ func runnerConfigYAML(runner *hyperv1.Runner, forge types.NamespacedName, forgej
 // applyRunnerConfig mounts config.yaml into the runner container, points
 // gitea-runner at it, and stamps its hash on the pod template so a change
 // rolls the pods.
-func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, forge types.NamespacedName, forgejo bool) error {
-	cfg, err := runnerConfigYAML(runner, forge, forgejo)
+func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, t runnerTarget, forgejo bool) error {
+	cfg, err := runnerConfigYAML(runner, t, forgejo)
 	if err != nil {
 		return err
 	}
@@ -245,9 +245,9 @@ func applyRunnerConfig(runner *hyperv1.Runner, tmpl *corev1.PodTemplateSpec, for
 // before the StatefulSet is updated, so the pods never mount a ConfigMap
 // that doesn't exist yet.
 func (r *RunnerReconciler) upsertRunnerConfig(ctx context.Context, runner *hyperv1.Runner,
-	forge types.NamespacedName, forgejo bool) error {
+	t runnerTarget, forgejo bool) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: runnerConfigName(runner), Namespace: runner.Namespace}}
-	cfg, err := runnerConfigYAML(runner, forge, forgejo)
+	cfg, err := runnerConfigYAML(runner, t, forgejo)
 	if err != nil {
 		return err
 	}

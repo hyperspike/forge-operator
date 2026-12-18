@@ -208,7 +208,7 @@ func (r *RunnerReconciler) upsertRunner(ctx context.Context, runner *hyperv1.Run
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
-	if err := r.upsertRunnerConfig(ctx, runner, t.forge, false); err != nil {
+	if err := r.upsertRunnerConfig(ctx, runner, t, false); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
 	if err := r.upsertRunnerSts(ctx, runner, t); err != nil {
@@ -722,7 +722,7 @@ func (r *RunnerReconciler) upsertRunnerSts(ctx context.Context, runner *hyperv1.
 	logger := log.FromContext(ctx)
 
 	sts := runnerStatefulSet(runner, t)
-	if err := applyRunnerConfig(runner, &sts.Spec.Template, t.forge, false); err != nil {
+	if err := applyRunnerConfig(runner, &sts.Spec.Template, t, false); err != nil {
 		return err
 	}
 	applyRunnerCA(t, &sts.Spec.Template)

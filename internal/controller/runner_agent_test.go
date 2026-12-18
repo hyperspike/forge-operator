@@ -116,14 +116,35 @@ var _ = Describe("Agent runners", func() {
 	})
 
 	Describe("job pod template", func() {
-		parse := func(r *hyperspikeiov1.Runner) map[string]any {
+		parseWith := func(r *hyperspikeiov1.Runner, mcp string) map[string]any {
 			GinkgoHelper()
-			cfg, err := runnerConfigYAML(r, forgeKey, false)
+			cfg, err := runnerConfigYAML(r, runnerTarget{forge: forgeKey, mcpURL: mcp}, false)
 			Expect(err).NotTo(HaveOccurred())
 			out := map[string]any{}
 			Expect(yaml.Unmarshal([]byte(cfg), &out)).To(Succeed())
 			return out
 		}
+		parse := func(r *hyperspikeiov1.Runner) map[string]any { GinkgoHelper(); return parseWith(r, "") }
+
+		It("gives job pods the forge's MCP server's URL, after the gateway's", func() {
+			r := runner(agentSpec(hyperspikeiov1.RunnerAgent{
+				Egress: hyperspikeiov1.RunnerAgentEgress{ModelGateway: gatewayRef},
+			}))
+			f := forge()
+			f.Spec.MCP = &hyperspikeiov1.ForgeMCPSpec{Enabled: true}
+			out := parseWith(r, mcpURL(f))
+			containers, err := json.Marshal(out["kubernetes"].(map[string]any)["pod_template"].(map[string]any)["spec"].(map[string]any)["containers"])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(containers).To(MatchJSON(`[{"name": "job", "env": [
+				{"name": "MODEL_GATEWAY_URL", "value": "http://agentgateway.ai.svc:8080"},
+				{"name": "FORGE_MCP_URL", "value": "http://` + forgeKey.Name + `-mcp.` + forgeNS + `.svc/mcp"}
+			]}]`))
+			// Without a gateway, the MCP server's is the only variable.
+			out = parseWith(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), mcpURL(f))
+			Expect(out).To(HaveKeyWithValue("kubernetes", HaveKeyWithValue("pod_template",
+				HaveKeyWithValue("spec", HaveKeyWithValue("containers", ConsistOf(HaveKeyWithValue("env",
+					ConsistOf(HaveKeyWithValue("name", "FORGE_MCP_URL")))))))))
+		})
 
 		It("sandboxes job pods and gives them the gateway's URL", func() {
 			r := runner(agentSpec(hyperspikeiov1.RunnerAgent{
@@ -177,6 +198,24 @@ var _ = Describe("Agent runners", func() {
 			Expect(rules[3].To[0].PodSelector.MatchLabels).To(Equal(labels(name)))
 			Expect(rules[3].To[0].NamespaceSelector).To(BeNil(), "the runner pods are in the job pods' namespace")
 			Expect(rules[4].To[0].IPBlock.CIDR).To(Equal("203.0.113.0/24"))
+		})
+
+		It("allow the forge's MCP pods when it runs an MCP server", func() {
+			f := forge()
+			rules, blocked := agentEgressRules(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), f, nil)
+			Expect(blocked).To(BeNil())
+			Expect(rules).NotTo(ContainElement(HaveField("Ports", Equal(namedPort(mcpPortName)))))
+
+			f.Spec.MCP = &hyperspikeiov1.ForgeMCPSpec{Enabled: true}
+			rules, blocked = agentEgressRules(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), f, nil)
+			Expect(blocked).To(BeNil())
+			Expect(rules).To(ContainElement(SatisfyAll(
+				HaveField("Ports", Equal(namedPort(mcpPortName))),
+				HaveField("To", ConsistOf(netv1.NetworkPolicyPeer{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: forgeNS}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: mcpSelector(f)},
+				})),
+			)))
 		})
 
 		It("allow the ingress controller when jobs reach the forge through an Ingress", func() {

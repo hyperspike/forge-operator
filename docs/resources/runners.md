@@ -455,6 +455,10 @@ Each job pod then gets:
   any proxy that adds the provider's credentials) holds the model keys, so
   job pods never see one. Map the URL to the variable your agent reads,
   such as `ANTHROPIC_BASE_URL`, in the workflow.
+- **The forge's [MCP server](../gitea/mcp.md)'s URL** as `FORGE_MCP_URL`,
+  such as `http://git-mcp.default.svc/mcp`, when the `Forge` the runners
+  register with has `spec.mcp`. A forge reached through a connection or
+  `spec.remote` has no server the operator knows of.
 - **Default-deny egress.** The policy `<runner>-jobs` lets job pods reach
   only:
 
@@ -462,6 +466,7 @@ Each job pod then gets:
   |---|---|
   | Cluster DNS (`kube-system` pods labelled `k8s-app: kube-dns`) | 53 UDP and TCP |
   | The forge's pods | `http`, `ssh` |
+  | The forge's MCP server's pods, when it has `spec.mcp` | `mcp` |
   | The ingress controller's pods, when the `Forge` has `ingress.host` | all |
   | The model gateway's pods | the Service port's target port |
   | The `Runner`'s own pods, for the cache server | `config.cache.port`, pinned to 8088 unless set |

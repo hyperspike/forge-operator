@@ -86,7 +86,7 @@ Other findings:
 - **`readOnly` defaults to `false`.** A write-capable server lets a caller do nothing its token doesn't already allow through the API, and an agent going from an issue to a PR needs the write tools.
 - **The MCP NetworkPolicy is always created,** whatever `spec.networkPolicy` says, because a request without a token still reads what anonymous visitors can.
 - **The forge's CA goes in a ConfigMap,** `<forge>-mcp-ca`, passed to gitea-mcp's `-ca-cert`. Mounting the forge's TLS Secret would give the server the forge's private key.
-- **Agent runners' egress to the server, and `FORGE_MCP_URL`, come in a follow-up.** The first PR ships the server and its policies.
+- **Agent runners' egress to the server, and `FORGE_MCP_URL`, came in a follow-up.** The first PR shipped the server and its policies. Job pods already carry the runner role and the Forge's labels, so the server's policy admitted them from the start; the follow-up adds the egress rule (NetworkPolicy and Cilium) to the MCP pods' `mcp` port, and the variable. Only a Forge the operator deploys has a server the Runner can find; a connection or `spec.remote` gets neither.
 - **The default image is gitea-mcp 1.14.0,** which has the same flags as the 1.13.0 the spike ran, and publishes arm64. It serves `/mcp`, and `/healthz` for probes.
 
 ## Open questions

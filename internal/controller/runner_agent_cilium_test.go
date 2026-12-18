@@ -78,6 +78,25 @@ var _ = Describe("Agent runners on Cilium", func() {
 			map[string]any{"key": ciliumNamespaceLabel, "operator": "Exists"}}}))
 	})
 
+	It("allows the forge's MCP pods by their named port", func() {
+		r := runner(hyperspikeiov1.RunnerAgent{}).DeepCopy()
+		r.Name = name + "-mcp"
+		f := forge()
+		f.Spec.MCP = &hyperspikeiov1.ForgeMCPSpec{Enabled: true}
+		rules, _ := agentPeerRules(r, f, nil)
+		policy := agentCiliumPolicy(r, rules, agentForgeHosts(f, ""), "cluster.local")
+		Expect(k8sClient.Create(ctx, policy.DeepCopy())).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, policy.DeepCopy()) })
+		Expect(spec(policy)["egress"]).To(ContainElement(SatisfyAll(
+			HaveKeyWithValue("toEndpoints", ConsistOf(HaveKeyWithValue("matchLabels", SatisfyAll(
+				HaveKeyWithValue(ciliumNamespaceLabel, "forge-system"),
+				HaveKeyWithValue("app.kubernetes.io/name", "gitea-mcp"),
+			)))),
+			HaveKeyWithValue("toPorts", ConsistOf(HaveKeyWithValue("ports",
+				ConsistOf(map[string]any{"port": mcpPortName, "protocol": "TCP"})))),
+		)))
+	})
+
 	It("allows the forge and the listed hosts by name, and only their names and the cluster's through DNS", func() {
 		r := runner(hyperspikeiov1.RunnerAgent{Egress: hyperspikeiov1.RunnerAgentEgress{
 			FQDNs: []hyperspikeiov1.EgressFQDN{{Host: goProxy}, {Host: "*.npmjs.org", Ports: []int32{443, 80}}},

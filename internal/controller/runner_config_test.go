@@ -36,12 +36,12 @@ var _ = Describe("Runner config", func() {
 	render := func(r *hyperspikeiov1.Runner) *corev1.PodTemplateSpec {
 		GinkgoHelper()
 		sts := runnerStatefulSet(r, testTarget("https://git.example"))
-		Expect(applyRunnerConfig(r, &sts.Spec.Template, types.NamespacedName{}, false)).To(Succeed())
+		Expect(applyRunnerConfig(r, &sts.Spec.Template, runnerTarget{}, false)).To(Succeed())
 		return &sts.Spec.Template
 	}
 	parse := func(r *hyperspikeiov1.Runner) map[string]any {
 		GinkgoHelper()
-		cfg, err := runnerConfigYAML(r, types.NamespacedName{Name: "ci-forge", Namespace: forgesNamespace}, false)
+		cfg, err := runnerConfigYAML(r, runnerTarget{forge: types.NamespacedName{Name: "ci-forge", Namespace: forgesNamespace}}, false)
 		Expect(err).NotTo(HaveOccurred())
 		out := map[string]any{}
 		Expect(yaml.Unmarshal([]byte(cfg), &out)).To(Succeed())
