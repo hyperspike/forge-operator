@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"maps"
 
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
@@ -43,8 +45,23 @@ const defaultMCPImage = "docker.gitea.com/gitea-mcp-server:1.14.0"
 
 const (
 	// mcpPort is the port gitea-mcp listens on in HTTP mode.
-	mcpPort     = 8080
+	mcpPort = 8080
+	// mcpPortName names the port clients reach the MCP pods on: gitea-mcp's,
+	// or with spec.tls the TLS proxy's, since gitea-mcp then listens on
+	// loopback. The NetworkPolicies name it.
 	mcpPortName = "mcp"
+	// mcpTLSPort is where the TLS proxy in front of gitea-mcp listens.
+	mcpTLSPort = 8443
+	// mcpTLSDir is where the TLS proxy finds its certificate and key.
+	mcpTLSDir = "/etc/gitea-mcp/tls"
+	// mcpHealthPath answers gitea-mcp's probes, through the proxy with
+	// spec.tls.
+	mcpHealthPath = "/healthz"
+	// mcpBinary is gitea-mcp in its image, which runs it with -healthcheck
+	// as its own HEALTHCHECK.
+	mcpBinary = "/app/gitea-mcp"
+	// loopback is where gitea-mcp listens behind the TLS proxy.
+	loopback = "127.0.0.1"
 	// mcpPath is where gitea-mcp serves MCP; /healthz answers its probes.
 	mcpPath = "/mcp"
 	// roleMCP labels the MCP server's pods by what they are.
@@ -78,9 +95,26 @@ func mcpCAName(gitea *hyperv1.Forge) string {
 	return gitea.Name + "-mcp-ca"
 }
 
-// mcpURL is where clients in the cluster reach a Forge's MCP server.
+// mcpTLSName is the Certificate, and its Secret's name less "-tls", of a
+// Forge's MCP server with spec.tls.
+func mcpTLSName(gitea *hyperv1.Forge) string {
+	return mcpName(gitea)
+}
+
+// mcpTLSSecret holds the MCP server's certificate and key. It isn't the
+// forge's: the proxy never sees the forge's private key.
+func mcpTLSSecret(gitea *hyperv1.Forge) string {
+	return mcpName(gitea) + "-tls"
+}
+
+// mcpURL is where clients in the cluster reach a Forge's MCP server: over
+// HTTPS with spec.tls, as they reach the forge.
 func mcpURL(gitea *hyperv1.Forge) string {
-	return fmt.Sprintf("http://%s.%s.svc%s", mcpName(gitea), gitea.Namespace, mcpPath)
+	scheme := schemeHTTP
+	if gitea.Spec.TLS {
+		scheme = schemeHTTPS
+	}
+	return fmt.Sprintf("%s://%s.%s.svc%s", scheme, mcpName(gitea), gitea.Namespace, mcpPath)
 }
 
 // mcpSelector selects a Forge's MCP pods. It shares none of labels(): those
@@ -106,6 +140,11 @@ func mcpPodLabels(gitea *hyperv1.Forge) map[string]string {
 // token: in stateless HTTP mode it uses each request's bearer token, and
 // acts anonymously for requests without one. ca is the forge's CA, empty
 // when the forge has no TLS or the server should trust the system roots.
+//
+// gitea-mcp can't serve TLS, so with spec.tls it listens on loopback and
+// anvil's tls-proxy serves the pod's port in front of it, with the
+// certificate cert-manager issues for the MCP Service. The proxy reloads a
+// renewed certificate itself, so renewals don't roll the pods.
 func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateSpec {
 	spec := gitea.Spec.MCP
 	img := spec.Image
@@ -130,7 +169,7 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 	}
 	probe := &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
-			Path: "/healthz", Port: intstr.FromString(mcpPortName),
+			Path: mcpHealthPath, Port: intstr.FromString(mcpPortName),
 		}},
 		PeriodSeconds: 10,
 	}
@@ -146,8 +185,12 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 	if spec.Resources != nil {
 		c.Resources = *spec.Resources.DeepCopy()
 	}
+	containers := []corev1.Container{c}
+	if gitea.Spec.TLS {
+		containers = mcpBehindTLS(gitea, c, &vols)
+	}
 	pod := corev1.PodSpec{
-		Containers: []corev1.Container{c},
+		Containers: containers,
 		Volumes:    vols,
 		// The server needs neither the Kubernetes API nor other Services'
 		// addresses.
@@ -159,6 +202,59 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: mcpPodLabels(gitea), Annotations: annotations},
 		Spec:       pod,
+	}
+}
+
+// mcpBehindTLS moves gitea-mcp onto loopback, where only the pod reaches
+// it, and puts anvil's tls-proxy on the pod's port in front of it. gitea-mcp
+// keeps a liveness probe of its own, the -healthcheck its image runs, since
+// the kubelet can't reach loopback.
+func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Volume) []corev1.Container {
+	mcp.Args = append(mcp.Args, "-bind", loopback)
+	mcp.Ports = nil
+	mcp.ReadinessProbe = nil
+	mcp.LivenessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{mcpBinary, "-healthcheck"}}},
+		PeriodSeconds: 10,
+	}
+	*vols = append(*vols, corev1.Volume{Name: "tls", VolumeSource: corev1.VolumeSource{
+		Secret: &corev1.SecretVolumeSource{SecretName: mcpTLSSecret(gitea)},
+	}})
+	probe := &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+			Path: mcpHealthPath, Port: intstr.FromString(mcpPortName), Scheme: corev1.URISchemeHTTPS,
+		}},
+		PeriodSeconds: 10,
+	}
+	proxy := corev1.Container{
+		Name:  "tls",
+		Image: anvilImage(gitea),
+		Args: []string{"tls-proxy",
+			"-listen", fmt.Sprintf(":%d", mcpTLSPort),
+			"-upstream", fmt.Sprintf("http://%s:%d", loopback, mcpPort),
+			"-cert", mcpTLSDir + "/tls.crt",
+			"-key", mcpTLSDir + "/tls.key",
+		},
+		Ports:          []corev1.ContainerPort{{Name: mcpPortName, ContainerPort: mcpTLSPort, Protocol: corev1.ProtocolTCP}},
+		VolumeMounts:   []corev1.VolumeMount{{Name: "tls", MountPath: mcpTLSDir, ReadOnly: true}},
+		ReadinessProbe: probe,
+		LivenessProbe:  probe.DeepCopy(),
+	}
+	return []corev1.Container{mcp, proxy}
+}
+
+// mcpCertificate is the MCP Service's certificate, from the forge's issuer,
+// so clients that trust the forge's CA trust it too.
+func mcpCertificate(gitea *hyperv1.Forge, clusterDomain string) *certv1.Certificate {
+	svc := mcpName(gitea) + "." + gitea.Namespace + ".svc"
+	return &certv1.Certificate{
+		ObjectMeta: metav1.ObjectMeta{Name: mcpTLSName(gitea), Namespace: gitea.Namespace, Labels: mcpSelector(gitea)},
+		Spec: certv1.CertificateSpec{
+			CommonName: svc,
+			SecretName: mcpTLSSecret(gitea),
+			IssuerRef:  cmetav1.IssuerReference{Name: gitea.Spec.CertIssuer, Kind: gitea.Spec.CertIssuerType},
+			DNSNames:   []string{mcpName(gitea), mcpName(gitea) + "." + gitea.Namespace, svc, svc + "." + clusterDomain},
+		},
 	}
 }
 
@@ -215,6 +311,21 @@ func (r *ForgeReconciler) upsertMCP(ctx context.Context, gitea *hyperv1.Forge) e
 		}
 	}
 
+	if gitea.Spec.TLS {
+		want := mcpCertificate(gitea, r.clusterDomain(ctx, gitea))
+		cert := &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: want.Name, Namespace: want.Namespace}}
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cert, func() error {
+			cert.Labels = want.Labels
+			cert.Spec = want.Spec
+			return controllerutil.SetControllerReference(gitea, cert, r.Scheme)
+		}); err != nil {
+			return fmt.Errorf("mcp: certificate: %w", err)
+		}
+	} else if err := r.deleteControlled(ctx, gitea, &certv1.Certificate{
+		ObjectMeta: metav1.ObjectMeta{Name: mcpTLSName(gitea), Namespace: gitea.Namespace}}, "Certificate"); err != nil {
+		return err
+	}
+
 	tmpl := mcpPod(gitea, ca, r.OpenShift)
 	if err := setTemplateHash(&tmpl); err != nil {
 		return err
@@ -240,10 +351,14 @@ func (r *ForgeReconciler) upsertMCP(ctx context.Context, gitea *hyperv1.Forge) e
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 		svc.Labels = mcpSelector(gitea)
 		svc.Spec.Selector = mcpSelector(gitea)
-		svc.Spec.Ports = []corev1.ServicePort{{
+		port := corev1.ServicePort{
 			Name: httpPortName, Port: 80, TargetPort: intstr.FromString(mcpPortName),
 			Protocol: corev1.ProtocolTCP, AppProtocol: new(schemeHTTP),
-		}}
+		}
+		if gitea.Spec.TLS {
+			port.Name, port.Port, port.AppProtocol = schemeHTTPS, 443, new(schemeHTTPS)
+		}
+		svc.Spec.Ports = []corev1.ServicePort{port}
 		return controllerutil.SetControllerReference(gitea, svc, r.Scheme)
 	}); err != nil {
 		return fmt.Errorf("mcp: service: %w", err)
@@ -271,14 +386,17 @@ func (r *ForgeReconciler) upsertMCP(ctx context.Context, gitea *hyperv1.Forge) e
 	return nil
 }
 
-// deleteMCP deletes the MCP server's Deployment, Service and CA. Its
-// NetworkPolicy goes with the Forge's other policies.
+// deleteMCP deletes the MCP server's Deployment, Service, CA and
+// Certificate. Its NetworkPolicy goes with the Forge's other policies.
 func (r *ForgeReconciler) deleteMCP(ctx context.Context, gitea *hyperv1.Forge) error {
 	om := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: gitea.Namespace} }
 	if err := r.deleteControlled(ctx, gitea, &appsv1.Deployment{ObjectMeta: om(mcpName(gitea))}, "Deployment"); err != nil {
 		return err
 	}
 	if err := r.deleteControlled(ctx, gitea, &corev1.Service{ObjectMeta: om(mcpName(gitea))}, "Service"); err != nil {
+		return err
+	}
+	if err := r.deleteControlled(ctx, gitea, &certv1.Certificate{ObjectMeta: om(mcpTLSName(gitea))}, "Certificate"); err != nil {
 		return err
 	}
 	return r.deleteControlled(ctx, gitea, &corev1.ConfigMap{ObjectMeta: om(mcpCAName(gitea))}, "ConfigMap")

@@ -459,6 +459,11 @@ Each job pod then gets:
   such as `http://git-mcp.default.svc/mcp`, when the `Forge` the runners
   register with has `spec.mcp`. A forge reached through a connection or
   `spec.remote` has no server the operator knows of.
+- **The forge's private CA**, when its in-cluster certificate has one,
+  mounted at `/etc/forge-ca/ca.crt` and named by `FORGE_CA_CERT` and
+  `NODE_EXTRA_CA_CERTS`, so jobs can verify the forge's Services and,
+  with `spec.tls`, its MCP server. `NODE_EXTRA_CA_CERTS` adds to the
+  system roots rather than replacing them.
 - **Default-deny egress.** The policy `<runner>-jobs` lets job pods reach
   only:
 

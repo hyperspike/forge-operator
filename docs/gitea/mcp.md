@@ -21,8 +21,9 @@ spec:
 ```
 
 The server answers at `http://<name>-mcp.<namespace>.svc/mcp`, here
-`http://git-mcp.default.svc/mcp`. The Forge's `MCPReady` condition turns
-`True` once a server pod is available, and its message gives the URL.
+`http://git-mcp.default.svc/mcp`, or at `https://` with
+[`spec.tls`](#tls). The Forge's `MCPReady` condition turns `True` once a
+server pod is available, and its message gives the URL.
 
 ## Tokens
 
@@ -78,7 +79,7 @@ denies it.
 
 | Field | Default | |
 |---|---|---|
-| `enabled` | | Runs the server. Setting it `false`, or removing `mcp`, deletes the server's Deployment, Service, NetworkPolicy and CA ConfigMap. |
+| `enabled` | | Runs the server. Setting it `false`, or removing `mcp`, deletes the server's Deployment, Service, NetworkPolicy, CA ConfigMap and Certificate. |
 | `image` | `docker.gitea.com/gitea-mcp-server:1.14.0` | The gitea-mcp image, moved to `--image-registry` when that is set. |
 | `replicas` | 1 | Server pods, up to 10. The server keeps no state between requests. |
 | `resources` | none | The server container's requests and limits. |
@@ -89,11 +90,34 @@ The server pods run under the restricted Pod Security Standard, with no
 ServiceAccount token and the Forge's `imagePullSecrets`. Changing `mcp`
 rolls the server, not the forge.
 
-With `spec.tls`, the server calls the forge over HTTPS and verifies it
-with the CA of the forge's in-cluster certificate, which the operator
-copies into the `<name>-mcp-ca` ConfigMap. The server never sees the
-forge's private key. A certificate without a CA in its Secret, as from a
-public ACME issuer, is verified against the system roots instead.
+## TLS
+
+With `spec.tls`, both legs of a request are encrypted, so bot tokens
+never cross the pod network in the clear:
+
+- **Clients to the server.** gitea-mcp can't serve TLS, so it listens
+  only on the pod's loopback, and a second container, anvil's
+  `tls-proxy`, serves HTTPS on the pod's port in front of it. The
+  Service listens on 443, and the URL is
+  `https://<name>-mcp.<namespace>.svc/mcp`. The certificate is a
+  cert-manager Certificate, `<name>-mcp`, from the forge's
+  `certIssuer`, so a client that trusts the forge's CA trusts the
+  server too. The proxy loads a renewed certificate on its next
+  connection, without restarting.
+- **The server to the forge.** The server calls the forge over HTTPS
+  and verifies it with the CA of the forge's in-cluster certificate,
+  which the operator copies into the `<name>-mcp-ca` ConfigMap. A
+  certificate without a CA in its Secret, as from a public ACME issuer,
+  is verified against the system roots instead.
+
+Neither container sees the forge's private key. The proxy runs the same
+cross-origin check gitea-mcp does, against the host the client asked
+for, before it forwards a request.
+
+[Agent runners](../resources/runners.md#agent-runners) mount the forge's
+CA into their job pods, at the path in `FORGE_CA_CERT`, and set
+`NODE_EXTRA_CA_CERTS` to it for agent CLIs written in Node. Other
+clients need the CA from the forge's `<name>-tls` Secret.
 
 ## Forgejo
 
