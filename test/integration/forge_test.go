@@ -44,7 +44,7 @@ const giteaKind = "gitea"
 
 const (
 	defaultGiteaImage   = "gitea/gitea:1.27.3"
-	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.3"
+	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.4"
 
 	forgeAdmin    = "operator"
 	forgeAdminPW  = "integration-Passw0rd"
