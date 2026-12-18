@@ -355,6 +355,60 @@ type ForgeSpec struct {
 	// upgrade configures how a change to image is applied.
 	// +optional
 	Upgrade *ForgeUpgradeSpec `json:"upgrade,omitempty"`
+
+	// mcp runs an MCP server next to the forge, so AI agents reach its
+	// issues, pull requests and repositories through tools rather than raw
+	// API calls. The server holds no credentials: each request carries the
+	// caller's own forge token, whose scopes and repository limits the forge
+	// enforces. Changing it rolls the MCP server, not the forge.
+	// +optional
+	MCP *ForgeMCPSpec `json:"mcp,omitempty"`
+}
+
+// ForgeMCPSpec configures a forge's MCP server: gitea-mcp in stateless HTTP
+// mode, which serves Gitea and Forgejo alike. Its Deployment, Service and
+// NetworkPolicy are named <name>-mcp, and it answers at
+// http://<name>-mcp.<namespace>.svc/mcp.
+type ForgeMCPSpec struct {
+	// enabled runs the server; disabling it deletes the server's objects.
+	// +required
+	Enabled bool `json:"enabled"`
+
+	// image is the gitea-mcp image. Defaults to the release this operator
+	// version is tested with.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// replicas is the number of server pods. The server keeps no state
+	// between requests, so any pod can answer any request. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// resources for the server's container.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// readOnly exposes only the tools that read. A write-capable server
+	// lets a caller do nothing its token doesn't already allow, so this
+	// limits what agents can do through the server, not what their tokens
+	// can.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// clientsFrom selects the pods that may call the server, as
+	// NetworkPolicy peers. The job and runner pods of Runners that
+	// register with this forge are always admitted. A request without a
+	// token acts anonymously and can read whatever the forge shows
+	// signed-out visitors, so the server's NetworkPolicy, which this
+	// feeds, is always created, whatever spec.networkPolicy says.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ClientsFrom []netv1.NetworkPolicyPeer `json:"clientsFrom,omitempty"`
 }
 
 // ForgeUpgradeSpec configures how a change to a forge's image is applied.

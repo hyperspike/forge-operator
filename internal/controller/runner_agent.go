@@ -266,15 +266,20 @@ func agentEgressRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *cor
 			"jobs reach forge %s through its Gateway, whose proxies a NetworkPolicy can't select: set "+
 				"spec.networkPolicy.ingressFrom on the Forge, or use Cilium to allow its host name", forge.Name)}
 	}
+	return append([]netv1.NetworkPolicyEgressRule{dnsEgressRule()}, peers...), nil
+}
+
+// dnsEgressRule allows egress to cluster DNS.
+func dnsEgressRule() netv1.NetworkPolicyEgressRule {
 	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
 	dns := intstr.FromInt32(dnsPort)
-	return append([]netv1.NetworkPolicyEgressRule{{
+	return netv1.NetworkPolicyEgressRule{
 		To: []netv1.NetworkPolicyPeer{{
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: dnsNamespace}},
 			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{dnsPodLabel: dnsPodValue}},
 		}},
 		Ports: []netv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-	}}, peers...), nil
+	}
 }
 
 // agentJobsPolicy is the egress NetworkPolicy of an agent Runner's job pods.

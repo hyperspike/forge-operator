@@ -1,6 +1,6 @@
 # Design: a managed MCP server per forge
 
-Status: proposed; the Phase 0 spike chose option A · Phase 2 of the [software factory plan](software-factory.md)
+Status: building ([#899](https://github.com/hyperspike/forge-operator/issues/899)); the Phase 0 spike chose option A · Phase 2 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -81,7 +81,14 @@ Other findings:
 - **OAuth 2.1 mode** is deferred. It needs an OAuth app per client, which `OAuthApp` could provide, but no one has asked for it.
 - **Config hash:** a change to `mcp` rolls the MCP Deployment, not the forge.
 
+## Decisions while building
+
+- **`readOnly` defaults to `false`.** A write-capable server lets a caller do nothing its token doesn't already allow through the API, and an agent going from an issue to a PR needs the write tools.
+- **The MCP NetworkPolicy is always created,** whatever `spec.networkPolicy` says, because a request without a token still reads what anonymous visitors can.
+- **The forge's CA goes in a ConfigMap,** `<forge>-mcp-ca`, passed to gitea-mcp's `-ca-cert`. Mounting the forge's TLS Secret would give the server the forge's private key.
+- **Agent runners' egress to the server, and `FORGE_MCP_URL`, come in a follow-up.** The first PR ships the server and its policies.
+- **The default image is gitea-mcp 1.14.0,** which has the same flags as the 1.13.0 the spike ran, and publishes arm64. It serves `/mcp`, and `/healthz` for probes.
+
 ## Open questions
 
 - Is stateless HTTP mode's per-request token compatible with how agent CLIs configure MCP servers? Most send a static header from their config, and the workflow templates can write it from the Actions secret.
-- Should `readOnly: true` be the default? A write-capable server adds nothing a write-scoped token doesn't already allow, but read-only is the safer default for a new field.

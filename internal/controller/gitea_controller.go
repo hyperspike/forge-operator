@@ -506,6 +506,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if err := r.upsertGateway(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.upsertMCP(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	up, err := r.instanceUp(ctx, gitea)
 	if err != nil {
@@ -2784,6 +2787,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Owns(&certv1.Certificate{})
 	}
 	return b.Owns(&appsv1.StatefulSet{}).
+		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
 		Owns(&netv1.Ingress{}).
 		Owns(&netv1.NetworkPolicy{}).

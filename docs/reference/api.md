@@ -525,6 +525,30 @@ storage and backups.
 | `status` _[ForgeStatus](#forgestatus)_ | status is the observed state of the forge. |  | Optional: \{\} <br /> |
 
 
+#### ForgeMCPSpec
+
+
+
+ForgeMCPSpec configures a forge's MCP server: gitea-mcp in stateless HTTP
+mode, which serves Gitea and Forgejo alike. Its Deployment, Service and
+NetworkPolicy are named <name>-mcp, and it answers at
+http://<name>-mcp.<namespace>.svc/mcp.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | enabled runs the server; disabling it deletes the server's objects. |  | Required: \{\} <br /> |
+| `image` _string_ | image is the gitea-mcp image. Defaults to the release this operator<br />version is tested with. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of server pods. The server keeps no state<br />between requests, so any pod can answer any request. Defaults to 1. |  | Maximum: 10 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the server's container. |  | Optional: \{\} <br /> |
+| `readOnly` _boolean_ | readOnly exposes only the tools that read. A write-capable server<br />lets a caller do nothing its token doesn't already allow, so this<br />limits what agents can do through the server, not what their tokens<br />can. |  | Optional: \{\} <br /> |
+| `clientsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | clientsFrom selects the pods that may call the server, as<br />NetworkPolicy peers. The job and runner pods of Runners that<br />register with this forge are always admitted. A request without a<br />token acts anonymously and can read whatever the forge shows<br />signed-out visitors, so the server's NetworkPolicy, which this<br />feeds, is always created, whatever spec.networkPolicy says. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+
+
 #### ForgeSpec
 
 
@@ -585,6 +609,7 @@ _Appears in:_
 | `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs or azure,<br />with the backup in the same provider. |  | Optional: \{\} <br /> |
 | `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs or azure. |  | Optional: \{\} <br /> |
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
+| `mcp` _[ForgeMCPSpec](#forgemcpspec)_ | mcp runs an MCP server next to the forge, so AI agents reach its<br />issues, pull requests and repositories through tools rather than raw<br />API calls. The server holds no credentials: each request carries the<br />caller's own forge token, whose scopes and repository limits the forge<br />enforces. Changing it rolls the MCP server, not the forge. |  | Optional: \{\} <br /> |
 
 
 #### ForgeStatus
