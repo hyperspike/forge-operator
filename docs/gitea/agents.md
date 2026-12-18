@@ -345,7 +345,9 @@ Don't give the org Actions secrets, other runners or other repositories:
 its home repository's jobs would get them. Job pods get
 `MODEL_GATEWAY_URL` (`http://agentgateway.ai.svc:4000`), and can reach the
 forge, the gateway, cluster DNS and the hosts you list. With `spec.mcp` on
-the forge they also get `FORGE_MCP_URL` and can reach its MCP server.
+the forge they also get `FORGE_MCP_URL` and can reach its MCP server; a
+forge with a private CA puts it at `FORGE_CA_CERT` and in
+`NODE_EXTRA_CA_CERTS`.
 
 Without `fqdns`, the agent can't download dependencies, so it can't run
 tests that need them. Allow the mirrors it needs, or bake the dependencies

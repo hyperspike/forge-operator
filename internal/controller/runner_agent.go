@@ -27,6 +27,7 @@ import (
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -67,12 +68,23 @@ const (
 	agentCachePort = 8088
 	// schemeHTTP is the scheme of a URL without TLS.
 	schemeHTTP = "http"
+	// schemeHTTPS is the scheme of a URL with TLS.
+	schemeHTTPS = "https"
 	// modelGatewayEnv is the variable job pods find the model gateway's URL
 	// in.
 	modelGatewayEnv = "MODEL_GATEWAY_URL"
 	// forgeMCPEnv is the variable job pods find their Forge's MCP server's
 	// URL in.
 	forgeMCPEnv = "FORGE_MCP_URL"
+	// forgeCAEnv is the file job pods find the forge's private CA in, which
+	// also issued the MCP server's certificate.
+	forgeCAEnv = "FORGE_CA_CERT"
+	// nodeExtraCAEnv adds a CA to the ones Node trusts, for agent CLIs
+	// written in Node; unlike SSL_CERT_FILE it keeps the system roots.
+	nodeExtraCAEnv = "NODE_EXTRA_CA_CERTS"
+	// jobCAVolume and jobCADir mount the forge's CA into job pods.
+	jobCAVolume = "forge-ca"
+	jobCADir    = "/etc/forge-ca"
 )
 
 // Where cluster DNS runs: CoreDNS keeps the kube-dns label.
@@ -148,9 +160,10 @@ func modelGatewayURL(runner *hyperv1.Runner) string {
 
 // agentPodTemplate is what an agent Runner adds to gitea-runner's job pod
 // template: the RuntimeClass, the deadline, no Kubernetes credentials or
-// other Services' addresses, and the URLs of the model gateway and of
-// mcpURL, the Forge's MCP server, when there are any.
-func agentPodTemplate(runner *hyperv1.Runner, mcpURL string) map[string]any {
+// other Services' addresses, the URLs of the model gateway and of the
+// target's MCP server, when there are any, and the forge's private CA,
+// when it has one, which the MCP server's certificate needs with spec.tls.
+func agentPodTemplate(runner *hyperv1.Runner, t runnerTarget) map[string]any {
 	agent := runner.Spec.Agent
 	spec := map[string]any{
 		"activeDeadlineSeconds":        int64(agentMaxDuration(agent)) * 60,
@@ -160,16 +173,47 @@ func agentPodTemplate(runner *hyperv1.Runner, mcpURL string) map[string]any {
 	if agent.RuntimeClassName != "" {
 		spec["runtimeClassName"] = agent.RuntimeClassName
 	}
-	var env []any
-	for _, v := range [][2]string{{modelGatewayEnv, modelGatewayURL(runner)}, {forgeMCPEnv, mcpURL}} {
+	vars := [][2]string{{modelGatewayEnv, modelGatewayURL(runner)}, {forgeMCPEnv, t.mcpURL}}
+	var mounts []corev1.VolumeMount
+	if t.ca != nil {
+		file := jobCADir + "/" + runnerCAKey
+		vars = append(vars, [2]string{forgeCAEnv, file}, [2]string{nodeExtraCAEnv, file})
+		mounts = []corev1.VolumeMount{{Name: jobCAVolume, MountPath: jobCADir, ReadOnly: true}}
+		spec["volumes"] = unstructuredList([]corev1.Volume{{Name: jobCAVolume, VolumeSource: *t.ca}})
+	}
+	var env []corev1.EnvVar
+	for _, v := range vars {
 		if v[1] != "" {
-			env = append(env, map[string]any{"name": v[0], "value": v[1]})
+			env = append(env, corev1.EnvVar{Name: v[0], Value: v[1]})
 		}
 	}
-	if len(env) > 0 {
-		spec["containers"] = []any{map[string]any{"name": "job", "env": env}}
+	if len(env) == 0 && len(mounts) == 0 {
+		return spec
 	}
+	job := map[string]any{"name": "job"}
+	if len(env) > 0 {
+		job["env"] = unstructuredList(env)
+	}
+	if len(mounts) > 0 {
+		job["volumeMounts"] = unstructuredList(mounts)
+	}
+	spec["containers"] = []any{job}
 	return spec
+}
+
+// unstructuredList converts Kubernetes API values to the JSON-shaped data
+// of a pod template in gitea-runner's config.
+func unstructuredList[T any](items []T) []any {
+	out := make([]any, 0, len(items))
+	for i := range items {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&items[i])
+		if err != nil {
+			// Only fails for values that aren't structs.
+			panic(err)
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // agentJobTimeoutMinutes is gitea-runner's job timeout on an agent Runner:

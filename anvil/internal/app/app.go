@@ -116,6 +116,10 @@ func Run(b backend.Backend) {
 		setLogger(&zap.Options{})
 		os.Exit(runRestore(b))
 	}
+	if len(os.Args) > 1 && os.Args[1] == tlsProxyCommand {
+		setLogger(&zap.Options{})
+		os.Exit(runTLSProxy(os.Args[2:]))
+	}
 	// The init subcommands prepare the pod before the forge starts; see
 	// init.go.
 	if len(os.Args) > 1 && initCommands[os.Args[1]] != nil {

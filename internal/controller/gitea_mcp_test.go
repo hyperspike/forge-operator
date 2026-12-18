@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -64,6 +65,35 @@ var _ = Describe("Forge MCP server", func() {
 		Expect(c.Args).To(ContainElements("https://mcp-pod.default.svc", "-read-only", "-ca-cert", mcpCADir+"/ca.crt"))
 		Expect(pod.Spec.Volumes).To(ContainElement(HaveField("ConfigMap.Name", "mcp-pod-mcp-ca")))
 		Expect(pod.Annotations).To(HaveKey("hyperspike.io/ca-hash"), "a new CA rolls the server")
+	})
+
+	It("puts anvil's TLS proxy in front of gitea-mcp with spec.tls, and keeps gitea-mcp on loopback", func() {
+		g := forge("mcp-tls")
+		g.Spec.TLS = true
+		pod := mcpPod(g, nil, false)
+		Expect(pod.Spec.Containers).To(HaveLen(2))
+		mcp, proxy := pod.Spec.Containers[0], pod.Spec.Containers[1]
+
+		Expect(mcp.Args).To(ContainElements("-bind", "127.0.0.1"))
+		Expect(mcp.Ports).To(BeEmpty(), "only the proxy serves the pod's port")
+		Expect(mcp.ReadinessProbe).To(BeNil())
+		Expect(mcp.LivenessProbe.Exec.Command).To(Equal([]string{"/app/gitea-mcp", "-healthcheck"}))
+
+		Expect(proxy.Image).To(Equal(anvilImage(g)))
+		Expect(proxy.Args).To(Equal([]string{"tls-proxy", "-listen", ":8443", "-upstream", "http://127.0.0.1:8080",
+			"-cert", mcpTLSDir + "/tls.crt", "-key", mcpTLSDir + "/tls.key"}))
+		Expect(proxy.Ports).To(ConsistOf(corev1.ContainerPort{Name: mcpPortName, ContainerPort: 8443, Protocol: corev1.ProtocolTCP}))
+		Expect(proxy.ReadinessProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTPS))
+		Expect(proxy.ReadinessProbe.HTTPGet.Path).To(Equal("/healthz"), "through the proxy to gitea-mcp")
+		Expect(*proxy.SecurityContext.ReadOnlyRootFilesystem).To(BeTrue())
+		Expect(pod.Spec.Volumes).To(ContainElement(HaveField("Secret.SecretName", "mcp-tls-mcp-tls")))
+		Expect(pod.Annotations).To(BeEmpty(), "the proxy reloads a renewed certificate")
+
+		Expect(mcpURL(g)).To(Equal("https://mcp-tls-mcp.default.svc/mcp"))
+		cert := mcpCertificate(g, "cluster.example")
+		Expect(cert.Spec.SecretName).To(Equal("mcp-tls-mcp-tls"))
+		Expect(cert.Spec.DNSNames).To(ConsistOf("mcp-tls-mcp", "mcp-tls-mcp.default", "mcp-tls-mcp.default.svc",
+			"mcp-tls-mcp.default.svc.cluster.example"))
 	})
 
 	It("labels its pods apart from the forge's, so the forge's Service and policies don't select them", func() {
@@ -171,5 +201,54 @@ var _ = Describe("Forge MCP server", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.Deployment{}))).To(BeTrue())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Service{}))).To(BeTrue())
 		Expect(meta.FindStatusCondition(g.Status.Conditions, conditionMCPReady)).To(BeNil())
+	})
+
+	It("requests the server's Certificate and serves HTTPS with spec.tls, and drops both without it", func() {
+		const name = "mcp-reconcile-tls"
+		newGitea(ctx, name)
+		g := &hyperspikeiov1.Forge{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: DEFAULT}, g)).To(Succeed())
+		key := types.NamespacedName{Name: name + "-mcp", Namespace: DEFAULT}
+		g.Spec.TLS = true
+		g.Spec.CertIssuer = "selfsigned"
+		g.Spec.CertIssuerType = "ClusterIssuer"
+		g.Spec.ClusterDomain = "cluster.local"
+		g.Spec.MCP = &hyperspikeiov1.ForgeMCPSpec{Enabled: true}
+		// The forge's own Certificate, not yet issued, so there is no CA to
+		// copy.
+		forgeCert := mcpCertificate(g, "cluster.local")
+		forgeCert.Name, forgeCert.Spec.SecretName = name, name+"-tls"
+		Expect(k8sClient.Create(ctx, forgeCert)).To(Succeed())
+		DeferCleanup(func() {
+			cleanup(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, forgeCert)
+			cleanup(ctx, g)
+		})
+		r := &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(20)}
+
+		Expect(r.upsertMCP(ctx, g)).To(Succeed())
+		cert := &certv1.Certificate{}
+		Expect(k8sClient.Get(ctx, key, cert)).To(Succeed())
+		Expect(metav1.IsControlledBy(cert, g)).To(BeTrue())
+		Expect(cert.Spec.IssuerRef.Name).To(Equal("selfsigned"))
+		Expect(cert.Spec.IssuerRef.Kind).To(Equal("ClusterIssuer"))
+		svc := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
+		Expect(svc.Spec.Ports).To(HaveLen(1))
+		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(443)))
+		Expect(*svc.Spec.Ports[0].AppProtocol).To(Equal("https"))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(2))
+
+		g.Spec.TLS = false
+		Expect(r.upsertMCP(ctx, g)).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &certv1.Certificate{}))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
+		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(80)))
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(1))
 	})
 })

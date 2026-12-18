@@ -190,7 +190,7 @@ func runnerConfigYAML(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (str
 	if kubernetesBackend(runner) && !forgejo {
 		tmpl := map[string]any{"metadata": map[string]any{"labels": runnerJobPodLabels(runner, t.forge)}}
 		if runner.Spec.Agent != nil {
-			tmpl["spec"] = agentPodTemplate(runner, t.mcpURL)
+			tmpl["spec"] = agentPodTemplate(runner, t)
 		}
 		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: tmpl}
 	}
