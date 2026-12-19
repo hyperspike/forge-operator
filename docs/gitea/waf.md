@@ -43,8 +43,19 @@ Each exclusion is commented in
 
 ## How it runs
 
-`placement: Sidecar`, the default and for now the only placement, runs the
-WAF as a container named `waf` in the forge's pod:
+`placement` chooses between two placements:
+
+| | `Sidecar` (default) | `Deployment` |
+|---|---|---|
+| What goes through it | every HTTP client | external traffic only |
+| Scales and rolls | with the forge's pod | on its own, 2 replicas by default |
+| Changing image or resources | rolls the forge | rolls only the WAF |
+| Needs | nothing | `podCIDR` |
+
+### Sidecar
+
+`placement: Sidecar` runs the WAF as a container named `waf` in the
+forge's pod:
 
 ```text
 client ─▶ Ingress / HTTPRoute ─▶ <name> Service ─▶ forge-waf :3000 ─▶ forge 127.0.0.1:3001
@@ -74,6 +85,65 @@ With [bot protection](bot-protection.md) on as well, Anubis is in front of
 the forge's Service, and so in front of the sidecar:
 `Ingress ─▶ <name>-anubis ─▶ <name> (forge-waf ─▶ forge)`.
 
+### Deployment
+
+`placement: Deployment` runs the WAF as its own Deployment, `<name>-waf`,
+which the Ingress or HTTPRoute targets:
+
+```yaml
+  waf:
+    enabled: true
+    placement: Deployment
+    replicas: 2
+    podCIDR: 10.244.0.0/16
+```
+
+```text
+client ─▶ Ingress / HTTPRoute ─▶ <name>-waf ─▶ <name>-anubis ─▶ <name> ─▶ forge :3000
+runners, MCP server, Woodpecker, operator ──────────────────▶ <name> ─▶ forge :3000
+```
+
+- The WAF comes first, so a request it refuses never costs Anubis or the
+  forge anything. Without bot protection it forwards to the forge's
+  Service directly.
+- Only external traffic goes through it. In-cluster clients reach the
+  forge's Service, as without a WAF. With
+  [`spec.networkPolicy`](#networkpolicy), the ingress controller can reach
+  only the WAF.
+- The operator creates a Deployment, Service, PodDisruptionBudget
+  (`maxUnavailable: 1`) and NetworkPolicy, all named `<name>-waf`. The pods
+  spread across nodes. They run without a ServiceAccount token.
+- With `spec.tls`, the WAF serves a certificate for `<name>-waf` from the
+  forge's issuer, never the forge's own key, and verifies the next hop
+  against the forge's CA. It reloads both when cert-manager renews them.
+- The forge sees the WAF's address, not the client's, unless it trusts
+  `X-Forwarded-For`. `podCIDR`, the cluster's pod CIDR, is what it trusts:
+  the operator sets `REVERSE_PROXY_TRUSTED_PROXIES` to it and
+  `REVERSE_PROXY_LIMIT` to 3, for the WAF, Anubis and the ingress
+  controller. Kubernetes doesn't publish the pod CIDR portably, so you
+  give it. A pod that reaches the forge directly can then choose the
+  address the forge logs for it, but nothing more.
+- The rules ConfigMap is the same as the sidecar's, mounted in each pod.
+  `WAFReady` is `Loaded` once every ready pod runs the operator's rules.
+
+### Changing placement
+
+Changing `placement` brings the new placement up before taking the old one
+down, so traffic stays inspected throughout:
+
+- **Sidecar to Deployment:** the operator creates the Deployment. Once one
+  of its pods is available, `status.waf.placement` becomes `Deployment`,
+  the Ingress or HTTPRoute moves to `<name>-waf`, and the forge's pod rolls
+  once, dropping the sidecar and trusting `podCIDR`.
+- **Deployment to Sidecar:** the forge's pod rolls once to add the sidecar.
+  Once it is ready, `status.waf.placement` becomes `Sidecar`, the route
+  moves back to the forge or Anubis, and the operator deletes the
+  Deployment.
+
+The `Switched` event marks the moment the new placement takes over.
+Turning bot protection off while the WAF runs as a Deployment keeps Anubis
+until the WAF's pods have rolled to forward to the forge instead.
+
 ## From Detect to Block
 
 `mode: Detect`, the default, forwards everything and records what the rules
@@ -91,7 +161,8 @@ would have blocked. Turning the WAF on doesn't break a push. To roll it out:
 The WAF writes one JSON line to its stdout for each request a rule matched:
 
 ```sh
-kubectl logs git-0 -c waf | jq 'select(.msg == "waf")'
+kubectl logs git-0 -c waf | jq 'select(.msg == "waf")'           # Sidecar
+kubectl logs deploy/git-waf --all-pods | jq 'select(.msg == "waf")'  # Deployment
 ```
 
 ```json
@@ -183,12 +254,18 @@ kubectl get forge git -o jsonpath='{.status.waf}{"\n"}{.status.conditions[?(@.ty
 | `Reloading` | True | A change is on its way to the WAF |
 | `InvalidRules` | False | A rule doesn't compile; the message names its ConfigMap and key |
 | `RulesSourceMissing` | False | A `rulesFrom` ConfigMap or key doesn't exist |
-| `Unavailable` | False | The WAF container isn't ready, or its admin port doesn't answer |
+| `Unavailable` | False | No WAF container is ready, or one's admin port doesn't answer |
+
+`status.waf.placement` is where the WAF serves now; while `placement`
+changes, it stays the old one until the new one is available.
 
 ## Metrics
 
-With `spec.prometheus`, the Forge's ServiceMonitor also scrapes the WAF's
-admin port, through the metrics Service's `waf-metrics` port:
+With `spec.prometheus`, the WAF's admin port is scraped through a
+`waf-metrics` port: the Forge's ServiceMonitor scrapes the sidecar through
+the metrics Service, and a ServiceMonitor `<name>-waf` scrapes the
+Deployment's pods through the `<name>-waf` Service. Both carry the Forge's
+labels:
 
 | Metric | |
 |---|---|
@@ -200,10 +277,16 @@ admin port, through the metrics Service's `waf-metrics` port:
 
 ## NetworkPolicy
 
-With [`spec.networkPolicy`](security.md#networkpolicies), nothing changes on
-the HTTP port, which the WAF now serves. The WAF's admin port admits the
-operator's namespace, which reads the loaded rule set from it, and with
-`spec.prometheus` also `metricsFrom`.
+With [`spec.networkPolicy`](security.md#networkpolicies), the WAF's admin
+port admits the operator's namespace, which reads the loaded rule set from
+it, and with `spec.prometheus` also `metricsFrom`.
+
+- **Sidecar:** nothing changes on the HTTP port, which the WAF now serves.
+- **Deployment:** the `<name>-waf` policy admits `ingressFrom` to the WAF,
+  and lets the WAF reach only cluster DNS, Anubis and the forge. Anubis
+  admits only the WAF, and the forge's HTTP port admits the WAF and Anubis
+  but no longer `ingressFrom`, so nothing from outside goes around the WAF.
+  While the route moves between placements, both are admitted.
 
 ## What it doesn't cover
 
@@ -219,11 +302,13 @@ operator's namespace, which reads the loaded rule set from it, and with
 | Field | Default | |
 |-------|---------|-|
 | `enabled` | | Runs the WAF; `false` removes it and rolls the pod |
-| `placement` | `Sidecar` | A container in the forge's pod |
+| `placement` | `Sidecar` | `Sidecar`, a container in the forge's pod, or `Deployment`, its own pods in front of the forge for external traffic |
+| `replicas` | `2` | Deployment only: the WAF's pods, 1 to 20 |
+| `podCIDR` | | Deployment only, and required there: the cluster's pod CIDR, which the forge trusts for `X-Forwarded-For` |
 | `mode` | `Detect` | `Detect` logs and counts, `Block` refuses with 403 |
 | `paranoiaLevel` | `1` | CRS's paranoia level, 1 to 4. The plugin is tested at 1 and 2 |
 | `inboundAnomalyThreshold` | `5` | The score that blocks; one critical match scores 5 |
 | `rulesFrom` | | Up to 16 `{name, key, stage}`; `stage` is `BeforeCRS` or `AfterCRS` |
 | `trustedProxies` | none | CIDRs whose `X-Forwarded-For` names the client |
 | `image` | `ghcr.io/hyperspike/forge-waf:<operator version>` | |
-| `resources` | | The WAF container's requests and limits. Bodies up to 128 KiB are buffered in memory, larger ones up to 13 MiB in `/tmp` |
+| `resources` | | Each WAF container's requests and limits. Bodies up to 128 KiB are buffered in memory, larger ones up to 13 MiB in `/tmp` |

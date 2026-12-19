@@ -148,9 +148,13 @@ func anubisTLSSecret(gitea *hyperv1.Forge) string {
 }
 
 // frontendService is the Service the Ingress, HTTPRoute and
-// BackendTLSPolicy send the forge's HTTP traffic to: Anubis's while it
-// serves, the forge's otherwise. Both name their HTTP port http.
+// BackendTLSPolicy send the forge's HTTP traffic to: the WAF Deployment's
+// while it serves, so the WAF comes first, then Anubis's while it serves,
+// the forge's otherwise. All name their HTTP port http.
 func frontendService(gitea *hyperv1.Forge) string {
+	if wafRouted(gitea) {
+		return wafName(gitea)
+	}
 	if anubisServing(gitea) {
 		return anubisName(gitea)
 	}
@@ -328,15 +332,24 @@ func anubisCertificate(gitea *hyperv1.Forge, clusterDomain string) *certv1.Certi
 	return serviceCertificate(gitea, anubisName(gitea), anubisTLSSecret(gitea), anubisSelector(gitea), clusterDomain)
 }
 
-// anubisNetworkPolicy admits the ingress controller or Gateway to Anubis.
+// anubisNetworkPolicy admits the ingress controller or Gateway to Anubis
+// while it is, or is about to be, what the Ingress or HTTPRoute targets,
+// and the WAF's Deployment while it runs, since it forwards to Anubis.
 // Its egress is open: a policy's store, such as Valkey, and its DNSBL
 // lookups are wherever the policy says.
-func anubisNetworkPolicy(gitea *hyperv1.Forge) *netv1.NetworkPolicy {
+func anubisNetworkPolicy(gitea *hyperv1.Forge, front frontends) *netv1.NetworkPolicy {
+	var from []netv1.NetworkPolicyPeer
+	if peers, _ := ingressPeers(gitea); front.anubis {
+		from = append(from, peers...)
+	}
+	if front.waf {
+		from = append(from, wafPeer(gitea))
+	}
 	var ingress []netv1.NetworkPolicyIngressRule
 	// A rule without peers admits everyone; with none to admit it admits
 	// no one, as the forge's would.
-	if peers, _ := ingressPeers(gitea); len(peers) > 0 {
-		ingress = []netv1.NetworkPolicyIngressRule{{Ports: namedPort(httpPortName), From: peers}}
+	if len(from) > 0 {
+		ingress = []netv1.NetworkPolicyIngressRule{{Ports: namedPort(httpPortName), From: from}}
 	}
 	return &netv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: anubisName(gitea), Namespace: gitea.Namespace, Labels: anubisSelector(gitea)},
@@ -379,6 +392,14 @@ func (r *ForgeReconciler) observeAnubis(ctx context.Context, gitea *hyperv1.Forg
 // anubisFronted is whether the forge's Ingress or HTTPRoute sends traffic
 // to Anubis now, as the last reconcile that reached them left them.
 func (r *ForgeReconciler) anubisFronted(ctx context.Context, gitea *hyperv1.Forge) (bool, error) {
+	routed, err := r.routedFrontend(ctx, gitea)
+	return routed == anubisName(gitea), err
+}
+
+// routedFrontend is the Service the forge's Ingress or HTTPRoute sends
+// traffic to now, as the last reconcile that reached them left them, or
+// empty without either.
+func (r *ForgeReconciler) routedFrontend(ctx context.Context, gitea *hyperv1.Forge) (string, error) {
 	key := types.NamespacedName{Name: gitea.Name, Namespace: gitea.Namespace}
 	ing := &netv1.Ingress{}
 	switch err := r.Get(ctx, key, ing); {
@@ -388,13 +409,13 @@ func (r *ForgeReconciler) anubisFronted(ctx context.Context, gitea *hyperv1.Forg
 				continue
 			}
 			for _, p := range rule.HTTP.Paths {
-				if p.Backend.Service != nil && p.Backend.Service.Name == anubisName(gitea) {
-					return true, nil
+				if p.Backend.Service != nil {
+					return p.Backend.Service.Name, nil
 				}
 			}
 		}
 	case !apierrors.IsNotFound(err):
-		return false, fmt.Errorf("anubis: ingress: %w", err)
+		return "", fmt.Errorf("ingress: %w", err)
 	}
 	route := &gwv1.HTTPRoute{}
 	key.Name = gatewayRouteName(gitea)
@@ -402,15 +423,13 @@ func (r *ForgeReconciler) anubisFronted(ctx context.Context, gitea *hyperv1.Forg
 	case err == nil:
 		for _, rule := range route.Spec.Rules {
 			for _, b := range rule.BackendRefs {
-				if string(b.Name) == anubisName(gitea) {
-					return true, nil
-				}
+				return string(b.Name), nil
 			}
 		}
 	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-		return false, fmt.Errorf("anubis: HTTPRoute: %w", err)
+		return "", fmt.Errorf("HTTPRoute: %w", err)
 	}
-	return false, nil
+	return "", nil
 }
 
 // anubisPolicy is the policy Anubis loads: policyFrom's, or the operator's.
@@ -469,6 +488,11 @@ func newAnubisKey() (string, error) {
 // NetworkPolicy goes with the Forge's other policies.
 func (r *ForgeReconciler) upsertAnubis(ctx context.Context, gitea *hyperv1.Forge) error {
 	if !anubisEnabled(gitea) {
+		// The WAF's Deployment, rolling to forward to the forge instead,
+		// is owned, so its rollout finishing requeues the Forge.
+		if waiting, err := r.wafForwardsToAnubis(ctx, gitea); err != nil || waiting {
+			return err
+		}
 		return r.deleteAnubis(ctx, gitea)
 	}
 	policy, ok, err := r.anubisPolicy(ctx, gitea)

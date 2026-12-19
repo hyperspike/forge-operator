@@ -209,7 +209,7 @@ func forgeSpecs(ns, image string, forgejo bool) {
 
 	It("lets the admin sign in to the API", func() {
 		var err error
-		base, stopForward, err = portForward(ns, forgeName, 80)
+		base, stopForward, err = portForward(ns, forgeName)
 		Expect(err).NotTo(HaveOccurred())
 
 		user, err := secretValue(ns, forgeName+"-admin", "username")
@@ -316,7 +316,7 @@ func forgeSpecs(ns, image string, forgejo bool) {
 
 		// The old forward went to the old pod.
 		stopForward()
-		base, stopForward, err = portForward(ns, forgeName, 80)
+		base, stopForward, err = portForward(ns, forgeName)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("passing the API and an issue whose body is code")
@@ -340,5 +340,65 @@ func forgeSpecs(ns, image string, forgejo bool) {
 		logs, err := kubectl("logs", "-n", ns, forgeName+"-0", "-c", "waf")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(logs).To(ContainSubstring(`"action":"block"`))
+
+		By("moving the WAF to its own Deployment")
+		// minikube.sh's Cilium routes pods natively in 10.0.0.0/8.
+		podCIDR := os.Getenv("E2E_POD_CIDR")
+		if podCIDR == "" {
+			podCIDR = "10.0.0.0/8"
+		}
+		uid, err = jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+		Expect(err).NotTo(HaveOccurred())
+		patch, err = json.Marshal(map[string]any{"spec": map[string]any{"waf": map[string]any{
+			"placement": "Deployment", "podCIDR": podCIDR,
+		}}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("patch", forgeObj, "-n", ns, "--type=merge", "-p", string(patch))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() string {
+			p, _ := jsonpath(ns, forgeObj, ".status.waf.placement")
+			return p
+		}, 5*time.Minute, 5*time.Second).Should(Equal("Deployment"))
+		_, err = kubectl("wait", "deployment/"+forgeName+"-waf", "-n", ns, "--for=condition=Available", "--timeout=5m")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("rolling the forge's pod once more to drop the sidecar")
+		Eventually(func() string {
+			now, _ := jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+			return now
+		}, 5*time.Minute, 5*time.Second).ShouldNot(Or(Equal(uid), BeEmpty()))
+		Expect(waitReady(ns, "pod/"+forgeName+"-0", 10*time.Minute)).To(Succeed())
+		containers, err = jsonpath(ns, "pod/"+forgeName+"-0", ".spec.containers[*].name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(containers).NotTo(ContainSubstring("waf"))
+		backend, err := jsonpath(ns, "ingress/"+forgeName, ".spec.rules[0].http.paths[0].backend.service.name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(backend).To(Equal(forgeName + "-waf"))
+		Eventually(func() string {
+			r, _ := jsonpath(ns, forgeObj, `.status.conditions[?(@.type=="WAFReady")].reason`)
+			return r
+		}, 5*time.Minute, 5*time.Second).Should(Equal("Loaded"))
+
+		stopForward()
+		wafBase, stopWAF, err := portForward(ns, forgeName+"-waf")
+		Expect(err).NotTo(HaveOccurred())
+		defer stopWAF()
+		base, stopForward, err = portForward(ns, forgeName)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("passing the API and blocking the attack through the WAF's Service")
+		Eventually(func(g Gomega) {
+			code, body, err := getAs(wafBase, "/api/v1/user", "demo", "e2e-Passw0rd!")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(http.StatusOK), body)
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		code, _, err = getAs(wafBase, "/explore/repos?q=1%27%20UNION%20SELECT%20passwd%20FROM%20user--", "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusForbidden))
+
+		By("leaving in-cluster clients on the forge's Service, past the WAF")
+		code, _, err = getAs(base, "/explore/repos?q=1%27%20UNION%20SELECT%20passwd%20FROM%20user--", "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusOK))
 	})
 }

@@ -221,32 +221,52 @@ func forgeIsNew(gitea *hyperv1.Forge) bool {
 }
 
 // frontends says what the ingress controller or Gateway may reach: the
-// forge's HTTP port, Anubis, or, while the Ingress or HTTPRoute moves
-// between them, both.
+// forge's HTTP port, Anubis, the WAF's Deployment, or, while the Ingress
+// or HTTPRoute moves between them, both the old and the new.
 type frontends struct {
 	// forge admits ingressFrom to the forge's HTTP port.
 	forge bool
-	// anubis admits ingressFrom to Anubis, and Anubis to the forge's HTTP
-	// port.
+	// anubis admits ingressFrom to Anubis.
 	anubis bool
+	// anubisRuns keeps Anubis's policy and its admission to the forge's
+	// HTTP port: while it is enabled, and after, while the WAF's
+	// Deployment still forwards to it.
+	anubisRuns bool
+	// waf admits ingressFrom to the WAF's Deployment, and keeps its policy
+	// and its admission to Anubis and the forge.
+	waf bool
 }
 
 // wantedFrontends are the frontends once the Ingress or HTTPRoute sends
-// traffic where the spec and AnubisReady say: through Anubis while it
-// serves, to the forge otherwise.
+// traffic where the spec, status.waf and AnubisReady say: to the first of
+// the WAF's Deployment and Anubis that serves, to the forge otherwise. A
+// hop that is coming up admits the ingress controller already, as the one
+// it will take over from does.
 func wantedFrontends(gitea *hyperv1.Forge) frontends {
-	return frontends{forge: !anubisServing(gitea), anubis: anubisEnabled(gitea)}
+	waf := wafRouted(gitea)
+	return frontends{
+		forge:      !anubisServing(gitea) && !waf,
+		anubis:     anubisEnabled(gitea) && !waf,
+		anubisRuns: anubisEnabled(gitea),
+		waf:        wafDeployed(gitea),
+	}
 }
 
 // switchingFrontends widens wantedFrontends with where the Ingress or
-// HTTPRoute sends traffic now, fronted saying whether that is Anubis. The
-// policies go before the Ingress and routes, and a later step may fail
-// before those move, so until they have, the ingress controller keeps
-// reaching what it is sent to.
-func switchingFrontends(gitea *hyperv1.Forge, fronted bool) frontends {
+// HTTPRoute sends traffic now: routed, the Service it names, or empty
+// without one. The policies go before the Ingress and routes, and a later
+// step may fail before those move, so until they have, the ingress
+// controller keeps reaching what it is sent to.
+func switchingFrontends(gitea *hyperv1.Forge, routed string) frontends {
 	f := wantedFrontends(gitea)
-	f.forge = f.forge || !fronted
-	f.anubis = f.anubis || fronted
+	switch routed {
+	case anubisName(gitea):
+		f.anubis, f.anubisRuns = true, true
+	case wafName(gitea):
+		f.waf = true
+	default:
+		f.forge = true
+	}
 	return f
 }
 
@@ -266,10 +286,15 @@ func giteaNetworkPolicyFor(gitea *hyperv1.Forge, operatorNamespace string, clien
 	if front.forge {
 		httpFrom = append(httpFrom, ingress...)
 	}
-	if front.anubis {
+	if front.anubis || front.anubisRuns {
 		httpFrom = append(httpFrom, netv1.NetworkPolicyPeer{
 			PodSelector: &metav1.LabelSelector{MatchLabels: anubisSelector(gitea)},
 		})
+	}
+	if front.waf {
+		// The WAF forwards here when Anubis doesn't serve; admitted
+		// whenever it runs, so Anubis coming and going never cuts it off.
+		httpFrom = append(httpFrom, wafPeer(gitea))
 	}
 	httpFrom = append(httpFrom, runners...)
 	httpFrom = append(httpFrom, forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...)
@@ -383,8 +408,11 @@ func desiredNetworkPoliciesFor(gitea *hyperv1.Forge, operatorNamespace string, c
 		return out
 	}
 	add(giteaNetworkPolicyFor(gitea, operatorNamespace, clients, front))
-	if front.anubis {
-		add(anubisNetworkPolicy(gitea))
+	if front.anubis || front.anubisRuns {
+		add(anubisNetworkPolicy(gitea, front))
+	}
+	if front.waf {
+		add(wafNetworkPolicy(gitea, operatorNamespace, front))
 	}
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
@@ -401,13 +429,26 @@ func desiredNetworkPoliciesFor(gitea *hyperv1.Forge, operatorNamespace string, c
 // networkPolicyNames are every policy the operator may create for an
 // instance, so disabled ones can be deleted.
 func networkPolicyNames(gitea *hyperv1.Forge) []string {
-	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea), anubisName(gitea)}
+	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea), anubisName(gitea), wafName(gitea)}
 }
 
 // upsertNetworkPolicies creates or updates the instance's NetworkPolicies and
 // deletes the ones it no longer wants (all of them when disabled).
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
 	return r.upsertNetworkPoliciesFor(ctx, gitea, wantedFrontends(gitea))
+}
+
+// settledFrontends are wantedFrontends, keeping Anubis's policies while
+// the WAF's Deployment still forwards to it after Anubis is turned off:
+// upsertAnubis keeps Anubis running until it doesn't.
+func (r *ForgeReconciler) settledFrontends(ctx context.Context, gitea *hyperv1.Forge) (frontends, error) {
+	f := wantedFrontends(gitea)
+	if f.anubisRuns || !wafDeployed(gitea) {
+		return f, nil
+	}
+	forwards, err := r.wafForwardsToAnubis(ctx, gitea)
+	f.anubisRuns = forwards
+	return f, err
 }
 
 func (r *ForgeReconciler) upsertNetworkPoliciesFor(ctx context.Context, gitea *hyperv1.Forge, front frontends) error {

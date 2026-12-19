@@ -96,14 +96,15 @@ func keep() bool {
 // "Forwarding from 127.0.0.1:43211 -> 3000".
 var forwardedPort = regexp.MustCompile(`Forwarding from 127\.0\.0\.1:(\d+)`)
 
-// portForward forwards a free local port to a Service's port and returns the
-// base URL and a function that stops the forward.
-func portForward(ns, svc string, port int) (string, func(), error) {
+// portForward forwards a free local port to a Service's HTTP port, 80
+// without spec.tls, and returns the base URL and a function that stops the
+// forward.
+func portForward(ns, svc string) (string, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// kubectl takes the port as [LOCAL]:REMOTE; an empty LOCAL picks a free
 	// port, and the address is a flag of its own.
 	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", ns, "--address", "127.0.0.1",
-		"svc/"+svc, fmt.Sprintf(":%d", port)) // #nosec G204 -- test input
+		"svc/"+svc, ":80") // #nosec G204 -- test input
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()

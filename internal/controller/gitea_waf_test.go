@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,6 +27,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -200,6 +202,302 @@ var _ = Describe("Forge WAF", func() {
 		Expect(err.Error()).To(ContainSubstring("must be an IP address or a CIDR"))
 	})
 
+	Describe("Deployment placement", func() {
+		deployment := func(name string) *hyperspikeiov1.Forge {
+			g := forge(name)
+			g.Spec.WAF.Placement = hyperspikeiov1.WAFDeployment
+			g.Spec.WAF.PodCIDR = "10.244.0.0/16"
+			return g
+		}
+		serving := func(g *hyperspikeiov1.Forge, p hyperspikeiov1.WAFPlacement) {
+			g.Status.WAF = &hyperspikeiov1.WAFStatus{Placement: p}
+		}
+		anubisServes := func(g *hyperspikeiov1.Forge) {
+			g.Spec.BotProtection = &hyperspikeiov1.BotProtectionSpec{Anubis: &hyperspikeiov1.AnubisSpec{Enabled: true}}
+			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{
+				Type: conditionAnubisReady, Status: metav1.ConditionTrue, Reason: "Available"})
+		}
+
+		It("runs the WAF in front of the forge's Service, or Anubis's while it serves", func() {
+			g := deployment("waf-dep-pod")
+			pod := wafDeploymentPod(g, nil, false)
+			Expect(pod.Labels).To(HaveKeyWithValue(roleLabel, roleWAF))
+			for k, v := range labels(g.Name) {
+				if k == appNameLabel || k == appInstanceLabel {
+					Expect(pod.Labels[k]).NotTo(Equal(v), "the forge's Service mustn't select the WAF")
+				}
+			}
+			Expect(pod.Spec.Containers).To(HaveLen(1))
+			w := pod.Spec.Containers[0]
+			Expect(w.Args).To(ContainElement("--upstream=http://waf-dep-pod.default.svc"))
+			Expect(*pod.Spec.AutomountServiceAccountToken).To(BeFalse())
+			Expect(pod.Spec.TopologySpreadConstraints).To(HaveLen(1))
+
+			anubisServes(g)
+			w = wafDeploymentPod(g, nil, false).Spec.Containers[0]
+			Expect(w.Args).To(ContainElement("--upstream=http://waf-dep-pod-anubis.default.svc"), "the WAF comes first")
+
+			By("serving its own certificate and verifying the next hop's with spec.tls")
+			g.Spec.TLS = true
+			pod = wafDeploymentPod(g, []byte("CA"), false)
+			w = pod.Spec.Containers[0]
+			Expect(w.Args).To(ContainElements(
+				"--upstream=https://waf-dep-pod-anubis.default.svc",
+				"--tls-cert=/etc/forge-waf/tls/tls.crt", "--tls-key=/etc/forge-waf/tls/tls.key",
+				"--upstream-ca=/etc/forge-waf/ca/ca.crt",
+			))
+			Expect(pod.Spec.Volumes).To(ContainElement(HaveField("Secret.SecretName", "waf-dep-pod-waf-tls")))
+			Expect(wafService(g)[0].Port).To(Equal(int32(443)))
+		})
+
+		It("is routed to once it serves, ahead of Anubis", func() {
+			g := deployment("waf-dep-route")
+			Expect(frontendService(g)).To(Equal("waf-dep-route"), "not before its pods are available")
+			Expect(wafSidecar(g)).To(BeFalse())
+			serving(g, hyperspikeiov1.WAFDeployment)
+			Expect(frontendService(g)).To(Equal("waf-dep-route-waf"))
+			Expect(giteaIngress(g).Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name).To(Equal("waf-dep-route-waf"))
+			anubisServes(g)
+			Expect(frontendService(g)).To(Equal("waf-dep-route-waf"))
+			Expect(wafDeploymentPod(g, nil, false).Spec.Containers[0].Args).To(ContainElement(HaveSuffix("anubis.default.svc")))
+			g.Spec.WAF.Enabled = false
+			Expect(frontendService(g)).To(Equal("waf-dep-route-anubis"), "turning it off routes around it at once")
+		})
+
+		It("admits the ingress controller only to the first hop, and each hop the one before", func() {
+			g := deployment("waf-dep-np")
+			g.Spec.NetworkPolicy = &hyperspikeiov1.NetworkPolicySpec{Enabled: true}
+			nginx := namespacePeer(nginxNamespace)
+			waf := wafPeer(g)
+			anubis := netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: anubisSelector(g)}}
+			anubisServes(g)
+			serving(g, hyperspikeiov1.WAFDeployment)
+
+			all := desiredNetworkPolicies(g, "forge-operator-system", forgeClients{})
+			Expect(all["waf-dep-np-waf"].Spec.Ingress[0].From).To(ConsistOf(nginx))
+			Expect(all["waf-dep-np-waf"].Spec.Ingress[1].Ports[0].Port.String()).To(Equal(wafAdminPortName))
+			Expect(all["waf-dep-np-waf"].Spec.Egress).To(HaveLen(2))
+			Expect(all["waf-dep-np-anubis"].Spec.Ingress[0].From).To(ConsistOf(waf), "Anubis admits only the WAF")
+			forgeHTTP := all["waf-dep-np"].Spec.Ingress[0].From
+			Expect(forgeHTTP).To(ContainElements(anubis, waf))
+			Expect(forgeHTTP).NotTo(ContainElement(nginx), "nothing outside goes around the WAF")
+			Expect(networkPolicyNames(g)).To(ContainElement("waf-dep-np-waf"))
+
+			By("admitting the ingress controller to both while the Ingress moves from Anubis to the WAF")
+			front := switchingFrontends(g, anubisName(g))
+			Expect(front).To(Equal(frontends{anubis: true, anubisRuns: true, waf: true}))
+			all = desiredNetworkPoliciesFor(g, "", forgeClients{}, front)
+			Expect(all["waf-dep-np-anubis"].Spec.Ingress[0].From).To(ConsistOf(nginx, waf))
+			Expect(all["waf-dep-np-waf"].Spec.Ingress[0].From).To(ConsistOf(nginx))
+
+			By("keeping the WAF's policy and admissions until the Ingress has moved off it")
+			g.Spec.WAF.Enabled = false
+			Expect(desiredNetworkPolicies(g, "", forgeClients{})).NotTo(HaveKey("waf-dep-np-waf"))
+			front = switchingFrontends(g, wafName(g))
+			all = desiredNetworkPoliciesFor(g, "", forgeClients{}, front)
+			Expect(all).To(HaveKey("waf-dep-np-waf"))
+			Expect(all["waf-dep-np-anubis"].Spec.Ingress[0].From).To(ConsistOf(nginx, waf))
+		})
+
+		It("trusts X-Forwarded-For from the pod CIDR", func() {
+			g := deployment("waf-dep-xff")
+			Expect(wafSecurityConfig(g)).To(BeEmpty(), "not before the Deployment serves")
+			serving(g, hyperspikeiov1.WAFDeployment)
+			Expect(wafSecurityConfig(g)).To(Equal("REVERSE_PROXY_TRUSTED_PROXIES=10.244.0.0/16,127.0.0.0/8,::1/128\nREVERSE_PROXY_LIMIT=3"))
+			g.Spec.WAF.Placement = hyperspikeiov1.WAFSidecar
+			Expect(wafSecurityConfig(g)).To(BeEmpty())
+			s := server(g)
+			Expect(s).To(HaveKeyWithValue("HTTP_PORT", "3001"))
+			g.Spec.WAF.Placement = hyperspikeiov1.WAFDeployment
+			Expect(server(g)).To(HaveKeyWithValue("HTTP_PORT", "3000"), "the forge keeps its port without the sidecar")
+		})
+
+		It("refuses Deployment placement without a pod CIDR, and replicas without Deployment", func() {
+			g := forge("waf-dep-cel")
+			g.Spec.WAF.Placement = hyperspikeiov1.WAFDeployment
+			err := k8sClient.Create(ctx, g)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("placement Deployment needs podCIDR"))
+
+			g = forge("waf-dep-cel")
+			g.Spec.WAF.Replicas = new(int32(3))
+			err = k8sClient.Create(ctx, g)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("replicas applies to placement Deployment"))
+
+			g = deployment("waf-dep-cel")
+			g.Spec.WAF.PodCIDR = "10.244.0.0"
+			err = k8sClient.Create(ctx, g)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("must be a CIDR"))
+		})
+
+		Describe("objects", func() {
+			const name = "waf-dep"
+			key := types.NamespacedName{Name: name + "-waf", Namespace: DEFAULT}
+			var (
+				r   *ForgeReconciler
+				rec *events.FakeRecorder
+				g   *hyperspikeiov1.Forge
+			)
+			BeforeEach(func() {
+				newGitea(ctx, name)
+				g = &hyperspikeiov1.Forge{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: DEFAULT}, g)).To(Succeed())
+				g.Spec.Ingress.Host = anubisTestHost
+				g.Spec.WAF = &hyperspikeiov1.WAFSpec{Enabled: true, Placement: hyperspikeiov1.WAFDeployment, PodCIDR: "10.244.0.0/16"}
+				rec = events.NewFakeRecorder(20)
+				r = &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: rec}
+				om := metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}
+				DeferCleanup(func() {
+					cleanup(ctx, &appsv1.Deployment{ObjectMeta: om})
+					cleanup(ctx, &corev1.Service{ObjectMeta: om})
+					cleanup(ctx, &policyv1.PodDisruptionBudget{ObjectMeta: om})
+					cleanup(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: DEFAULT}})
+					cleanup(ctx, g)
+				})
+			})
+			available := func() {
+				dep := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+				dep.Status.Replicas, dep.Status.UpdatedReplicas, dep.Status.AvailableReplicas, dep.Status.ReadyReplicas = 2, 2, 2, 2
+				dep.Status.ObservedGeneration = dep.Generation
+				Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+			}
+
+			It("creates the Deployment, Service and PodDisruptionBudget, takes over once available, and goes when disabled", func() {
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(BeEmpty())
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				dep := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+				Expect(metav1.IsControlledBy(dep, g)).To(BeTrue())
+				Expect(*dep.Spec.Replicas).To(Equal(int32(2)))
+				svc := &corev1.Service{}
+				Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
+				Expect(svc.Spec.Selector).To(Equal(wafSelector(g)))
+				Expect(svc.Spec.Ports[0].Name).To(Equal(httpPortName))
+				pdb := &policyv1.PodDisruptionBudget{}
+				Expect(k8sClient.Get(ctx, key, pdb)).To(Succeed())
+				Expect(pdb.Spec.MaxUnavailable.IntValue()).To(Equal(1))
+
+				available()
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(Equal(hyperspikeiov1.WAFDeployment))
+				Expect(wafRouted(g)).To(BeTrue())
+
+				g.Spec.WAF.Enabled = false
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.Deployment{}))).To(BeTrue())
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.Service{}))).To(BeTrue())
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &policyv1.PodDisruptionBudget{}))).To(BeTrue())
+			})
+
+			It("switches placement only once the new one is available", func() {
+				By("moving from Sidecar: the sidecar stays until the Deployment serves")
+				g.Status.WAF = &hyperspikeiov1.WAFStatus{Placement: hyperspikeiov1.WAFSidecar}
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(Equal(hyperspikeiov1.WAFSidecar))
+				Expect(wafSidecar(g)).To(BeTrue())
+				Expect(wafDeployed(g)).To(BeTrue())
+				Expect(frontendService(g)).To(Equal(name))
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				available()
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(Equal(hyperspikeiov1.WAFDeployment))
+				Expect(wafSidecar(g)).To(BeFalse(), "the forge's pod rolls to drop it")
+				Expect(rec.Events).To(Receive(ContainSubstring("from its Deployment placement now")))
+
+				By("moving back: the Deployment stays until the sidecar is ready")
+				g.Spec.WAF.Placement = hyperspikeiov1.WAFSidecar
+				g.Spec.WAF.PodCIDR = ""
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(Equal(hyperspikeiov1.WAFDeployment))
+				Expect(wafSidecar(g)).To(BeTrue())
+				Expect(wafDeployed(g)).To(BeTrue())
+				Expect(frontendService(g)).To(Equal(name + "-waf"))
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: DEFAULT},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: wafContainer, Image: "forge-waf"}}},
+				}
+				Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: wafContainer, Ready: true}}
+				Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+				Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
+				Expect(wafServing(g)).To(Equal(hyperspikeiov1.WAFSidecar))
+				Expect(wafDeployed(g)).To(BeFalse())
+				Expect(frontendService(g)).To(Equal(name))
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.Deployment{}))).To(BeTrue())
+			})
+
+			It("keeps Anubis until no WAF pod forwards to it", func() {
+				anubisServes(g)
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				available()
+				forwards, err := r.wafForwardsToAnubis(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(forwards).To(BeTrue())
+
+				g.Spec.BotProtection.Anubis.Enabled = false
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				forwards, err = r.wafForwardsToAnubis(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(forwards).To(BeTrue(), "until the Deployment has rolled to the forge")
+				available()
+				forwards, err = r.wafForwardsToAnubis(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(forwards).To(BeFalse())
+			})
+
+			It("keeps Anubis's policies while the WAF still forwards to it", func() {
+				g.Spec.NetworkPolicy = &hyperspikeiov1.NetworkPolicySpec{Enabled: true}
+				anubisServes(g)
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				available()
+				g.Spec.BotProtection.Anubis.Enabled = false
+				front, err := r.settledFrontends(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(front.anubisRuns).To(BeTrue())
+				all := desiredNetworkPoliciesFor(g, "", forgeClients{}, front)
+				Expect(all).To(HaveKey(name + "-anubis"))
+				Expect(all[name].Spec.Ingress[0].From).To(ContainElement(HaveField("PodSelector.MatchLabels", anubisSelector(g))))
+
+				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
+				available()
+				front, err = r.settledFrontends(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(front.anubisRuns).To(BeFalse())
+				Expect(desiredNetworkPoliciesFor(g, "", forgeClients{}, front)).NotTo(HaveKey(name + "-anubis"))
+			})
+
+			It("reports the rules every serving pod runs", func() {
+				serving(g, hyperspikeiov1.WAFDeployment)
+				g.Status.WAF.RulesHash = "aaaaaaaaaaaaaaaa"
+				for i, ip := range []string{"10.1.0.1", "10.1.0.2"} {
+					pod := &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-waf-%d", name, i), Namespace: DEFAULT, Labels: wafPodLabels(g)},
+						Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: wafContainer, Image: "forge-waf"}}},
+					}
+					Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+					DeferCleanup(func() { cleanup(ctx, pod) })
+					pod.Status.PodIP = ip
+					pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: wafContainer, Ready: true}}
+					Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+				}
+				hashes := map[string]string{"10.1.0.1:9090": "aaaaaaaaaaaaaaaa", "10.1.0.2:9090": "bbbbbbbbbbbbbbbb"}
+				orig := wafLoadedRules
+				DeferCleanup(func() { wafLoadedRules = orig })
+				wafLoadedRules = func(_ context.Context, addr string) (string, error) { return hashes[addr], nil }
+				Expect(r.observeWAF(ctx, g, true)).To(Equal(wafReloadCheck))
+				Expect(g.Status.WAF.LoadedRulesHash).To(Equal("bbbbbbbbbbbbbbbb"), "the pod that hasn't loaded them")
+				hashes["10.1.0.2:9090"] = "aaaaaaaaaaaaaaaa"
+				Expect(r.observeWAF(ctx, g, true)).To(BeZero())
+				Expect(meta.FindStatusCondition(g.Status.Conditions, conditionWAFReady).Reason).To(Equal("Loaded"))
+			})
+		})
+	})
+
 	Describe("rules", func() {
 		const name = "waf-rules"
 		key := types.NamespacedName{Name: name + "-waf-rules", Namespace: DEFAULT}
@@ -235,6 +533,7 @@ var _ = Describe("Forge WAF", func() {
 			g.Spec.WAF.Mode = hyperspikeiov1.WAFBlock
 			g.Spec.WAF.RulesFrom = []hyperspikeiov1.WAFRulesSource{{Name: "waf-rules-patch", Key: "rules.conf", Stage: hyperspikeiov1.WAFAfterCRS}}
 
+			Expect(r.observeWAFPlacement(ctx, g)).To(Succeed())
 			current, err := r.upsertWAF(ctx, g)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(current).To(BeTrue())

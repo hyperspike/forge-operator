@@ -179,6 +179,11 @@ reaches both, so a reconcile that stops partway doesn't cut the forge off. Anubi
 restricted, so a store or DNSBL lookup named in a `policyFrom` policy still
 works.
 
+With the [WAF](waf.md#deployment) in `Deployment` placement, the WAF sits
+in front of Anubis: the Ingress or HTTPRoute targets the WAF, and Anubis
+admits only the WAF's pods. Turning bot protection off keeps Anubis until
+the WAF's pods forward to the forge instead.
+
 Anubis works out the client's address from `X-Real-IP`, which ingress-nginx
 sets, or else from `X-Forwarded-For`. It drops private addresses from the
 right of `X-Forwarded-For`. Behind a CDN, see Anubis's notes on

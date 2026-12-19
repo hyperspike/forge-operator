@@ -267,16 +267,24 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if err := r.observeAnubis(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.observeWAFPlacement(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	// The policies depend only on the spec and the Forge's clients, so
 	// they go first: a new Runner's namespace is admitted even while a
 	// later step, such as object storage, keeps failing or requeueing.
-	fronted, err := r.anubisFronted(ctx, gitea)
+	routed, err := r.routedFrontend(ctx, gitea)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// Until the Ingress or HTTPRoute moves to or from Anubis, below, the
-	// policies admit the ingress controller to both.
-	switching := switchingFrontends(gitea, fronted)
+	// Until the Ingress or HTTPRoute moves between the forge, Anubis and
+	// the WAF, below, the policies admit the ingress controller to both.
+	settled, err := r.settledFrontends(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	switching := switchingFrontends(gitea, routed)
+	switching.anubisRuns = switching.anubisRuns || settled.anubisRuns
 	if err := r.upsertNetworkPoliciesFor(ctx, gitea, switching); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -411,7 +419,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		"metrics":    metricsSvc(gitea, metricsToken),
 		"queue":      queueSvc(gitea, password),
 		"repository": "ROOT=/data/git/gitea-repositories",
-		"security":   "INSTALL_LOCK=true",
+		"security":   strings.TrimSuffix("INSTALL_LOCK=true\n"+wafSecurityConfig(gitea), "\n"),
 		"server":     serverSvc(gitea),
 		"session":    sessionSvc(gitea, password),
 	}
@@ -537,14 +545,21 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if err := r.upsertMCP(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Before Anubis, which waits for the WAF to stop forwarding to it.
+	if err := r.upsertWAFDeployment(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.upsertAnubis(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
-	wafIn := r.observeWAF(ctx, gitea, wafCurrent)
-	if switching != wantedFrontends(gitea) {
+	wafIn, err := r.observeWAF(ctx, gitea, wafCurrent)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if switching != settled {
 		// The Ingress or HTTPRoute has moved: admit the ingress controller
 		// only where it now sends traffic.
-		if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+		if err := r.upsertNetworkPoliciesFor(ctx, gitea, settled); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

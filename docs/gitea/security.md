@@ -46,13 +46,15 @@ spec:
 
 The operator creates NetworkPolicies `<name>`, `<name>-db` and
 `<name>-valkey`, plus `<name>-anubis` with
-[bot protection](bot-protection.md), that restrict **ingress** only; Gitea keeps its egress for
+[bot protection](bot-protection.md) and `<name>-waf` with the
+[WAF](waf.md#deployment) in `Deployment` placement, that restrict **ingress** only; Gitea keeps its egress for
 mirrors, migrations and webhooks. They need a CNI that enforces them.
 
 | Port | Accepts |
 |------|---------|
-| Gitea HTTP | `ingressFrom` (or, while [Anubis](bot-protection.md) serves, Anubis in its place), runners (see below), Woodpecker servers (see below), the operator's namespace, the [MCP server](mcp.md) with `spec.mcp`, `clientsFrom` |
-| Anubis HTTP (with `botProtection.anubis`) | `ingressFrom` |
+| Gitea HTTP | `ingressFrom` (or, while [Anubis](bot-protection.md) or the [WAF's Deployment](waf.md#deployment) serves, those in its place), runners (see below), Woodpecker servers (see below), the operator's namespace, the [MCP server](mcp.md) with `spec.mcp`, `clientsFrom` |
+| Anubis HTTP (with `botProtection.anubis`) | `ingressFrom`, or the WAF's Deployment while it serves |
+| WAF HTTP (with `waf.placement: Deployment`) | `ingressFrom` |
 | WAF admin (with [`waf`](waf.md)) | the operator's namespace; `metricsFrom` with `prometheus` |
 | Gitea SSH | runners and `clientsFrom`; plus `ingressFrom` with `gateway.ssh`, or everyone with `externalSSH` |
 | Postgres, Valkey | Gitea, their own cluster's pods, `operatorsFrom`; Postgres also Woodpecker servers |

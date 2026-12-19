@@ -8860,11 +8860,36 @@ spec:
                   placement:
                     default: Sidecar
                     description: |-
-                      placement is where the WAF runs. Sidecar, a container in the forge's
-                      pod, is the only placement in this release.
+                      placement is where the WAF runs: Sidecar, a container in the forge's
+                      pod that every HTTP client goes through, or Deployment, its own pods
+                      in front of the forge's Service for external traffic only, which
+                      scale and roll apart from the forge. Defaults to Sidecar.
                     enum:
                     - Sidecar
+                    - Deployment
                     type: string
+                  podCIDR:
+                    description: |-
+                      podCIDR is the cluster's pod CIDR, such as 10.244.0.0/16, which the
+                      forge trusts for X-Forwarded-For in Deployment placement so that it
+                      sees the client's address rather than the WAF's. Required with
+                      Deployment placement: the operator can't discover it portably. A pod
+                      that reaches the forge directly can then set the address the forge
+                      logs for it, though not get past anything with it.
+                    maxLength: 64
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a CIDR
+                      rule: isCIDR(self)
+                  replicas:
+                    description: |-
+                      replicas is the number of WAF pods in Deployment placement, spread
+                      across nodes, with a PodDisruptionBudget allowing one down at a time.
+                      Defaults to 2.
+                    format: int32
+                    maximum: 20
+                    minimum: 1
+                    type: integer
                   resources:
                     description: |-
                       resources for the WAF container. Request bodies up to 128 KiB are
@@ -8983,6 +9008,13 @@ spec:
                 required:
                 - enabled
                 type: object
+                x-kubernetes-validations:
+                - message: replicas applies to placement Deployment
+                  rule: '!has(self.replicas) || (has(self.placement) && self.placement
+                    == ''Deployment'')'
+                - message: placement Deployment needs podCIDR
+                  rule: '!has(self.placement) || self.placement != ''Deployment''
+                    || has(self.podCIDR)'
             type: object
             x-kubernetes-validations:
             - message: ingress and gateway are mutually exclusive
@@ -9189,9 +9221,13 @@ spec:
                     - Block
                     type: string
                   placement:
-                    description: placement is where the WAF runs.
+                    description: |-
+                      placement is where the WAF serves the forge's traffic now. While
+                      spec.waf.placement changes, it stays the old placement until the new
+                      one is available.
                     enum:
                     - Sidecar
+                    - Deployment
                     type: string
                   rulesHash:
                     description: |-
