@@ -260,7 +260,7 @@ With that set, the images to mirror are:
 | Upstream | Pulled as | Runs |
 |----------|-----------|------|
 | `ghcr.io/hyperspike/anvil:<operator version>` (and `-forgejo`) | `registry.internal/mirror/hyperspike/anvil:…` | in every forge pod |
-| `gitea/gitea:1.27.3` | `registry.internal/mirror/gitea/gitea:1.27.3` | forges without `spec.image`; also `-rootless` with `spec.rootless` |
+| `gitea/gitea:28.5.0` | `registry.internal/mirror/gitea/gitea:28.5.0` | forges without `spec.image`; also `-rootless` with `spec.rootless` |
 | `gitea/runner:6.1.0`, `gitea/runner:6.1.0-dind-rootless` | `registry.internal/mirror/gitea/runner:…` | Gitea runners |
 | `docker:29.10.1-dind` | `registry.internal/mirror/library/docker:29.10.1-dind` | Docker-in-Docker for runners |
 | `data.forgejo.org/forgejo/runner:13.3.0` | `registry.internal/mirror/forgejo/runner:13.3.0` | Forgejo ephemeral runners |

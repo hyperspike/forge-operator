@@ -93,6 +93,29 @@ var _ = Describe("Runner webhook", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("resolves the webhook host to the addresses forges dial", func() {
+		Expect(WebhookAddrs(ctx, "10.96.12.4")).To(Equal([]string{"10.96.12.4"}))
+		Expect(WebhookAddrs(ctx, "localhost")).To(ContainElement("127.0.0.1"))
+		_, err := WebhookAddrs(ctx, "runner-webhook.invalid")
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("admits the webhook the way each forge release reads its allow list", func() {
+		const host = "hook.ops.svc"
+		addrs := []string{"10.96.12.4"}
+		for img, want := range map[string][2]string{
+			"gitea/gitea:1.27.3":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
+			"gitea/gitea:28.5.0":                  {"security", "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
+			"gitea/gitea:28":                      {"security", "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
+			"gitea/gitea:latest":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc,10.96.12.4"},
+			"codeberg.org/forgejo/forgejo:17.0.4": {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
+		} {
+			gitea := &hyperspikeiov1.Forge{Spec: hyperspikeiov1.ForgeSpec{Image: img}}
+			section, lines := webhookAllowConfig(gitea, host, addrs)
+			Expect([2]string{section, lines}).To(Equal(want), img)
+		}
+	})
+
 	It("stamps the Runner on a signed job event, and ignores the rest", func() {
 		runner := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 			Spec: hyperspikeiov1.RunnerSpec{Org: &hyperspikeiov1.OrgRef{Name: testOrgName}}}

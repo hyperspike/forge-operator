@@ -43,7 +43,7 @@ const iniTrue = "true"
 const giteaKind = "gitea"
 
 const (
-	defaultGiteaImage   = "gitea/gitea:1.27.3"
+	defaultGiteaImage   = "gitea/gitea:28.5.0"
 	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.4"
 
 	forgeAdmin    = "operator"

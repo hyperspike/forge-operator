@@ -250,10 +250,16 @@ func main() {
 	}
 
 	var webhookHost string
+	var webhookAddrs []string
 	if runnerWebhookURL != "" {
 		if webhookHost, err = controller.WebhookHost(runnerWebhookURL); err != nil {
 			setupLog.Error(err, "invalid --runner-webhook-url")
 			os.Exit(1)
+		}
+		// Without the addresses Gitea 28 refuses deliveries to an
+		// in-cluster host, so this is logged but doesn't stop the manager.
+		if webhookAddrs, err = controller.WebhookAddrs(context.Background(), webhookHost); err != nil {
+			setupLog.Error(err, "Gitea 28 and later will refuse runner webhook deliveries")
 		}
 		if err := mgr.Add(&controller.RunnerWebhookServer{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Addr: runnerWebhookAddr,
@@ -263,16 +269,17 @@ func main() {
 		}
 	}
 	forgeReconciler := &controller.ForgeReconciler{
-		Client:             mgr.GetClient(),
-		APIReader:          mgr.GetAPIReader(),
-		Scheme:             mgr.GetScheme(),
-		Recorder:           mgr.GetEventRecorder("forge-controller"),
-		OpenShift:          openShift,
-		OperatorNamespace:  operatorNamespace(),
-		EKSClusterName:     eksClusterName,
-		EKSClusterRegion:   eksClusterRegion,
-		OIDCIssuer:         issuer,
-		WebhookAllowedHost: webhookHost,
+		Client:              mgr.GetClient(),
+		APIReader:           mgr.GetAPIReader(),
+		Scheme:              mgr.GetScheme(),
+		Recorder:            mgr.GetEventRecorder("forge-controller"),
+		OpenShift:           openShift,
+		OperatorNamespace:   operatorNamespace(),
+		EKSClusterName:      eksClusterName,
+		EKSClusterRegion:    eksClusterRegion,
+		OIDCIssuer:          issuer,
+		WebhookAllowedHost:  webhookHost,
+		WebhookAllowedAddrs: webhookAddrs,
 	}
 	if err = forgeReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Forge")

@@ -277,7 +277,7 @@ type ForgeSpec struct {
 	PrometheusLabels map[string]string `json:"prometheusLabels,omitempty"`
 
 	// image is the Gitea or Forgejo image to run. Unset, the forge runs the
-	// Gitea release the operator version is tested with (gitea/gitea:1.27.3
+	// Gitea release the operator version is tested with (gitea/gitea:28.5.0
 	// for this one), pulled from the manager's --image-registry when that is
 	// set, and upgrading the operator upgrades it. Set it to pin a release.
 	// Changing it, or the default changing, is guarded (see upgrade): the
@@ -1038,7 +1038,7 @@ type ForgeStatus struct {
 	Image string `json:"image,omitempty"`
 
 	// version is the forge release that image is: the one its tag names,
-	// or for a tag that doesn't name one release (latest, nightly, 1.27,
+	// or for a tag that doesn't name one release (latest, nightly, 28,
 	// a pre-release), the one the forge's API reports.
 	// +optional
 	Version string `json:"version,omitempty"`

@@ -27,6 +27,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -287,4 +288,52 @@ func WebhookHost(url string) (string, error) {
 		host = h
 	}
 	return host, nil
+}
+
+// WebhookAddrs resolves host to the addresses the forges dial for the
+// runner webhook. Gitea 28 admits a webhook to a private address, such as
+// the webhook Service's ClusterIP, only through an IP entry in its allow
+// list: the host name alone isn't enough. A host that is already an IP is
+// returned as it is.
+func WebhookAddrs(ctx context.Context, host string) ([]string, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []string{ip.String()}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("unable to resolve the runner webhook host %s: %w", host, err)
+	}
+	slices.Sort(addrs)
+	return addrs, nil
+}
+
+// minGiteaEgressPolicy is the first Gitea whose egress policy replaced the
+// "external" preset with EGRESS_MODE, moved the webhook allow list to
+// [security], and requires an IP entry for private targets.
+var minGiteaEgressPolicy = forgeVersion{28, 0, 0}
+
+// webhookAllowConfig returns the app.ini section and its lines that admit
+// the runner webhook. Forgejo and Gitea before 28 keep "external" and the
+// host in [webhook]. Gitea 28 and later get the host and its addresses in
+// [security], in lax mode, which already allows public hosts. A tag that
+// names no release (latest) gets [webhook] with both the host and its
+// addresses, which either kind of Gitea accepts: the choice goes by the tag
+// alone, so the config doesn't change when the forge's API later reports
+// its version, and the pod doesn't roll for it.
+func webhookAllowConfig(gitea *hyperv1.Forge, host string, addrs []string) (section, lines string) {
+	img := forgeImage(gitea)
+	if isForgejo(img) {
+		return "webhook", "ALLOWED_HOST_LIST=external," + host
+	}
+	v, ok := imageVersion(img)
+	switch {
+	case ok && v.less(minGiteaEgressPolicy):
+		return "webhook", "ALLOWED_HOST_LIST=external," + host
+	case ok:
+		return "security", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{host}, addrs...), ",") + "\nEGRESS_MODE=lax"
+	default:
+		return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external", host}, addrs...), ",")
+	}
 }

@@ -137,6 +137,9 @@ type ForgeReconciler struct {
 	// Gitea's webhook allowlist ("external" by default) has to admit for
 	// in-cluster deliveries. Empty when the webhook is disabled.
 	WebhookAllowedHost string
+	// WebhookAllowedAddrs are the addresses WebhookAllowedHost resolves
+	// to: Gitea 28 admits a private target only through an IP entry.
+	WebhookAllowedAddrs []string
 	// Clock tells the time for key rotation. Nil means the real clock.
 	Clock clock.PassiveClock
 	// APIReader reads what mustn't come from a stale cache: the
@@ -424,7 +427,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		inlineConfig[signingSection] = signingSvc(gitea, signing)
 	}
 	if r.WebhookAllowedHost != "" {
-		inlineConfig["webhook"] = "ALLOWED_HOST_LIST=external," + r.WebhookAllowedHost
+		section, lines := webhookAllowConfig(gitea, r.WebhookAllowedHost, r.WebhookAllowedAddrs)
+		if existing := inlineConfig[section]; existing != "" {
+			lines = existing + "\n" + lines
+		}
+		inlineConfig[section] = lines
 	}
 	if proxy, ok := proxyConfig(gitea); ok {
 		inlineConfig[proxySection] = proxy

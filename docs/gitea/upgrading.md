@@ -6,7 +6,7 @@ Change the image tag:
 
 ```yaml
 spec:
-  image: gitea/gitea:1.27.3
+  image: gitea/gitea:28.5.0
 ```
 
 Without `spec.image`, a `Forge` runs the Gitea release its operator version
@@ -36,6 +36,34 @@ in the tag against the oldest it supports (Gitea 1.20, Forgejo 11), and a
 tag without a version can't be checked. A `Forge` on an older release has
 `ForgeVersionSupported` False with reason `UnsupportedVersion` and a Warning
 event; it still reconciles, but anvil may fail to create the administrator.
+
+### Gitea 28
+
+Gitea followed 1.27 with 28.0, and this operator release defaults to
+`gitea/gitea:28.5.0`. A `Forge` without `spec.image` moves from 1.27.3 to
+it when the operator is upgraded, taking the pre-upgrade backup first when
+backups are on; set `spec.image: gitea/gitea:1.27.3` beforehand to stay.
+Gitea 28 adds the audit log, bot accounts and deploy tokens, and changes
+two defaults that can matter:
+
+- **Actions runs are deleted after 400 days** (`[actions]
+  RUN_RETENTION_DAYS`). Set it higher, or to `0` to keep them, through
+  [`spec.config`](configuration.md).
+- **Outbound requests follow one egress policy** ([go-gitea/gitea#39426](https://github.com/go-gitea/gitea/pull/39426)).
+  The `external` entry is gone: `[security] EGRESS_MODE = lax`, the
+  default, allows public hosts, and an `external` left in a list is
+  ignored with an error at startup. A private address (an in-cluster
+  Service, say) needs an IP or CIDR entry; a host name no longer admits
+  one. `[webhook] ALLOWED_HOST_LIST` moves to `[security]`, and
+  `[migrations] ALLOW_LOCALNETWORKS` and `ALLOWED_DOMAINS` to
+  `[migrations] ALLOWED_HOST_LIST`; the old keys still work but log a
+  deprecation. The operator writes the new form for its own
+  [runner webhook](../resources/runners.md#starting-pods-on-job-events);
+  move your own `spec.config` entries as [exposing the
+  forge](exposing.md) shows.
+
+Forgejo is unaffected, and Forgejo can't migrate a Gitea 28 database:
+moving a Gitea onto Forgejo has to start from Gitea 1.22 or earlier.
 
 ### How a change of image is guarded
 

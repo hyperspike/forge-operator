@@ -75,8 +75,9 @@ forge reads the CAs when it starts, so after a CA rotation it trusts the
 new one once the pod restarts. It needs `tls`. Changing it rolls the pod.
 Anvil and your `extraContainers` don't get it.
 
-Webhooks to in-cluster hosts also need the host in `[webhook]
-ALLOWED_HOST_LIST`, which defaults to `external`:
+Webhooks to in-cluster hosts also need the host allowed. Forgejo and
+Gitea before 28 read `[webhook] ALLOWED_HOST_LIST`, which defaults to
+`external`:
 
 ```yaml
 spec:
@@ -85,6 +86,23 @@ spec:
     settings:
       ALLOWED_HOST_LIST: external,argocd-server.argocd.svc
 ```
+
+Gitea 28 reads `[security] ALLOWED_HOST_LIST` instead, rejects `external`,
+and admits a private address only through an IP or CIDR entry, not a host
+name. Allow the Service's ClusterIP, or the cluster's Service range:
+
+```yaml
+spec:
+  config:
+  - section: security
+    settings:
+      EGRESS_MODE: lax
+      ALLOWED_HOST_LIST: 10.96.0.0/12
+```
+
+`lax`, the default, still allows public hosts. With the operator's
+[runner webhook](../resources/runners.md#starting-pods-on-job-events) on,
+include its entries too: your setting replaces the operator's.
 
 ## Gateway API
 

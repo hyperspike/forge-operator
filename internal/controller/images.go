@@ -26,7 +26,7 @@ import (
 
 // defaultForgeImage is the forge a Forge runs when spec.image is unset: the
 // Gitea release this operator version is tested with.
-const defaultForgeImage = "gitea/gitea:1.27.3"
+const defaultForgeImage = "gitea/gitea:28.5.0"
 
 // postgresMajorVersion is the Postgres major version a new Forge's database
 // cluster runs, with either provider. Existing clusters keep the major

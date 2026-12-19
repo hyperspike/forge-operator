@@ -96,7 +96,7 @@ var _ = Describe("image registry override", func() {
 		It("pulls the default forge and anvil from the registry", func() {
 			setRegistry("registry.internal/mirror")
 			g := forge("")
-			Expect(forgeImage(g)).To(Equal("registry.internal/mirror/gitea/gitea:1.27.3"))
+			Expect(forgeImage(g)).To(Equal("registry.internal/mirror/gitea/gitea:28.5.0"))
 			Expect(anvilImage(g)).To(HavePrefix("registry.internal/mirror/hyperspike/anvil:"))
 			for _, c := range initContainers(g) {
 				Expect(c.Image).To(HavePrefix("registry.internal/mirror/"), c.Name)
@@ -107,7 +107,7 @@ var _ = Describe("image registry override", func() {
 			setRegistry("registry.internal/mirror")
 			g := forge("")
 			g.Spec.Rootless = true
-			Expect(image(g)).To(Equal("registry.internal/mirror/gitea/gitea:1.27.3-rootless"))
+			Expect(image(g)).To(Equal("registry.internal/mirror/gitea/gitea:28.5.0-rootless"))
 		})
 
 		It("runs Gitea when the mirror's name says forgejo", func() {
