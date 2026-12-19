@@ -331,6 +331,7 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 		if section == rootSection {
 			section = rootConfigSection
 		}
+		wafLeftover := section == securitySection && wafSecurityLeftover(body)
 		for line := range strings.SplitSeq(body, "\n") {
 			k, v, found := strings.Cut(line, "=")
 			k = strings.TrimSpace(k)
@@ -343,11 +344,11 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 				// back once their config applies.
 				continue
 			}
-			if section == securitySection && slices.Contains(wafSecurityKeys, strings.ToUpper(k)) {
-				// These can be the WAF Deployment's leftovers, trusting the
-				// pod CIDR after spec.waf left Deployment placement; while
-				// it is there, sections has them fresh. The user's own come
-				// back once their config applies.
+			if wafLeftover && slices.Contains(wafSecurityKeys, strings.ToUpper(k)) {
+				// The WAF Deployment's own, trusting the pod CIDR, which
+				// would outlive spec.waf leaving Deployment placement; while
+				// it is there, sections has them fresh. Values of the user's
+				// own don't look like the operator's, and are kept.
 				continue
 			}
 			settings = append(settings, configSetting{section: section, key: k, value: v})

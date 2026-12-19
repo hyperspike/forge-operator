@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/netip"
+	"strconv"
 	"strings"
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -211,6 +213,28 @@ func wafPeer(gitea *hyperv1.Forge) netv1.NetworkPolicyPeer {
 
 // wafSecurityKeys are the [security] settings wafSecurityConfig writes.
 var wafSecurityKeys = []string{"REVERSE_PROXY_TRUSTED_PROXIES", "REVERSE_PROXY_LIMIT"}
+
+// wafSecurityLeftover reports whether a [security] section holds the
+// settings wafSecurityConfig writes, as it writes them, rather than the
+// user's own REVERSE_PROXY_* settings.
+func wafSecurityLeftover(body string) bool {
+	var proxies, limit string
+	for line := range strings.SplitSeq(body, "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		switch strings.ToUpper(strings.TrimSpace(k)) {
+		case wafSecurityKeys[0]:
+			proxies = strings.TrimSpace(v)
+		case wafSecurityKeys[1]:
+			limit = strings.TrimSpace(v)
+		}
+	}
+	cidr, ok := strings.CutSuffix(proxies, ",127.0.0.0/8,::1/128")
+	if !ok || limit != strconv.Itoa(wafProxyLimit) {
+		return false
+	}
+	_, err := netip.ParsePrefix(cidr)
+	return err == nil
+}
 
 // wafSecurityConfig is what app.ini's [security] adds in Deployment
 // placement: the forge reads the client's address from X-Forwarded-For
