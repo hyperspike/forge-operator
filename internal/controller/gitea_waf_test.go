@@ -124,7 +124,7 @@ var _ = Describe("Forge WAF", func() {
 		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Path).To(Equal("/upstream/healthz"))
 		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Port).To(Equal(intstr.FromInt32(wafAdminPort)), "the admin port is the WAF container's, not the forge's")
 		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTP))
-		Expect(env(&pod.Containers[1])).To(HaveKeyWithValue("GITEA_URL", "http://localhost:3001"))
+		Expect(env(&pod.Containers[1])).To(HaveKeyWithValue("GITEA_LOOPBACK_PORT", "3001"))
 
 		w := pod.Containers[2]
 		Expect(w.Name).To(Equal(wafContainer))

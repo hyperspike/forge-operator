@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -372,7 +373,7 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 		Path: "/upstream/healthz", Port: intstr.FromInt32(wafAdminPort), Scheme: corev1.URISchemeHTTP,
 	}
 	anvil := containerNamed(pod.Containers, anvilContainer)
-	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_URL", Value: fmt.Sprintf("http://localhost:%d", wafForgePort)})
+	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_LOOPBACK_PORT", Value: strconv.Itoa(wafForgePort)})
 
 	spec := gitea.Spec.WAF
 	args := []string{

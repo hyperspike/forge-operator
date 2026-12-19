@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,14 +130,20 @@ func adminPassword() (string, error) {
 }
 
 func (l *Local) validateAdminPassword(ctx context.Context, username, password string) error {
-	// The forge's own listener: GITEA_URL when a WAF sidecar holds its
-	// port, else localhost:3000, over HTTPS with GITEA_TLS.
+	// The forge's own listener: localhost:3000, over HTTPS with GITEA_TLS,
+	// unless a WAF sidecar holds that port and the forge serves plain HTTP
+	// on the loopback port GITEA_LOOPBACK_PORT names. Only a port is taken
+	// from the environment, so the request can't leave the pod.
 	url := "http://localhost:3000"
 	if os.Getenv("GITEA_TLS") != "" {
 		url = "https://localhost:3000"
 	}
-	if u := os.Getenv("GITEA_URL"); u != "" {
-		url = strings.TrimSuffix(u, "/")
+	if p := os.Getenv("GITEA_LOOPBACK_PORT"); p != "" {
+		port, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("GITEA_LOOPBACK_PORT %q is not a port", p)
+		}
+		url = fmt.Sprintf("http://localhost:%d", port)
 	}
 	client := http.Client{}
 	if strings.HasPrefix(url, "https://") {
@@ -150,7 +157,7 @@ func (l *Local) validateAdminPassword(ctx context.Context, username, password st
 	if client.Transport != nil {
 		defer client.CloseIdleConnections()
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", url+"/api/v1/user", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url+"/api/v1/user", nil) // #nosec G704 -- localhost; only the port comes from the environment
 	if err != nil {
 		return fmt.Errorf("unable to create request: %w", err)
 	}
@@ -158,7 +165,7 @@ func (l *Local) validateAdminPassword(ctx context.Context, username, password st
 	auth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", username, password)))
 	req.Header.Set("Authorization", "Basic "+auth)
 
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- localhost; only the port comes from the environment
 	if err != nil {
 		return fmt.Errorf("unable to create request: %w", err)
 	}
