@@ -31,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -64,6 +65,9 @@ const (
 	// wafTmpVolume is the WAF's /tmp, where Coraza buffers request bodies
 	// larger than it keeps in memory.
 	wafTmpVolume = "waf-tmp"
+	// wafTmpSize bounds wafTmpVolume: room for about 80 bodies at the
+	// 12.5 MiB limit at once.
+	wafTmpSize = "1Gi"
 	// conditionWAFReady reports whether spec.waf's rules compile, reach
 	// the WAF, and the WAF serves.
 	conditionWAFReady = "WAFReady"
@@ -462,7 +466,12 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 			// and the forge exclusions in Detect mode.
 			Optional: new(true),
 		}}},
-		corev1.Volume{Name: wafTmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		// Bounded, so that many slow uploads, each buffered up to the
+		// body limit, can't fill the node's ephemeral storage: past it the
+		// kubelet evicts this pod alone.
+		corev1.Volume{Name: wafTmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+			SizeLimit: new(resource.MustParse(wafTmpSize)),
+		}}},
 	)
 }
 
