@@ -19,10 +19,12 @@ package controller
 import (
 	"context"
 	"net/http"
+	"time"
 
 	g "code.gitea.io/sdk/gitea"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 
@@ -35,7 +37,12 @@ var _ = Describe("Org Gitea calls", func() {
 	const (
 		teamsSearch = "GET /api/v1/orgs/acme/teams/search"
 		members     = "GET /api/v1/teams/7/members"
+		addAlice    = "PUT /api/v1/teams/7/members/alice"
+		isAlice     = "GET /api/v1/teams/7/members/alice"
+		alice       = "alice"
 	)
+	// invitePending is Forgejo's answer to adding someone it already invited.
+	invitePending := fakeResponse{http.StatusConflict, nil}
 	var recorder *events.FakeRecorder
 
 	reconcilerFor := func(f *fakeGitea) *orgSync {
@@ -71,9 +78,9 @@ var _ = Describe("Org Gitea calls", func() {
 
 			org := orgWithTeams()
 			org.Status.Teams = []string{"stale"}
-			problems, err := reconcilerFor(f).reconcileTeams(ctx, org, nil)
+			report, err := reconcilerFor(f).reconcileTeams(ctx, org, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
+			Expect(report).To(BeZero())
 
 			w := f.writes()
 			Expect(w).To(HaveLen(1))
@@ -85,11 +92,11 @@ var _ = Describe("Org Gitea calls", func() {
 		It("manages a declared team that already existed", func() {
 			f := newFakeGitea(map[string]fakeResponse{
 				teamsSearch: teamList(devsInGitea, &g.Team{ID: 3, Name: "made-by-hand"}),
-				members:     userList("alice"),
+				members:     userList(alice),
 			})
 			defer f.Close()
 
-			org := orgWithTeams(devs("alice"))
+			org := orgWithTeams(devs(alice))
 			_, err := reconcilerFor(f).reconcileTeams(ctx, org, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(f.writes()).To(BeEmpty())
@@ -98,34 +105,35 @@ var _ = Describe("Org Gitea calls", func() {
 
 		It("creates a missing team and adds its members", func() {
 			f := newFakeGitea(map[string]fakeResponse{
-				teamsSearch:                         teamList(),
-				"POST /api/v1/orgs/acme/teams":      {http.StatusCreated, devsInGitea},
-				members:                             userList(),
-				"PUT /api/v1/teams/7/members/alice": {http.StatusNoContent, nil},
+				teamsSearch:                    teamList(),
+				"POST /api/v1/orgs/acme/teams": {http.StatusCreated, devsInGitea},
+				members:                        userList(),
+				addAlice:                       {http.StatusNoContent, nil},
+				isAlice:                        {http.StatusOK, g.User{UserName: alice}},
 			})
 			defer f.Close()
 
-			problems, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs("alice")), nil)
+			report, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice)), nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
+			Expect(report).To(BeZero())
 
 			w := f.writes()
 			Expect(w).To(HaveLen(2))
 			Expect(w[0].route).To(Equal("POST /api/v1/orgs/acme/teams"))
 			Expect(w[0].body).To(HaveKeyWithValue("permission", "write"))
-			Expect(w[1].route).To(Equal("PUT /api/v1/teams/7/members/alice"))
+			Expect(w[1].route).To(Equal(addAlice))
 		})
 
 		It("leaves a team that already matches the spec alone", func() {
 			f := newFakeGitea(map[string]fakeResponse{
 				teamsSearch: teamList(devsInGitea),
-				members:     userList("alice"),
+				members:     userList(alice),
 			})
 			defer f.Close()
 
-			problems, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs("alice")), nil)
+			report, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice)), nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(BeEmpty())
+			Expect(report).To(BeZero())
 			Expect(f.writes()).To(BeEmpty())
 		})
 
@@ -148,18 +156,20 @@ var _ = Describe("Org Gitea calls", func() {
 
 		It("reports members that don't exist in Gitea instead of failing", func() {
 			f := newFakeGitea(map[string]fakeResponse{
-				teamsSearch:                         teamList(devsInGitea),
-				members:                             userList("bob"),
-				"PUT /api/v1/teams/7/members/alice": {http.StatusNoContent, nil},
+				teamsSearch: teamList(devsInGitea),
+				members:     userList("bob"),
+				addAlice:    {http.StatusNoContent, nil},
+				isAlice:     {http.StatusOK, g.User{UserName: alice}},
 				// "ghost" has no route, so the fake answers 404 like Gitea does
 				// for an unknown user.
 				"DELETE /api/v1/teams/7/members/bob": {http.StatusNoContent, nil},
 			})
 			defer f.Close()
 
-			problems, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs("alice", "ghost")), nil)
+			report, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice, "ghost")), nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(problems).To(ConsistOf(`team "devs": user "ghost" does not exist in Gitea`))
+			Expect(report.missing).To(ConsistOf(`team "devs": user "ghost" does not exist in Gitea`))
+			Expect(report.invited).To(BeEmpty())
 
 			writes := f.writes()
 			routes := make([]string, 0, len(writes))
@@ -167,23 +177,82 @@ var _ = Describe("Org Gitea calls", func() {
 				routes = append(routes, w.route)
 			}
 			Expect(routes).To(ConsistOf(
-				"PUT /api/v1/teams/7/members/alice",
+				addAlice,
 				"PUT /api/v1/teams/7/members/ghost",
 				"DELETE /api/v1/teams/7/members/bob",
 			))
 			Expect(recorder.Events).To(Receive(And(ContainSubstring("MembersUpdated"), ContainSubstring("added [alice], removed [bob]"))))
 		})
 
-		It("fails on Gitea errors other than a missing user", func() {
+		// Forgejo's [service] ADD_MEMBERS_BY_INVITATIONS answers 204 but
+		// only invites someone who isn't in the org yet.
+		It("reports a member Forgejo invited instead of adding", func() {
 			f := newFakeGitea(map[string]fakeResponse{
-				teamsSearch:                         teamList(devsInGitea),
-				members:                             userList(),
-				"PUT /api/v1/teams/7/members/alice": {http.StatusInternalServerError, map[string]string{"message": "boom"}},
+				teamsSearch: teamList(devsInGitea),
+				members:     userList(),
+				addAlice:    {http.StatusNoContent, nil},
+				// No GET route for alice: she isn't a member.
 			})
 			defer f.Close()
 
-			_, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs("alice")), nil)
+			report, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice)), nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(report.missing).To(BeEmpty())
+			Expect(report.invited).To(ConsistOf(`team "devs": user "alice" is invited and joins once they accept`))
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("MembersInvited"), ContainSubstring("invited [alice]"))))
+			Expect(recorder.Events).NotTo(Receive())
+		})
+
+		It("waits on a pending invitation instead of failing on Forgejo's 409", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				teamsSearch: teamList(devsInGitea),
+				members:     userList(),
+				addAlice:    invitePending,
+			})
+			defer f.Close()
+
+			report, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice)), nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(report.invited).To(ConsistOf(`team "devs": user "alice" is invited and joins once they accept`))
+			// The invitation went out on an earlier reconcile.
+			Expect(recorder.Events).NotTo(Receive())
+		})
+
+		It("fails on Gitea errors other than a missing user", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				teamsSearch: teamList(devsInGitea),
+				members:     userList(),
+				addAlice:    {http.StatusInternalServerError, map[string]string{"message": "boom"}},
+			})
+			defer f.Close()
+
+			_, err := reconcilerFor(f).reconcileTeams(ctx, orgWithTeams(devs(alice)), nil)
 			Expect(err).To(MatchError(ContainSubstring(`team "devs": adding "alice"`)))
+		})
+	})
+
+	Describe("syncTeams", func() {
+		It("leaves TeamsSynced False, without a warning, while an invitation is pending", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				teamsSearch: teamList(devsInGitea),
+				members:     userList(),
+				addAlice:    invitePending,
+			})
+			defer f.Close()
+
+			s := reconcilerFor(f)
+			s.Client = k8sClient
+			org := orgWithTeams(devs(alice))
+			res, err := s.syncTeams(ctx, s, org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(time.Minute))
+
+			c := meta.FindStatusCondition(org.Status.Conditions, conditionTeamsSynced)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			Expect(c.Reason).To(Equal("MembersInvited"))
+			Expect(c.Message).To(ContainSubstring(`user "alice" is invited`))
+			Expect(recorder.Events).NotTo(Receive())
 		})
 	})
 

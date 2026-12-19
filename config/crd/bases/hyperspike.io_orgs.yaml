@@ -547,7 +547,9 @@ spec:
                   the org exists and matches the spec; "TeamsSynced" is True once every
                   team and its members are applied. A team member that doesn't exist in
                   Gitea leaves TeamsSynced False with reason MemberNotFound until the
-                  user is created.
+                  user is created, and one Forgejo invited rather than added, under
+                  [service] ADD_MEMBERS_BY_INVITATIONS, with reason MembersInvited until
+                  they accept.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

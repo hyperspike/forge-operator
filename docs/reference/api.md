@@ -1229,7 +1229,7 @@ _Appears in:_
 | `teams` _string array_ | teams the operator manages: the ones spec.teams declares, including<br />any that already existed in the forge. A team is deleted once the spec<br />drops it; teams created in the forge are left alone. |  | MaxItems: 256 <br />items:MaxLength: 255 <br />Optional: \{\} <br /> |
 | `webhooks` _[WebhookStatus](#webhookstatus) array_ | webhooks the operator created. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the state of the org in Gitea. "Ready" is True once<br />the org exists and matches the spec; "TeamsSynced" is True once every<br />team and its members are applied. A team member that doesn't exist in<br />Gitea leaves TeamsSynced False with reason MemberNotFound until the<br />user is created. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the state of the org in Gitea. "Ready" is True once<br />the org exists and matches the spec; "TeamsSynced" is True once every<br />team and its members are applied. A team member that doesn't exist in<br />Gitea leaves TeamsSynced False with reason MemberNotFound until the<br />user is created, and one Forgejo invited rather than added, under<br />[service] ADD_MEMBERS_BY_INVITATIONS, with reason MembersInvited until<br />they accept. |  | Optional: \{\} <br /> |
 
 
 #### PostgresSpec
