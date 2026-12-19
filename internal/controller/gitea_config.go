@@ -343,6 +343,13 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 				// back once their config applies.
 				continue
 			}
+			if section == securitySection && slices.Contains(wafSecurityKeys, strings.ToUpper(k)) {
+				// These can be the WAF Deployment's leftovers, trusting the
+				// pod CIDR after spec.waf left Deployment placement; while
+				// it is there, sections has them fresh. The user's own come
+				// back once their config applies.
+				continue
+			}
 			settings = append(settings, configSetting{section: section, key: k, value: v})
 		}
 	}
