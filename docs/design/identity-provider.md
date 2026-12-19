@@ -1,6 +1,6 @@
 # Design: managed Keycloak and authentik clients, and deprovisioning
 
-Status: proposed
+Status: proposed ([#909](https://github.com/hyperspike/forge-operator/issues/909), [#910](https://github.com/hyperspike/forge-operator/issues/910), [#911](https://github.com/hyperspike/forge-operator/issues/911); spike [#908](https://github.com/hyperspike/forge-operator/issues/908))
 
 ## Summary
 

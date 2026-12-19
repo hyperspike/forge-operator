@@ -1,6 +1,6 @@
 # Design: a Coraza web application firewall for the forge
 
-Status: proposed
+Status: proposed ([#912](https://github.com/hyperspike/forge-operator/issues/912), [#913](https://github.com/hyperspike/forge-operator/issues/913), [#914](https://github.com/hyperspike/forge-operator/issues/914))
 
 ## Summary
 
