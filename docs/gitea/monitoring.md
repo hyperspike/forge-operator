@@ -171,7 +171,7 @@ Both need the operator's metrics scraped as well as each Forge's
 | `ForgeObjectKeyRotationFailing` | The access key failed to rotate more than once in three hours. |
 | `ForgeObjectKeyStale` | The access key is over 8 days old, a day past its rotation. |
 | `ForgeRunnerJobsQueued` | Jobs have waited 15 minutes for an Ephemeral Runner. |
-| `ForgeWAFBlockingMore` | The [WAF](waf.md) has blocked over 5% of a busy forge's requests for 15 minutes. |
+| `ForgeWAFBlockingMore` | The [WAF](waf.md) has blocked, or flagged in Detect mode, over 5% of a busy forge's requests for 15 minutes. |
 | `ForgeWAFRulesReloadFailing` | The WAF couldn't load a rule set in the past 30 minutes. |
 | `ForgeAnvilRestartFailed` | anvil couldn't restart the forge after changing a login source. |
 | `ForgeAnvilAdminSyncFailing` | Every admin account check has failed for 15 minutes. |

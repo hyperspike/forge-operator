@@ -163,13 +163,18 @@ tests:
           No manager replica has been the leader, or been scraped, for 10
           minutes, so nothing is reconciled. Check the manager pods, their
           access to Leases, and the operator's ServiceMonitor.
-# A busy forge whose WAF blocks 10% of requests, a quiet one blocking all of
-# its few, and a WAF whose rules failed to load once.
+# A busy forge whose WAF blocks 10% of requests, one in Detect mode flagging
+# 10%, a quiet one blocking all of its few, and a WAF whose rules failed to
+# load once.
 - interval: 1m
   input_series:
   - series: forge_waf_requests_total{namespace="a",forge="busy",pod="busy-0",action="pass"}
     values: 0+54x60
   - series: forge_waf_requests_total{namespace="a",forge="busy",pod="busy-0",action="block"}
+    values: 0+6x60
+  - series: forge_waf_requests_total{namespace="a",forge="trial",pod="trial-0",action="pass"}
+    values: 0+54x60
+  - series: forge_waf_requests_total{namespace="a",forge="trial",pod="trial-0",action="detect"}
     values: 0+6x60
   - series: forge_waf_requests_total{namespace="a",forge="quiet",pod="quiet-0",action="block"}
     values: 0+1x60
@@ -183,12 +188,20 @@ tests:
     exp_alerts:
     - exp_labels: {namespace: a, forge: busy, severity: warning}
       exp_annotations:
-        summary: The WAF of Forge a/busy blocks 10% of requests.
+        summary: The WAF of Forge a/busy blocks or flags 10% of requests.
         description: >-
-          More than 5% of requests have been blocked for 15 minutes. The WAF's
-          audit log (kubectl logs -n a busy-0 -c waf) names the rules: many
-          clients hitting one route is likely a false positive to exclude, one
-          client trying many is an attack.
+          More than 5% of requests have been blocked, or flagged in Detect mode,
+          for 15 minutes. The WAF's audit log (kubectl logs -n a busy-0 -c waf)
+          names the rules: many clients hitting one route is likely a false
+          positive to exclude, one client trying many is an attack.
+    - exp_labels: {namespace: a, forge: trial, severity: warning}
+      exp_annotations:
+        summary: The WAF of Forge a/trial blocks or flags 10% of requests.
+        description: >-
+          More than 5% of requests have been blocked, or flagged in Detect mode,
+          for 15 minutes. The WAF's audit log (kubectl logs -n a trial-0 -c waf)
+          names the rules: many clients hitting one route is likely a false
+          positive to exclude, one client trying many is an attack.
   - eval_time: 5m
     alertname: ForgeWAFRulesReloadFailing
   - eval_time: 15m
