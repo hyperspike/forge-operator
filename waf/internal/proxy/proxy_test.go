@@ -363,6 +363,19 @@ func TestForwarding(t *testing.T) {
 	}
 }
 
+func TestUntrustedPeerCantSetRealIP(t *testing.T) {
+	f := newFixture(t, block(1), rules.Set{})
+	req := httptest.NewRequest(http.MethodGet, "http://git.example.com/alice/demo", nil)
+	req.RemoteAddr = "203.0.113.7:41000" // a client reaching the WAF directly
+	req.Header.Set("X-Real-IP", "198.51.100.4")
+	if rec := f.serve(req); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if v := f.upstream.last(t).header.Get("X-Real-IP"); v != "203.0.113.7" {
+		t.Errorf("X-Real-IP = %q, want the peer", v)
+	}
+}
+
 func TestClientIP(t *testing.T) {
 	trusted := TrustedProxies{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("127.0.0.1/32")}
 	for _, c := range []struct {

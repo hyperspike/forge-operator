@@ -69,7 +69,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		engine:   cfg.Engine,
 		metrics:  cfg.Metrics,
 		trusted:  cfg.TrustedProxies,
-		upstream: upstreamProxy(cfg.Upstream, cfg.Transport),
+		upstream: upstreamProxy(cfg.Upstream, cfg.Transport, cfg.TrustedProxies),
 		audit:    audit,
 	}
 }
@@ -77,10 +77,13 @@ func NewHandler(cfg HandlerConfig) *Handler {
 type peerKey struct{}
 
 // upstreamProxy forwards to upstream as a transparent hop: the Host, and
-// the X-Real-IP, X-Forwarded-Host and X-Forwarded-Proto an ingress
-// controller set, reach the forge as the client's request had them, and
-// the WAF appends its peer to X-Forwarded-For, as a proxy does.
-func upstreamProxy(upstream *url.URL, transport http.RoundTripper) http.Handler {
+// the X-Forwarded-Host and X-Forwarded-Proto an ingress controller set,
+// reach the forge as the client's request had them, and the WAF appends
+// its peer to X-Forwarded-For, as a proxy does. X-Real-IP is kept only
+// from a trusted proxy; from any other peer it is replaced with the peer,
+// since the forge and Anubis trust the WAF and read it before
+// X-Forwarded-For.
+func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted TrustedProxies) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(upstream)
@@ -101,6 +104,9 @@ func upstreamProxy(upstream *url.URL, transport http.RoundTripper) http.Handler 
 			}
 			if xff != "" {
 				pr.Out.Header.Set("X-Forwarded-For", xff)
+			}
+			if a, err := netip.ParseAddr(peer); err == nil && !trusted.trusts(a) {
+				pr.Out.Header.Set("X-Real-IP", a.Unmap().String())
 			}
 			for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
 				if v, ok := pr.In.Header[h]; ok {
