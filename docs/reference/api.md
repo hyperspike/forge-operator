@@ -425,6 +425,7 @@ _Appears in:_
 - [GatewaySpec](#gatewayspec)
 - [IngressSpec](#ingressspec)
 - [WoodpeckerGRPC](#woodpeckergrpc)
+- [WoodpeckerGateway](#woodpeckergateway)
 - [WoodpeckerIngress](#woodpeckeringress)
 
 | Field | Description | Default | Validation |
@@ -2098,6 +2099,25 @@ _Appears in:_
 | `annotations` _object (keys:string, values:string)_ | annotations added to the Ingress. |  | Optional: \{\} <br /> |
 
 
+#### WoodpeckerGateway
+
+
+
+WoodpeckerGateway is the HTTPRoute for a Woodpecker server's web UI and
+API.
+
+
+
+_Appears in:_
+- [WoodpeckerSpec](#woodpeckerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `parentRefs` _ParentReference array_ | parentRefs are the Gateways, or their listeners (sectionName), the<br />HTTPRoute attaches to. A Gateway in another namespace must allow<br />routes from this one. |  | MaxItems: 32 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `annotations` _object (keys:string, values:string)_ | annotations added to the HTTPRoute. |  | Optional: \{\} <br /> |
+| `certificate` _[CertificateIssuerSpec](#certificateissuerspec)_ | certificate requests a cert-manager Certificate for url's host into<br />the Secret <name>-gateway-tls when url is https. Reference it from<br />the listener (certificateRefs); for Gateways in other namespaces the<br />operator creates a ReferenceGrant allowing it. Unset, the listener's<br />certificate is yours to provide. The issuer defaults to the Gitea's. |  | Optional: \{\} <br /> |
+
+
 #### WoodpeckerIngress
 
 
@@ -2191,7 +2211,8 @@ _Appears in:_
 | `image` _string_ | image of the Woodpecker server. Defaults to the release the operator<br />is tested with. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 | `admins` _string array_ | admins are forge logins that are made Woodpecker admins when they<br />sign in. Woodpecker only grants admin this way; removing a login<br />doesn't take it away. |  | MaxItems: 64 <br />items:MaxLength: 255 <br />items:MinLength: 1 <br />Optional: \{\} <br /> |
 | `open` _boolean_ | open lets any forge user sign in and register, or with org, any of<br />its members. Closed, only users who already signed in and admins can. |  | Optional: \{\} <br /> |
-| `ingress` _[WoodpeckerIngress](#woodpeckeringress)_ | ingress exposes the server's web UI and API at url's host. Unset, no<br />Ingress is created; expose the <name> Service's http port yourself. |  | Optional: \{\} <br /> |
+| `ingress` _[WoodpeckerIngress](#woodpeckeringress)_ | ingress exposes the server's web UI and API at url's host. Unset,<br />and without gateway, expose the <name> Service's http port yourself. |  | Optional: \{\} <br /> |
+| `gateway` _[WoodpeckerGateway](#woodpeckergateway)_ | gateway exposes the server's web UI and API at url's host through an<br />HTTPRoute attached to Gateways that already exist, the alternative to<br />ingress. TLS terminates on the Gateways' listener. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the server container. |  | Optional: \{\} <br /> |
 | `grpc` _[WoodpeckerGRPC](#woodpeckergrpc)_ | grpc exposes the server's gRPC port, which agents connect to, outside<br />the cluster at host, port 443, over TLS, for agents in other<br />clusters. The server speaks plain gRPC, so TLS terminates on the<br />Ingress or the Gateway. Unset, agents reach it only in the cluster. |  | Optional: \{\} <br /> |
 
@@ -2210,7 +2231,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the server's state. "Ready" is True once its<br />OAuth2 application, database and Deployment are in place and the<br />server is available. With spec.grpc, "GRPCReady" is True once the<br />Ingress is in place, or the Gateways accepted the GRPCRoute, and the<br />certificate, if requested, is issued. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the server's state. "Ready" is True once its<br />OAuth2 application, database and Deployment are in place and the<br />server is available. With spec.gateway, "GatewayReady" is True once<br />the Gateways accepted the HTTPRoute and the certificate, if<br />requested, is issued. With spec.grpc, "GRPCReady" is True once the<br />Ingress is in place, or the Gateways accepted the GRPCRoute, and the<br />certificate, if requested, is issued. |  | Optional: \{\} <br /> |
 | `url` _string_ | url is the server's public URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `grpcAddress` _string_ | grpcAddress is the in-cluster host:port agents connect to. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
 | `externalGRPCAddress` _string_ | externalGRPCAddress is the host:port agents outside the cluster<br />connect to, over TLS, when spec.grpc is set. |  | MaxLength: 512 <br />Optional: \{\} <br /> |

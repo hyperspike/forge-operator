@@ -149,24 +149,9 @@ func (r *WoodpeckerReconciler) upsertWoodpeckerGRPC(ctx context.Context, wp *hyp
 	ready := &gatewayReadiness{}
 	api := detectGatewayAPI(r.RESTMapper())
 
-	if g.Certificate == nil {
-		if err := r.deleteOwned(ctx, wp, cert); err != nil {
-			return err
-		}
-	} else if !api.Certificate {
-		ready.missing("spec.grpc.certificate is set but cert-manager's Certificate CRD is not installed")
-	} else {
-		spec := publicCertificateSpec(git, g.Certificate, g.Host, certKey.Name)
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cert, func() error {
-			cert.Labels = woodpeckerLabels(wp.Name)
-			cert.Spec = spec
-			return controllerutil.SetControllerReference(wp, cert, r.Scheme)
-		}); err != nil {
-			return fmt.Errorf("gRPC certificate: %w", err)
-		}
-		if !certificateReady(cert) {
-			ready.pending("CertificatePending", fmt.Sprintf("waiting for cert-manager to issue Certificate %s", cert.Name))
-		}
+	if err := r.reconcileWoodpeckerCertificate(ctx, wp, git, "spec.grpc.certificate", g.Certificate, g.Host,
+		cert, api, ready); err != nil {
+		return err
 	}
 
 	if g.Ingress != nil {
@@ -182,7 +167,7 @@ func (r *WoodpeckerReconciler) upsertWoodpeckerGRPC(ctx context.Context, wp *hyp
 		}); err != nil {
 			return fmt.Errorf("gRPC ingress: %w", err)
 		}
-		r.setGRPCCondition(wp, ready, "the Ingress serves "+wp.Status.ExternalGRPCAddress)
+		r.setRouteCondition(wp, conditionGRPCReady, ready, "the Ingress serves "+wp.Status.ExternalGRPCAddress)
 		return nil
 	}
 
@@ -191,10 +176,11 @@ func (r *WoodpeckerReconciler) upsertWoodpeckerGRPC(ctx context.Context, wp *hyp
 	}
 	if !api.GRPCRoute {
 		ready.missing("spec.grpc.gateway is set but the Gateway API GRPCRoute CRD (gateway.networking.k8s.io/v1) is not installed")
-		r.setGRPCCondition(wp, ready, "")
+		r.setRouteCondition(wp, conditionGRPCReady, ready, "")
 		return nil
 	}
-	if err := r.reconcileGRPCReferenceGrant(ctx, wp, api, certKey, ready); err != nil {
+	if err := r.reconcileWoodpeckerReferenceGrant(ctx, wp, api, g.Gateway.ParentRefs,
+		g.Certificate != nil, certKey, ready); err != nil {
 		return err
 	}
 	spec := woodpeckerGRPCRouteSpec(wp)
@@ -210,16 +196,46 @@ func (r *WoodpeckerReconciler) upsertWoodpeckerGRPC(ctx context.Context, wp *hyp
 		generation: route.Generation, parents: route.Spec.ParentRefs, status: route.Status.RouteStatus}}); status != metav1.ConditionTrue {
 		ready.pending(reason, message)
 	}
-	r.setGRPCCondition(wp, ready, "the Gateways accepted the GRPCRoute for "+wp.Status.ExternalGRPCAddress)
+	r.setRouteCondition(wp, conditionGRPCReady, ready, "the Gateways accepted the GRPCRoute for "+wp.Status.ExternalGRPCAddress)
 	return nil
 }
 
-// reconcileGRPCReferenceGrant lets Gateways in other namespaces read the
-// certificate the operator requested, and removes the grant otherwise.
-func (r *WoodpeckerReconciler) reconcileGRPCReferenceGrant(ctx context.Context, wp *hyperv1.Woodpecker,
-	api gatewayAPI, certKey types.NamespacedName, ready *gatewayReadiness) error {
-	grant, needed := secretReferenceGrantSpec(wp.Spec.GRPC.Gateway.ParentRefs, wp.Namespace, certKey.Name)
-	needed = needed && wp.Spec.GRPC.Certificate != nil
+// reconcileWoodpeckerCertificate keeps the Certificate the field asks for
+// host into cert's Secret, or deletes it when c is nil, and reports on its
+// issue in ready.
+func (r *WoodpeckerReconciler) reconcileWoodpeckerCertificate(ctx context.Context, wp *hyperv1.Woodpecker,
+	git *hyperv1.Forge, field string, c *hyperv1.CertificateIssuerSpec, host string,
+	cert *certv1.Certificate, api gatewayAPI, ready *gatewayReadiness) error {
+	switch {
+	case c == nil:
+		return r.deleteOwned(ctx, wp, cert)
+	case !api.Certificate:
+		ready.missing(field + " is set but cert-manager's Certificate CRD is not installed")
+		return nil
+	}
+	spec := publicCertificateSpec(git, c, host, cert.Name)
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cert, func() error {
+		cert.Labels = woodpeckerLabels(wp.Name)
+		cert.Spec = spec
+		return controllerutil.SetControllerReference(wp, cert, r.Scheme)
+	}); err != nil {
+		return fmt.Errorf("certificate %s: %w", cert.Name, err)
+	}
+	if !certificateReady(cert) {
+		ready.pending("CertificatePending", fmt.Sprintf("waiting for cert-manager to issue Certificate %s", cert.Name))
+	}
+	return nil
+}
+
+// reconcileWoodpeckerReferenceGrant lets the Gateways in parentRefs outside
+// the Woodpecker's namespace read the certificate the operator requested
+// into certKey, and removes the grant when there is none or no Gateway
+// needs it.
+func (r *WoodpeckerReconciler) reconcileWoodpeckerReferenceGrant(ctx context.Context, wp *hyperv1.Woodpecker,
+	api gatewayAPI, parentRefs []gwv1.ParentReference, requested bool, certKey types.NamespacedName,
+	ready *gatewayReadiness) error {
+	grant, needed := secretReferenceGrantSpec(parentRefs, wp.Namespace, certKey.Name)
+	needed = needed && requested
 	switch {
 	case !needed:
 		return r.deleteOwned(ctx, wp, newReferenceGrant(gatewayV1, certKey), newReferenceGrant(gatewayV1beta1, certKey))
@@ -244,16 +260,18 @@ func (r *WoodpeckerReconciler) reconcileGRPCReferenceGrant(ctx context.Context, 
 	return nil
 }
 
-// setGRPCCondition sets GRPCReady from ready, with okMessage once nothing
-// is missing or pending, and records an event when it changes.
-func (r *WoodpeckerReconciler) setGRPCCondition(wp *hyperv1.Woodpecker, ready *gatewayReadiness, okMessage string) {
+// setRouteCondition sets the condition conditionType (GRPCReady or
+// GatewayReady) from ready, with okMessage once nothing is missing or
+// pending, and records an event when it changes.
+func (r *WoodpeckerReconciler) setRouteCondition(wp *hyperv1.Woodpecker, conditionType string,
+	ready *gatewayReadiness, okMessage string) {
 	status, reason, message := ready.condition()
 	if status == metav1.ConditionTrue {
 		reason, message = reasonSynced, okMessage
 	}
 	// Compare before marking: the condition found points into the slice
 	// that markCondition updates in place.
-	prev := meta.FindStatusCondition(wp.Status.Conditions, conditionGRPCReady)
+	prev := meta.FindStatusCondition(wp.Status.Conditions, conditionType)
 	if prev == nil || prev.Status != status || prev.Reason != reason {
 		kind := corev1.EventTypeNormal
 		if status != metav1.ConditionTrue {
@@ -261,5 +279,5 @@ func (r *WoodpeckerReconciler) setGRPCCondition(wp *hyperv1.Woodpecker, ready *g
 		}
 		r.Recorder.Eventf(wp, nil, kind, reason, "Reconcile", "%s", message)
 	}
-	markCondition(wp, &wp.Status.Conditions, conditionGRPCReady, status, reason, message)
+	markCondition(wp, &wp.Status.Conditions, conditionType, status, reason, message)
 }

@@ -26,6 +26,7 @@ import (
 // WoodpeckerSpec is the desired state of a Woodpecker CI server.
 // +kubebuilder:validation:XValidation:rule="has(self.instance) != has(self.org)",message="set exactly one of instance and org"
 // +kubebuilder:validation:XValidation:rule="!has(self.grpc) || self.url.split('/')[2].split(':')[0].lowerAscii() != self.grpc.host",message="grpc.host must differ from url's host"
+// +kubebuilder:validation:XValidation:rule="!(has(self.ingress) && has(self.gateway))",message="set at most one of ingress and gateway"
 type WoodpeckerSpec struct {
 	// instance is the Gitea whose users sign in to Woodpecker and whose
 	// repositories it builds. It must be one the operator deploys, with the
@@ -71,10 +72,16 @@ type WoodpeckerSpec struct {
 	// +optional
 	Open bool `json:"open,omitempty"`
 
-	// ingress exposes the server's web UI and API at url's host. Unset, no
-	// Ingress is created; expose the <name> Service's http port yourself.
+	// ingress exposes the server's web UI and API at url's host. Unset,
+	// and without gateway, expose the <name> Service's http port yourself.
 	// +optional
 	Ingress *WoodpeckerIngress `json:"ingress,omitempty"`
+
+	// gateway exposes the server's web UI and API at url's host through an
+	// HTTPRoute attached to Gateways that already exist, the alternative to
+	// ingress. TLS terminates on the Gateways' listener.
+	// +optional
+	Gateway *WoodpeckerGateway `json:"gateway,omitempty"`
 
 	// resources for the server container.
 	// +optional
@@ -176,6 +183,31 @@ type WoodpeckerIngress struct {
 	Certificate *CertificateIssuerSpec `json:"certificate,omitempty"`
 }
 
+// WoodpeckerGateway is the HTTPRoute for a Woodpecker server's web UI and
+// API.
+type WoodpeckerGateway struct {
+	// parentRefs are the Gateways, or their listeners (sectionName), the
+	// HTTPRoute attaches to. A Gateway in another namespace must allow
+	// routes from this one.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +required
+	ParentRefs []gwv1.ParentReference `json:"parentRefs"`
+
+	// annotations added to the HTTPRoute.
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// certificate requests a cert-manager Certificate for url's host into
+	// the Secret <name>-gateway-tls when url is https. Reference it from
+	// the listener (certificateRefs); for Gateways in other namespaces the
+	// operator creates a ReferenceGrant allowing it. Unset, the listener's
+	// certificate is yours to provide. The issuer defaults to the Gitea's.
+	// +optional
+	Certificate *CertificateIssuerSpec `json:"certificate,omitempty"`
+}
+
 // WoodpeckerStatus is the observed state of a Woodpecker server.
 type WoodpeckerStatus struct {
 	// observedGeneration is the metadata.generation the controller last
@@ -186,7 +218,9 @@ type WoodpeckerStatus struct {
 
 	// conditions report the server's state. "Ready" is True once its
 	// OAuth2 application, database and Deployment are in place and the
-	// server is available. With spec.grpc, "GRPCReady" is True once the
+	// server is available. With spec.gateway, "GatewayReady" is True once
+	// the Gateways accepted the HTTPRoute and the certificate, if
+	// requested, is issued. With spec.grpc, "GRPCReady" is True once the
 	// Ingress is in place, or the Gateways accepted the GRPCRoute, and the
 	// certificate, if requested, is issued.
 	// +listType=map

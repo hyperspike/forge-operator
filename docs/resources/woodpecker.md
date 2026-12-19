@@ -21,6 +21,10 @@ spec:
   ingress:
     className: nginx
     certificate: {}            # cert-manager Certificate, issuer from the Gitea
+  # gateway:                   # or an HTTPRoute on existing Gateways; see below
+  #   parentRefs:
+  #   - {name: public, namespace: gateways, sectionName: https}
+  #   certificate: {}
 ---
 apiVersion: hyperspike.io/v1
 kind: WoodpeckerAgent
@@ -74,6 +78,7 @@ For a `Woodpecker` named `ci`:
 | Secret `ci-agent` | Woodpecker's namespace | the shared agent secret (`status.agentSecretName`) |
 | Deployment, Service `ci` | Woodpecker's namespace | the server: `http` on 80, `grpc` on 9000 (`status.grpcAddress`) |
 | Ingress `ci`, Certificate `ci-ingress-tls` | Woodpecker's namespace | with `spec.ingress` |
+| HTTPRoute `ci`, Certificate and ReferenceGrant `ci-gateway-tls` | Woodpecker's namespace | with `spec.gateway` |
 
 The server reads every credential from a mounted file (`*_FILE`
 settings), never from its environment. It reaches Gitea through the
@@ -185,6 +190,41 @@ spec:
 An agent token belongs to one agent, so `replicas` is at most 1 with
 `server`; create one `WoodpeckerAgent` per token.
 
+### Exposing the web UI through a Gateway
+
+On a cluster that uses the Gateway API, `spec.gateway` replaces
+`spec.ingress` (set at most one): the operator creates the HTTPRoute
+`<name>` for `url`'s host to the Service's `http` port, attached to
+Gateways that already exist.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Woodpecker
+metadata:
+  name: ci
+spec:
+  url: https://ci.example.com
+  gateway:
+    parentRefs:
+    - {name: public, namespace: gateways, sectionName: https}
+    annotations: {}              # added to the HTTPRoute
+    certificate:
+      issuer: letsencrypt        # defaults to the Gitea's issuer
+```
+
+TLS terminates on the listener. With `certificate` and an https `url`,
+cert-manager writes `<name>-gateway-tls`: reference it from the listener's
+`certificateRefs`. For Gateways in other namespaces the operator creates a
+ReferenceGrant letting them read it, and those Gateways must allow routes
+from the Woodpecker's namespace. Without `certificate`, the listener's
+certificate is yours to provide.
+
+The `GatewayReady` condition is True once the Gateways accepted the
+HTTPRoute and the certificate is issued. It is False, naming what is
+missing, when the HTTPRoute, ReferenceGrant or cert-manager Certificate CRD
+isn't installed. Agents' gRPC is separate: expose it with `spec.grpc`
+below, whose `gateway` takes the same `parentRefs`.
+
 ### Exposing the server's gRPC port
 
 The server speaks plain gRPC on port 9000 of its Service, reachable only
@@ -232,7 +272,7 @@ Gateways accepted the GRPCRoute, and the certificate is issued.
 `Woodpecker`'s `Ready` is True once the OAuth2 application, database and
 Deployment are in place and the server is available; `status.url`,
 `status.grpcAddress`, `status.externalGRPCAddress` and `status.database`
-say where things are; with `spec.grpc`, `GRPCReady` reports on its
-exposure.
+say where things are; with `spec.gateway`, `GatewayReady` reports on the
+HTTPRoute, and with `spec.grpc`, `GRPCReady` on the gRPC port's exposure.
 `WoodpeckerAgent`'s `Ready` is True once its secret, RBAC and StatefulSet
 are in place; `status.server` is the address the agents connect to.
