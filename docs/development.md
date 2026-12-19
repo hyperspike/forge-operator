@@ -96,19 +96,33 @@ It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
 - a User, Org and Repo are created and the user's token lands in its Secret
 - anvil adds an `Auth` login source, and restarts the forge when the
   source's scopes change
+- an AI agent works as in [AI agents](gitea/agents.md) (label `agent`),
+  with a stand-in for the agent CLI and the model gateway. A bot `User`,
+  an agent `Runner` on one org and an ordinary `Runner` on another are
+  set up. An issue labelled `agent` becomes a pull request from the bot,
+  opened by a job pod with the agent's deadline, and RuntimeClass if one
+  is set. Before it works, the job checks that it can reach the gateway
+  and not a decoy Service, the Kubernetes API or the internet. The pull
+  request's CI waits for approval and never runs on the ordinary runner.
 
-A run takes about 15–30 minutes. That is too heavy for CI's runners, so CI
+A run takes about 15–30 minutes, longer with the agent specs, whose job
+image is large. That is too heavy for CI's runners, so CI
 doesn't run it. It is run by hand, and at least once before every release.
 
 ```sh
 make test-e2e                    # both forges
 make test-e2e E2E_FOCUS=forgejo  # one of them: gitea or forgejo
 make test-e2e E2E_KEEP=1         # leave the e2e-gitea and e2e-forgejo namespaces
+make test-e2e E2E_FOCUS='!agent' # skip the agent specs
 ```
 
 The suite creates and deletes namespaces, so it refuses any kubeconfig
 context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
 `E2E_GITEA_IMAGE` and `E2E_FORGEJO_IMAGE` pick the forge images.
+`E2E_AGENT_IMAGE` picks the agent job image, which needs bash, git, curl
+and jq (default `ghcr.io/catthehacker/ubuntu:act-24.04`), and
+`E2E_RUNTIME_CLASS` names a RuntimeClass for the agent Runner, such as
+gVisor's, which the cluster must already have.
 
 ## Releasing
 

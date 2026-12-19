@@ -37,6 +37,7 @@ const (
 	orgs     = "orgs.hyperspike.io"
 	repos    = "repos.hyperspike.io"
 	auths    = "auths.hyperspike.io"
+	runners  = "runners.hyperspike.io"
 	forgeObj = forges + "/" + forgeName
 	authObj  = auths + "/github"
 )
@@ -147,7 +148,7 @@ spec:
 }
 
 var _ = Describe("Gitea", Ordered, Label("gitea"), func() {
-	forgeSpecs("e2e-gitea", os.Getenv("E2E_GITEA_IMAGE"))
+	forgeSpecs("e2e-gitea", os.Getenv("E2E_GITEA_IMAGE"), false)
 })
 
 var _ = Describe("Forgejo", Ordered, Label("forgejo"), func() {
@@ -155,14 +156,15 @@ var _ = Describe("Forgejo", Ordered, Label("forgejo"), func() {
 	if img == "" {
 		img = forgejoImage
 	}
-	forgeSpecs("e2e-forgejo", img)
+	forgeSpecs("e2e-forgejo", img, true)
 })
 
 // forgeSpecs runs a forge from start to finish in its own namespace: it comes
 // up, the admin and a managed user can sign in, the User, Org and Repo
 // controllers create what they describe, and anvil adds a login source and
-// restarts the forge when the source's settings change.
-func forgeSpecs(ns, image string) {
+// restarts the forge when the source's settings change. Then agentSpecs
+// runs an agent on it (label agent).
+func forgeSpecs(ns, image string, forgejo bool) {
 	var base string
 	var stopForward func()
 
@@ -275,5 +277,9 @@ func forgeSpecs(ns, image string) {
 			s, _ := jsonpath(ns, authObj, `.status.conditions[?(@.type=="RestartPending")].status`)
 			return s
 		}, 5*time.Minute, 5*time.Second).Should(BeEmpty())
+	})
+
+	Context("agent", Label("agent"), func() {
+		agentSpecs(ns, forgejo, &base)
 	})
 }
