@@ -8980,6 +8980,9 @@ spec:
                     items:
                       maxLength: 64
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be an IP address or a CIDR
+                        rule: isIP(self) || isCIDR(self)
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: atomic

@@ -126,6 +126,7 @@ type WAFSpec struct {
 	// client is the connection's peer.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:XValidation:rule="isIP(self) || isCIDR(self)",message="must be an IP address or a CIDR"
 	// +listType=atomic
 	// +optional
 	TrustedProxies []string `json:"trustedProxies,omitempty"`
