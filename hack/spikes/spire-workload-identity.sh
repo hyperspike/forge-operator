@@ -62,7 +62,8 @@ issue() {
 	code -H "Authorization: Bearer $1" -H 'Content-Type: application/json' -d '{"title":"spire"}' \
 		"$URL/api/v1/repos/bot/${2:-api}/issues"
 }
-kid() { cut -d. -f1 <<<"$1" | tr '_-' '/+' | base64 -d 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["kid"])'; }
+# kid TOKEN prints the JWT's key ID. JWTs drop base64 padding, which base64 -d needs, so Python decodes the header.
+kid() { python3 -c 'import sys,json,base64;h=sys.argv[1].split(".")[0];print(json.loads(base64.urlsafe_b64decode(h+"="*(-len(h)%4)))["kid"])' "$1"; }
 forgejo() { docker exec -u git $P-forgejo forgejo "$@"; }
 
 # Forgejo NAME [ENV...] starts Forgejo with extra environment, keeping its data.
