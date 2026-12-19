@@ -204,6 +204,9 @@ func wafPeer(gitea *hyperv1.Forge) netv1.NetworkPolicyPeer {
 	return netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: wafSelector(gitea)}}
 }
 
+// wafSecurityKeys are the [security] settings wafSecurityConfig writes.
+var wafSecurityKeys = []string{"REVERSE_PROXY_TRUSTED_PROXIES", "REVERSE_PROXY_LIMIT"}
+
 // wafSecurityConfig is what app.ini's [security] adds in Deployment
 // placement: the forge reads the client's address from X-Forwarded-For
 // sent from the pod CIDR, where the WAF, Anubis and the ingress controller
