@@ -175,7 +175,7 @@ annotations (such as `hyperspike.io/config-hash`) win over yours.
 
 ```yaml
 spec:
-  image: registry.example.com/mirror/gitea:1.27.3
+  image: registry.example.com/mirror/gitea:28.5.0
   imagePullSecrets:
   - name: registry-credentials
 ```

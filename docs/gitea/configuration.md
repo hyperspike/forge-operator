@@ -9,7 +9,7 @@ from the `Forge` spec. Everything else can be set through `spec.config` and
 
 ```yaml
 spec:
-  image: gitea/gitea:1.27.3     # the default
+  image: gitea/gitea:28.5.0     # the default
 ```
 
 `spec.image` picks the forge and its version. A Forgejo image deploys

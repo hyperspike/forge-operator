@@ -93,6 +93,61 @@ var _ = Describe("Runner webhook", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("tells a webhook host that names a Service", func() {
+		for host, want := range map[string]types.NamespacedName{
+			"forge-operator-runner-webhook.forge-operator-system.svc":               {Name: "forge-operator-runner-webhook", Namespace: "forge-operator-system"},
+			"forge-operator-runner-webhook.forge-operator-system.svc.cluster.local": {Name: "forge-operator-runner-webhook", Namespace: "forge-operator-system"},
+		} {
+			got, ok := WebhookService(host)
+			Expect(ok).To(BeTrue(), host)
+			Expect(got).To(Equal(want), host)
+		}
+		for _, host := range []string{"hooks.example.com", "10.96.12.4", "hook.svc", ""} {
+			_, ok := WebhookService(host)
+			Expect(ok).To(BeFalse(), host)
+		}
+	})
+
+	It("reads the webhook Service's ClusterIPs on each reconcile", func() {
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "runner-hook", Namespace: DEFAULT},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 9444}}}}
+		Expect(k8sClient.Create(ctx, svc)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, svc) })
+		Expect(svc.Spec.ClusterIP).NotTo(BeEmpty())
+
+		r := &ForgeReconciler{Client: k8sClient, WebhookAllowedHost: "runner-hook." + DEFAULT + ".svc"}
+		Expect(r.webhookAddrs(ctx)).To(Equal([]string{svc.Spec.ClusterIP}))
+
+		// A recreated Service's new address is picked up without a restart.
+		Expect(k8sClient.Delete(ctx, svc)).To(Succeed())
+		Expect(r.webhookAddrs(ctx)).To(BeEmpty())
+
+		r.WebhookAllowedHost = "10.96.12.4"
+		Expect(r.webhookAddrs(ctx)).To(Equal([]string{"10.96.12.4"}))
+		r.WebhookAllowedHost = "hooks.example.com"
+		Expect(r.webhookAddrs(ctx)).To(BeEmpty())
+	})
+
+	It("admits the webhook the way each forge release reads its allow list", func() {
+		const host = "hook.ops.svc"
+		for img, want := range map[string][2]string{
+			"gitea/gitea:1.27.3":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
+			"gitea/gitea:28.5.0":                  {securitySection, "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
+			"gitea/gitea:28":                      {securitySection, "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
+			"gitea/gitea:latest":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc,10.96.12.4"},
+			"codeberg.org/forgejo/forgejo:17.0.4": {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
+		} {
+			looked := false
+			addrs := func() ([]string, error) { looked = true; return []string{"10.96.12.4"}, nil }
+			gitea := &hyperspikeiov1.Forge{Spec: hyperspikeiov1.ForgeSpec{Image: img}}
+			section, lines, err := webhookAllowConfig(gitea, host, addrs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect([2]string{section, lines}).To(Equal(want), img)
+			// Forges that take a host name alone don't need the Service read.
+			Expect(looked).To(Equal(section == securitySection || img == "gitea/gitea:latest"), img)
+		}
+	})
+
 	It("stamps the Runner on a signed job event, and ignores the rest", func() {
 		runner := &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 			Spec: hyperspikeiov1.RunnerSpec{Org: &hyperspikeiov1.OrgRef{Name: testOrgName}}}

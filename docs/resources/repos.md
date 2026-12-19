@@ -279,7 +279,10 @@ spec:
 - Both forges refuse sources on local or private networks (an in-cluster
   Service, say) unless `[migrations] ALLOW_LOCALNETWORKS` is set in
   [`spec.config`](../gitea/configuration.md), and Forgejo refuses `http://`
-  and `git://` sources unless `[migrations] ALLOW_UNENCRYPTED` is.
+  and `git://` sources unless `[migrations] ALLOW_UNENCRYPTED` is. Gitea 28
+  still honours `ALLOW_LOCALNETWORKS` but deprecates it for
+  `[migrations] ALLOWED_HOST_LIST`, where a private source needs an IP or
+  CIDR entry, such as `10.96.0.0/12`.
 - After the migration, `description` and `private` are kept in sync.
   `url` and `mirror` can't change: a change sets `Synced` False with reason
   `ImmutableFieldChanged`; delete and recreate the `MigrateRepo` to migrate

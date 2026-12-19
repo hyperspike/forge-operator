@@ -227,7 +227,7 @@ func renameAdmin(ctx context.Context, u *user.User, username, root string) error
 			return err
 		}
 		// Last, so a failure rolls the database back with it.
-		if err := util.Rename(ownerPath(root, from), ownerPath(root, username)); err != nil && !os.IsNotExist(err) {
+		if err := util.RenameWithRetry(ownerPath(root, from), ownerPath(root, username)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("unable to move %s's repositories: %w", from, err)
 		}
 		return nil

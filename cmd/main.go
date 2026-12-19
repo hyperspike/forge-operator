@@ -181,6 +181,11 @@ func main() {
 	})
 
 	defaultNamespaces := cacheNamespaces(watchNamespaces)
+	webhookHost, err := runnerWebhookHost(runnerWebhookURL, defaultNamespaces)
+	if err != nil {
+		setupLog.Error(err, "invalid --runner-webhook-url")
+		os.Exit(1)
+	}
 	if len(defaultNamespaces) == 0 {
 		setupLog.Info("watching all namespaces")
 	} else {
@@ -249,12 +254,7 @@ func main() {
 		mustInstallCRDs(mgr.GetConfig())
 	}
 
-	var webhookHost string
 	if runnerWebhookURL != "" {
-		if webhookHost, err = controller.WebhookHost(runnerWebhookURL); err != nil {
-			setupLog.Error(err, "invalid --runner-webhook-url")
-			os.Exit(1)
-		}
 		if err := mgr.Add(&controller.RunnerWebhookServer{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Addr: runnerWebhookAddr,
 		}); err != nil {

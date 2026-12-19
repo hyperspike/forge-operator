@@ -65,6 +65,10 @@ spec:
       ALLOWED_HOST_LIST: external,ci.example.com
   ```
 
+  Gitea 28 needs `[security] ALLOWED_HOST_LIST` with the private address
+  itself, an IP or CIDR, since a host name doesn't admit one there (see
+  [exposing the forge](../gitea/exposing.md)).
+
 ## What the operator creates
 
 For a `Woodpecker` named `ci`:

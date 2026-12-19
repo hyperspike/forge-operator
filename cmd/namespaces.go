@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+
+	"hyperspike.io/forge-operator/internal/controller"
 )
 
 // certManagerNamespace is where the operator looks up cert-manager's
@@ -29,4 +31,22 @@ func cacheNamespaces(list string) map[string]cache.Config {
 		namespaces[certManagerNamespace] = cache.Config{}
 	}
 	return namespaces
+}
+
+// runnerWebhookHost returns the host of the runner webhook URL, empty when
+// there is none. When the host names a Service and the cache is restricted,
+// it adds the Service's namespace: the forge reconciler reads and watches
+// that Service for the ClusterIPs Gitea 28 has to allow.
+func runnerWebhookHost(url string, namespaces map[string]cache.Config) (string, error) {
+	if url == "" {
+		return "", nil
+	}
+	host, err := controller.WebhookHost(url)
+	if err != nil {
+		return "", err
+	}
+	if svc, ok := controller.WebhookService(host); ok && namespaces != nil {
+		namespaces[svc.Namespace] = cache.Config{}
+	}
+	return host, nil
 }

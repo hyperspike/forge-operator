@@ -85,7 +85,7 @@ type BackupStatus struct {
 	Destination *BackupDestination `json:"destination,omitempty"`
 
 	// forge is the image of the forge the backup was taken from, e.g.
-	// "gitea/gitea:1.27.3". A backup restores into the same forge, at that
+	// "gitea/gitea:28.5.0". A backup restores into the same forge, at that
 	// version or newer.
 	// +optional
 	Forge string `json:"forge,omitempty"`

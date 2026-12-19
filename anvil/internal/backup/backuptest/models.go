@@ -52,7 +52,7 @@ func UnlinkedModels(t *testing.T, module string) []string {
 		if d.IsDir() {
 			rel, _ := filepath.Rel(dir, path)
 			// Tests, tooling and migrations register nothing at runtime.
-			if rel != "." && (strings.HasPrefix(d.Name(), ".") || slices.Contains([]string{"tests", "contrib", "build", "node_modules", "migrations", "gitea_migrations", "forgejo_migrations"}, d.Name())) {
+			if rel != "." && (strings.HasPrefix(d.Name(), ".") || slices.Contains([]string{"tests", "contrib", "build", "node_modules", "migrations", "gitea_migrations", "forgejo_migrations", "modelmigration"}, d.Name())) {
 				return filepath.SkipDir
 			}
 			return nil

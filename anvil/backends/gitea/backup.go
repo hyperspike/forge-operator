@@ -24,15 +24,17 @@ import (
 	"gitea.dev/modules/storage"
 
 	// The dump covers the tables of the model packages linked in, which
-	// register them in their init. These are all of them as of Gitea 1.27;
+	// register them in their init. These are all of them as of Gitea 28;
 	// backup.CheckTables catches any a later version adds.
 	_ "gitea.dev/models/actions"
 	_ "gitea.dev/models/activities"
 	_ "gitea.dev/models/admin"
 	_ "gitea.dev/models/asymkey"
+	_ "gitea.dev/models/audit"
 	_ "gitea.dev/models/auth"
 	_ "gitea.dev/models/avatars"
 	_ "gitea.dev/models/dbfs"
+	_ "gitea.dev/models/deploykey"
 	_ "gitea.dev/models/git"
 	_ "gitea.dev/models/issues"
 	_ "gitea.dev/models/organization"

@@ -224,9 +224,19 @@ args:
 
 Gitea and Forgejo only deliver to private addresses they allow. The
 operator adds the URL's host to the `[webhook] ALLOWED_HOST_LIST` of the
-Giteas it deploys (rolling them once when it is first set); a forge outside
-the cluster needs the operator reachable from it, and its own allowlist
-set. A failure to create the webhook is a `WebhookFailed` event, and the
+forges it deploys (rolling them once when it is first set). Gitea 28 and
+later admit a private address only through an IP entry, so for them the
+operator writes the host and the webhook Service's ClusterIPs to
+`[security] ALLOWED_HOST_LIST`. It finds the Service from a host of the
+form `<name>.<namespace>.svc`, and watches it: if the Service is recreated
+with a new ClusterIP, the Gitea 28 forges roll onto it. While the Service
+is missing, Gitea 28 refuses deliveries and Ephemeral Runners poll the
+queue. A host that isn't a Service name is taken to be public, or used
+as given if it's an IP. A `Forge` whose tag names no release (`latest`)
+gets both forms in `[webhook]`. Your own
+`ALLOWED_HOST_LIST` in `spec.config` replaces the operator's, so include
+its entries. A forge outside the cluster needs the operator reachable from
+it, and its own allowlist set. A failure to create the webhook is a `WebhookFailed` event, and the
 Runner keeps polling. `status.webhookID` is the org webhook's id; it is
 removed with the `Runner`, when it stops being Ephemeral, and when the
 operator runs without the URL.
