@@ -24,7 +24,9 @@ jobs:
         with:
           fetch-depth: 0
       # anvil/ and waf/ have their own workflows (anvil.yaml, waf.yaml),
-      # and Markdown is skipped except the docs tests read:
+      # except the operator's validation compiles waf/rules, so a change
+      # to it or to waf's go.mod runs too. Markdown is skipped except what
+      # the docs tests read:
       # docs/object-storage embeds the cloud policies (TestCloudPolicyDocs)
       # and docs/reference/api.md is generated. Anything else, or a base
       # that can't be diffed, runs.
@@ -37,7 +39,7 @@ jobs:
           if files=$(git diff --name-only "$BASE" HEAD); then
             while IFS= read -r f; do
               case "$f" in
-                docs/object-storage/*|docs/reference/*) go=true ;;
+                docs/object-storage/*|docs/reference/*|waf/rules/*|waf/go.mod|waf/go.sum) go=true ;;
                 anvil/*|waf/*|*.md|'') ;;
                 *) go=true ;;
               esac

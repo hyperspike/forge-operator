@@ -371,6 +371,12 @@ type ForgeSpec struct {
 	// without a challenge.
 	// +optional
 	BotProtection *BotProtectionSpec `json:"botProtection,omitempty"`
+
+	// waf puts a web application firewall, Coraza with the OWASP Core Rule
+	// Set and exclusions tuned for a forge, in front of the forge's HTTP
+	// port. See WAFSpec.
+	// +optional
+	WAF *WAFSpec `json:"waf,omitempty"`
 }
 
 // BotProtectionSpec chooses how a forge is protected from scrapers.
@@ -1145,6 +1151,10 @@ type ForgeStatus struct {
 	// +kubebuilder:validation:Enum=Forge;Cluster
 	// +optional
 	ClientScope NetworkPolicyClientScope `json:"clientScope,omitempty"`
+
+	// waf reports spec.waf's firewall and the rule set it runs.
+	// +optional
+	WAF *WAFStatus `json:"waf,omitempty"`
 }
 
 // GiteaBackupStatus reports a Gitea's backups.

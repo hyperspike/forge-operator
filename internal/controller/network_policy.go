@@ -305,6 +305,20 @@ func giteaNetworkPolicyFor(gitea *hyperv1.Forge, operatorNamespace string, clien
 			netv1.NetworkPolicyIngressRule{Ports: namedPort("http"), From: metricsPeers(gitea)},
 			netv1.NetworkPolicyIngressRule{Ports: namedPort(anvilMetricsPortName), From: metricsPeers(gitea)})
 	}
+	if wafSidecar(gitea) {
+		// The operator reads the rule set the WAF runs from its admin
+		// port, and Prometheus scrapes its metrics there.
+		var adminFrom []netv1.NetworkPolicyPeer
+		if operatorNamespace != "" {
+			adminFrom = append(adminFrom, namespacePeer(operatorNamespace))
+		}
+		if gitea.Spec.Prometheus {
+			adminFrom = append(adminFrom, metricsPeers(gitea)...)
+		}
+		if len(adminFrom) > 0 {
+			rules = append(rules, netv1.NetworkPolicyIngressRule{Ports: namedPort(wafAdminPortName), From: adminFrom})
+		}
+	}
 	return &netv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: gitea.Name, Namespace: gitea.Namespace, Labels: labels(gitea.Name)},
 		Spec: netv1.NetworkPolicySpec{

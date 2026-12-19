@@ -39,7 +39,8 @@ spec:
         description: >-
           The {{ $labels.endpoint }} endpoint of {{ $labels.pod }} hasn't
           answered for 10 minutes: the forge (metrics), its anvil sidecar
-          (anvil-metrics) or its database exporter is down, or a NetworkPolicy
+          (anvil-metrics), its WAF (waf-metrics) or its database exporter is
+          down, or a NetworkPolicy
           keeps Prometheus out (spec.networkPolicy.metricsFrom).
     - alert: ForgeResourceNotReady
       expr: forge_operator_resource_ready{kind!="Forge"} == 0
@@ -114,6 +115,38 @@ spec:
           {{ $value }} jobs are queued for the Ephemeral Runner and none has
           started for 15 minutes: it is at spec.autoscaling.maxRunners, or its
           pods aren't starting (its Ready condition says which).
+  - name: forge-waf
+    rules:
+    - alert: ForgeWAFBlockingMore
+      # Over 5% of a busy forge's requests blocked, or flagged in Detect
+      # mode: an attack, or a false positive after a forge upgrade or a rule
+      # change, which Detect mode is there to find before Block.
+      expr: |
+        sum by (namespace, forge) (rate(forge_waf_requests_total{action=~"block|detect"}[10m]))
+          / sum by (namespace, forge) (rate(forge_waf_requests_total[10m])) > 0.05
+        and sum by (namespace, forge) (rate(forge_waf_requests_total[10m])) > 0.1
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: The WAF of Forge {{ $labels.namespace }}/{{ $labels.forge }} blocks or flags {{ $value | humanizePercentage }} of requests.
+        description: >-
+          More than 5% of requests have been blocked, or flagged in Detect mode,
+          for 15 minutes. The WAF's
+          audit log (kubectl logs -n {{ $labels.namespace }} {{ $labels.forge }}-0 -c waf)
+          names the rules: many clients hitting one route is likely a false
+          positive to exclude, one client trying many is an attack.
+    - alert: ForgeWAFRulesReloadFailing
+      expr: increase(forge_waf_rules_reload_errors_total[30m]) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: The WAF of Forge {{ $labels.namespace }}/{{ $labels.forge }} can't load its rules.
+        description: >-
+          A rule set in the WAF's rules directory didn't compile in the past
+          30 minutes, so the WAF runs the rules it had. The operator validates
+          what it writes, so check the Forge's WAFReady condition and the WAF's
+          log for the error.
   - name: forge-anvil
     rules:
     - alert: ForgeAnvilRestartFailed

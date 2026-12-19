@@ -677,6 +677,7 @@ _Appears in:_
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
 | `mcp` _[ForgeMCPSpec](#forgemcpspec)_ | mcp runs an MCP server next to the forge, so AI agents reach its<br />issues, pull requests and repositories through tools rather than raw<br />API calls. The server holds no credentials: each request carries the<br />caller's own forge token, whose scopes and repository limits the forge<br />enforces. Changing it rolls the MCP server, not the forge. |  | Optional: \{\} <br /> |
 | `botProtection` _[BotProtectionSpec](#botprotectionspec)_ | botProtection puts a challenge proxy between the Ingress or Gateway<br />and the forge's web UI, so AI and other scrapers crawling every<br />commit, blame and diff page don't drive up the forge's load. Git,<br />the API, the registries, Actions runners and OAuth2 clients pass<br />without a challenge. |  | Optional: \{\} <br /> |
+| `waf` _[WAFSpec](#wafspec)_ | waf puts a web application firewall, Coraza with the OWASP Core Rule<br />Set and exclusions tuned for a forge, in front of the forge's HTTP<br />port. See WAFSpec. |  | Optional: \{\} <br /> |
 
 
 #### ForgeStatus
@@ -701,6 +702,7 @@ _Appears in:_
 | `version` _string_ | version is the forge release that image is: the one its tag names,<br />or for a tag that doesn't name one release (latest, nightly, 28,<br />a pre-release), the one the forge's API reports. |  | Optional: \{\} <br /> |
 | `host` _string_ | host is the external hostname the instance is served at, from<br />spec.gateway.host or spec.ingress.host. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope is the spec.networkPolicy.clientScope in effect when it is<br />unset: Forge for a Forge created with this release or later, Cluster<br />for one that existed before it, so upgrading doesn't cut off its<br />runners. Recorded once; set spec.networkPolicy.clientScope to change<br />it. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
+| `waf` _[WAFStatus](#wafstatus)_ | waf reports spec.waf's firewall and the rule set it runs. |  | Optional: \{\} <br /> |
 
 
 #### ForgeUpgradeSpec
@@ -1980,6 +1982,138 @@ _Appears in:_
 | --- | --- |
 | `Retain` | VolumeRetain keeps the volume.<br /> |
 | `Delete` | VolumeDelete deletes the volume.<br /> |
+
+
+#### WAFMode
+
+_Underlying type:_ _string_
+
+WAFMode is whether the WAF only reports what it would block, or blocks.
+
+_Validation:_
+- Enum: [Detect Block]
+
+_Appears in:_
+- [WAFSpec](#wafspec)
+- [WAFStatus](#wafstatus)
+
+| Field | Description |
+| --- | --- |
+| `Detect` | WAFDetect logs and counts the requests the rules would block, and<br />forwards them.<br /> |
+| `Block` | WAFBlock refuses them with 403.<br /> |
+
+
+#### WAFPlacement
+
+_Underlying type:_ _string_
+
+WAFPlacement is where a forge's web application firewall runs.
+
+_Validation:_
+- Enum: [Sidecar]
+
+_Appears in:_
+- [WAFSpec](#wafspec)
+- [WAFStatus](#wafstatus)
+
+| Field | Description |
+| --- | --- |
+| `Sidecar` | WAFSidecar runs the WAF as a container in the forge's pod, in front<br />of the forge's HTTP port, so every HTTP client goes through it.<br /> |
+
+
+#### WAFRulesSource
+
+
+
+WAFRulesSource is a ConfigMap key holding SecLang rules, and where in
+the rule set they load.
+
+
+
+_Appears in:_
+- [WAFSpec](#wafspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the ConfigMap. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `key` _string_ | key holding the rules. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `stage` _[WAFRulesStage](#wafrulesstage)_ | stage is BeforeCRS, for exclusions, or AfterCRS, for rules of your<br />own. |  | Enum: [BeforeCRS AfterCRS] <br />Required: \{\} <br /> |
+
+
+#### WAFRulesStage
+
+_Underlying type:_ _string_
+
+WAFRulesStage is where in the rule set a rulesFrom entry loads.
+
+_Validation:_
+- Enum: [BeforeCRS AfterCRS]
+
+_Appears in:_
+- [WAFRulesSource](#wafrulessource)
+
+| Field | Description |
+| --- | --- |
+| `BeforeCRS` | WAFBeforeCRS loads before the Core Rule Set, for exclusions: rules<br />with ctl:ruleRemoveById, ctl:ruleRemoveTargetById and their ByTag<br />forms. It can turn off the forge exclusion plugin.<br /> |
+| `AfterCRS` | WAFAfterCRS loads after the Core Rule Set, for rules of your own,<br />such as a virtual patch for a forge CVE.<br /> |
+
+
+#### WAFSpec
+
+
+
+WAFSpec puts forge-waf, a reverse proxy built on Coraza with the OWASP
+Core Rule Set (CRS), in front of the forge's HTTP port. It ships
+exclusions tuned for a forge: git, LFS, packages, the container
+registry, the Actions runner protocol and attachments stream through
+with only their request line and headers inspected, and code in issues,
+pull requests, comments, wiki pages and the web editor doesn't trip
+CRS. In Sidecar placement the forge listens on 127.0.0.1:3001 and the
+WAF takes its HTTP port, terminating TLS with the forge's certificate
+when tls is set; every HTTP client goes through it, including runners,
+the MCP server and the operator. SSH isn't covered. The rule set is the
+ConfigMap <name>-waf-rules, which the operator compiles before writing,
+so an invalid rule never replaces working ones; the WAF reloads it
+without restarting. Turning the WAF on or off, or changing its image,
+resources or trustedProxies, rolls the forge's pod; mode, paranoiaLevel,
+inboundAnomalyThreshold and rulesFrom don't.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | enabled runs the WAF; disabling it removes it and gives the forge its<br />HTTP port back, rolling the pod. |  | Required: \{\} <br /> |
+| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF runs. Sidecar, a container in the forge's<br />pod, is the only placement in this release. | Sidecar | Enum: [Sidecar] <br />Optional: \{\} <br /> |
+| `mode` _[WAFMode](#wafmode)_ | mode is Detect, which logs and counts what the rules would block and<br />lets it through, or Block, which refuses it with 403. Start with<br />Detect, read the audit log and forge_waf_rule_matches_total, add<br />exclusions, then switch to Block. Defaults to Detect. | Detect | Enum: [Detect Block] <br />Optional: \{\} <br /> |
+| `paranoiaLevel` _integer_ | paranoiaLevel is CRS's paranoia level, 1 to 4: higher levels run<br />more rules and match more false positives. The forge exclusions are<br />tested at 1 and 2. Defaults to 1. | 1 | Maximum: 4 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `inboundAnomalyThreshold` _integer_ | inboundAnomalyThreshold is the anomaly score at which CRS blocks a<br />request: a critical match scores 5, an error 4, a warning 3, a<br />notice 2. Defaults to 5, CRS's default, so one critical match blocks. | 5 | Maximum: 10000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `rulesFrom` _[WAFRulesSource](#wafrulessource) array_ | rulesFrom adds SecLang rules from ConfigMap keys in the forge's<br />namespace, before or after CRS, in list order within each stage.<br />Editing them reaches the WAF within about a minute, without a<br />restart. A missing ConfigMap or key, or a rule set that doesn't<br />compile, leaves the rules the WAF runs as they were and sets WAFReady<br />to False. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `trustedProxies` _string array_ | trustedProxies are the addresses or CIDRs, such as the ingress<br />controller's pods, whose X-Forwarded-For the WAF believes for the<br />client's address in its rules and audit log. Defaults to none: the<br />client is the connection's peer. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:XValidation: \{isIP(self) \|\| isCIDR(self) must be an IP address or a CIDR    <nil>\} <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the forge-waf image. Defaults to the release matching this<br />operator. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the WAF container. Request bodies up to 128 KiB are<br />buffered in memory and larger ones, up to 13 MiB, in /tmp. |  | Optional: \{\} <br /> |
+
+
+#### WAFStatus
+
+
+
+WAFStatus reports a forge's WAF.
+
+
+
+_Appears in:_
+- [ForgeStatus](#forgestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF runs. |  | Enum: [Sidecar] <br />Optional: \{\} <br /> |
+| `mode` _[WAFMode](#wafmode)_ | mode is the mode of the rule set the operator last wrote. |  | Enum: [Detect Block] <br />Optional: \{\} <br /> |
+| `crsVersion` _string_ | crsVersion is the Core Rule Set release the operator validated the<br />rules with. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `rulesHash` _string_ | rulesHash identifies the rule set the operator last wrote to the<br /><name>-waf-rules ConfigMap. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `loadedRulesHash` _string_ | loadedRulesHash identifies the rule set the WAF reports it runs.<br />While it differs from rulesHash, a change hasn't reached the WAF yet. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
 
 
 #### Webhook

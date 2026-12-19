@@ -498,6 +498,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		// The forges read the key when they start.
 		hashed = append(hashed, map[string]string{"signing": configHash(stringData(signing.data))})
 	}
+	// Before the pod, which mounts the WAF's rules.
+	wafCurrent, err := r.upsertWAF(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.upsertGiteaSts(ctx, gitea, configHash(hashed...), signing); err != nil {
 		var invalid *podSpecInvalid
 		if !stderrors.As(err, &invalid) {
@@ -535,6 +540,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if err := r.upsertAnubis(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
+	wafIn := r.observeWAF(ctx, gitea, wafCurrent)
 	if switching != wantedFrontends(gitea) {
 		// The Ingress or HTTPRoute has moved: admit the ingress controller
 		// only where it now sends traffic.
@@ -579,9 +585,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 
-	// Come back when the object storage key next needs rotating, or the
-	// next backup is due.
-	return ctrl.Result{RequeueAfter: minNonZero(object.requeue, backupIn)}, nil
+	// Come back when the object storage key next needs rotating, the
+	// next backup is due, or to see whether the WAF loaded its rules.
+	return ctrl.Result{RequeueAfter: minNonZero(minNonZero(object.requeue, backupIn), wafIn)}, nil
 }
 
 func labels(name string) map[string]string {
@@ -944,6 +950,18 @@ SSH_PORT=` + fmt.Sprint(sshPort(gitea)) + `
 START_SSH_SERVER=true
 CERT_FILE=/certs/tls.crt
 KEY_FILE=/certs/tls.key`
+	}
+	if wafSidecar(gitea) {
+		// The WAF takes the forge's port and its TLS.
+		lines := strings.Split(service, "\n")
+		kept := lines[:0]
+		for _, l := range lines {
+			if !strings.HasPrefix(l, "HTTP_PORT=") && !strings.HasPrefix(l, "PROTOCOL=") &&
+				!strings.HasPrefix(l, "CERT_FILE=") && !strings.HasPrefix(l, "KEY_FILE=") {
+				kept = append(kept, l)
+			}
+		}
+		service = strings.Join(kept, "\n") + "\n" + wafServerConfig()
 	}
 	return service
 }
@@ -1461,7 +1479,13 @@ func (r *ForgeReconciler) upsertServiceMonitor(ctx context.Context, gitea *hyper
 		Authorization:  auth(),
 		RelabelConfigs: forgeRelabel(gitea),
 	}
-	return r.applyServiceMonitor(ctx, gitea, gitea.Name, labelSelector, []monitoringv1.Endpoint{forge, anvil})
+	endpoints := []monitoringv1.Endpoint{forge, anvil}
+	if wafSidecar(gitea) {
+		// The WAF's admin port serves its metrics over plain HTTP, without
+		// a token: they hold counts and rule IDs, no request data.
+		endpoints = append(endpoints, monitoringv1.Endpoint{Port: wafMetricsPortName, RelabelConfigs: forgeRelabel(gitea)})
+	}
+	return r.applyServiceMonitor(ctx, gitea, gitea.Name, labelSelector, endpoints)
 }
 
 func (r *ForgeReconciler) upsertServiceMonitorPG(ctx context.Context, gitea *hyperv1.Forge) error {
@@ -1564,6 +1588,12 @@ func (r *ForgeReconciler) upsertMetricsService(ctx context.Context, gitea *hyper
 				},
 			},
 		},
+	}
+	if wafSidecar(gitea) {
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+			Name: wafMetricsPortName, Port: wafAdminPort,
+			TargetPort: intstr.FromString(wafAdminPortName), Protocol: corev1.ProtocolTCP,
+		})
 	}
 	if err := controllerutil.SetControllerReference(gitea, svc, r.Scheme); err != nil {
 		return err
@@ -2492,6 +2522,9 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 		for i := range 2 {
 			sts.Spec.Template.Spec.Containers[i].Env = append(sts.Spec.Template.Spec.Containers[i].Env, proxy...)
 		}
+	}
+	if wafSidecar(gitea) {
+		addWAFSidecar(gitea, &sts.Spec.Template.Spec)
 	}
 	applyIssuerTrust(gitea, &sts.Spec.Template.Spec)
 	applyScheduling(gitea, &sts.Spec.Template.Spec)

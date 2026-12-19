@@ -82,6 +82,8 @@ const (
 	appNameLabel = "app.kubernetes.io/name"
 	// tmpVolume is the writable /tmp of pods with a read-only root.
 	tmpVolume = "tmp"
+	// tmpDir is where tmpVolume is mounted.
+	tmpDir = "/tmp"
 	// tlsVolume holds a TLS proxy's certificate and key.
 	tlsVolume = "tls"
 )
@@ -161,7 +163,7 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 	if spec.ReadOnly {
 		args = append(args, "-read-only")
 	}
-	mounts := []corev1.VolumeMount{{Name: tmpVolume, MountPath: "/tmp"}}
+	mounts := []corev1.VolumeMount{{Name: tmpVolume, MountPath: tmpDir}}
 	vols := []corev1.Volume{{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	annotations := map[string]string{}
 	if len(ca) > 0 {
