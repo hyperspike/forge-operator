@@ -175,6 +175,14 @@ func (r *OrgReconciler) reconcileOrg(ctx context.Context, org *hyperv1.Org) (ctr
 	return res, err
 }
 
+// teamsSyncedFalseWith reports whether TeamsSynced is already False for
+// reason, so a warning is recorded once per state, including on a move
+// between two False states such as MembersInvited to MemberNotFound.
+func teamsSyncedFalseWith(org *hyperv1.Org, reason string) bool {
+	c := meta.FindStatusCondition(org.Status.Conditions, conditionTeamsSynced)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == reason
+}
+
 // syncTeams brings the org's teams in line with the spec, reporting how in
 // the TeamsSynced condition.
 func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.Org) (ctrl.Result, error) {
@@ -192,7 +200,7 @@ func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.
 	// for; report it ahead of members that don't exist yet.
 	if unknown := unknownUnits(org); len(unknown) > 0 {
 		msg := strings.Join(slices.Concat(unknown, report.missing, report.invited), "; ")
-		if !meta.IsStatusConditionPresentAndEqual(org.Status.Conditions, conditionTeamsSynced, metav1.ConditionFalse) {
+		if !teamsSyncedFalseWith(org, "UnknownUnit") {
 			r.warn(org, "UnknownUnit", "Sync", msg)
 		}
 		r.setCondition(org, conditionTeamsSynced, metav1.ConditionFalse, "UnknownUnit", msg)
@@ -200,7 +208,7 @@ func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.
 	}
 	if len(report.missing) > 0 {
 		msg := strings.Join(slices.Concat(report.missing, report.invited), "; ")
-		if !meta.IsStatusConditionPresentAndEqual(org.Status.Conditions, conditionTeamsSynced, metav1.ConditionFalse) {
+		if !teamsSyncedFalseWith(org, "MemberNotFound") {
 			r.warn(org, "MemberNotFound", "Sync", msg)
 		}
 		// Users aren't watched, so poll until the missing ones exist.

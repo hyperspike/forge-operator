@@ -254,6 +254,28 @@ var _ = Describe("Org Gitea calls", func() {
 			Expect(c.Message).To(ContainSubstring(`user "alice" is invited`))
 			Expect(recorder.Events).NotTo(Receive())
 		})
+
+		It("warns of a missing member while an invitation is pending", func() {
+			f := newFakeGitea(map[string]fakeResponse{
+				teamsSearch: teamList(devsInGitea),
+				members:     userList(),
+				addAlice:    invitePending,
+				// "ghost" has no route, so the fake answers 404.
+			})
+			defer f.Close()
+
+			s := reconcilerFor(f)
+			s.Client = k8sClient
+			org := orgWithTeams(devs(alice, "ghost"))
+			meta.SetStatusCondition(&org.Status.Conditions, metav1.Condition{
+				Type: conditionTeamsSynced, Status: metav1.ConditionFalse, Reason: "MembersInvited",
+			})
+			res, err := s.syncTeams(ctx, s, org)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(30 * time.Second))
+			Expect(meta.FindStatusCondition(org.Status.Conditions, conditionTeamsSynced).Reason).To(Equal("MemberNotFound"))
+			Expect(recorder.Events).To(Receive(And(ContainSubstring("Warning"), ContainSubstring("MemberNotFound"))))
+		})
 	})
 
 	Describe("upsertOrg", func() {
