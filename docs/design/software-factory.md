@@ -20,7 +20,7 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 | 6 | Secretless workload identity (Forgejo) | [software-factory-workload-identity.md](software-factory-workload-identity.md) | 3 | Blocked on a spike |
 | 7 | Merge queue | [software-factory-merge-queue.md](software-factory-merge-queue.md) | 3 | Outline |
 | 8 | Agent-scale defaults on `Forge` | [software-factory-forge-profile.md](software-factory-forge-profile.md) | 3 | Outline |
-| 9 | `AgentRun` on agent-sandbox | [software-factory-agentrun.md](software-factory-agentrun.md) | 4 | Deferred |
+| 9 | `AgentRun` on agent-sandbox or Agent Substrate | [software-factory-agentrun.md](software-factory-agentrun.md) | 4 | Deferred |
 | 10 | `ForgeAgent`, a standing agent | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
 | 11 | Review by blast radius | [software-factory-review-tiers.md](software-factory-review-tiers.md) | 3 | Outline |
 
@@ -85,7 +85,7 @@ Done when a workflow on an agent runner, triggered by an issue label, pushes a b
 
 ### Phase 4: `AgentRun`
 
-- [`AgentRun`](software-factory-agentrun.md), started by a `ForgeAgent`, once agent-sandbox's API stops changing and users need more than a CI job.
+- [`AgentRun`](software-factory-agentrun.md), started by a `ForgeAgent`, once agent-sandbox's API stops changing and users need more than a CI job. Agent Substrate is an optional second backend, for runs that idle for long stretches.
 
 ## Cross-cutting decisions
 
