@@ -240,7 +240,7 @@ var _ = Describe("Forge WAF", func() {
 				Type: conditionAnubisReady, Status: metav1.ConditionTrue, Reason: "Available"})
 		}
 
-		It("runs the WAF in front of the forge's Service, or Anubis's while it serves", func() {
+		It("runs the WAF in front of the forge's Service, or Anubis's with the forge as its fallback", func() {
 			g := deployment("waf-dep-pod")
 			pod := wafDeploymentPod(g, nil, false)
 			Expect(pod.Labels).To(HaveKeyWithValue(roleLabel, roleWAF))
@@ -252,13 +252,22 @@ var _ = Describe("Forge WAF", func() {
 			Expect(pod.Spec.Containers).To(HaveLen(1))
 			w := pod.Spec.Containers[0]
 			Expect(w.Args).To(ContainElement("--upstream=http://waf-dep-pod.default.svc"))
+			Expect(w.Args).NotTo(ContainElement(HavePrefix("--fallback-upstream=")))
 			Expect(w.Args).To(ContainElement("--trusted-proxies=10.244.0.0/16"), "keeps the ingress controller's X-Real-IP")
 			Expect(*pod.Spec.AutomountServiceAccountToken).To(BeFalse())
 			Expect(pod.Spec.TopologySpreadConstraints).To(HaveLen(1))
 
+			By("forwarding to Anubis, and the forge while Anubis is down, whether or not Anubis is ready")
+			g.Spec.BotProtection = &hyperspikeiov1.BotProtectionSpec{Anubis: &hyperspikeiov1.AnubisSpec{Enabled: true}}
+			unready := wafDeploymentPod(g, nil, false)
 			anubisServes(g)
-			w = wafDeploymentPod(g, nil, false).Spec.Containers[0]
-			Expect(w.Args).To(ContainElement("--upstream=http://waf-dep-pod-anubis.default.svc"), "the WAF comes first")
+			ready := wafDeploymentPod(g, nil, false)
+			w = ready.Spec.Containers[0]
+			Expect(w.Args).To(ContainElements(
+				"--upstream=http://waf-dep-pod-anubis.default.svc",
+				"--fallback-upstream=http://waf-dep-pod.default.svc",
+			), "the WAF comes first")
+			Expect(ready).To(Equal(unready), "Anubis's readiness doesn't roll the WAF")
 
 			By("serving its own certificate and verifying the next hop's with spec.tls")
 			g.Spec.TLS = true
@@ -266,6 +275,7 @@ var _ = Describe("Forge WAF", func() {
 			w = pod.Spec.Containers[0]
 			Expect(w.Args).To(ContainElements(
 				"--upstream=https://waf-dep-pod-anubis.default.svc",
+				"--fallback-upstream=https://waf-dep-pod.default.svc",
 				"--tls-cert=/etc/forge-waf/tls/tls.crt", "--tls-key=/etc/forge-waf/tls/tls.key",
 				"--upstream-ca=/etc/forge-waf/ca/ca.crt",
 			))

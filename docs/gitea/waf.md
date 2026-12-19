@@ -107,6 +107,10 @@ runners, MCP server, Woodpecker, operator ────────────�
 - The WAF comes first, so a request it refuses never costs Anubis or the
   forge anything. Without bot protection it forwards to the forge's
   Service directly.
+- While Anubis has no ready pod, as when it is starting or its node is
+  drained, the WAF forwards to the forge's Service itself, and goes back
+  to Anubis within two seconds of it answering. Nothing rolls, and
+  `forge_waf_upstream_fallback` is 1 meanwhile.
 - Only external traffic goes through it. In-cluster clients reach the
   forge's Service, as without a WAF. With
   [`spec.networkPolicy`](#networkpolicy), the ingress controller can reach
@@ -144,10 +148,7 @@ down, so traffic stays inspected throughout:
 The `Switched` event marks the moment the new placement takes over.
 Turning bot protection off while the WAF runs as a Deployment keeps Anubis
 until the WAF's pods have rolled to forward to the forge instead, and the
-old pods have finished terminating. While Anubis has no available pod, the
-WAF forwards to the forge, which rolls the WAF's pods, and rolls them again
-when Anubis comes back. More than one Anubis replica (which needs a shared
-store, see [bot protection](bot-protection.md)) avoids that.
+old pods have finished terminating.
 
 ## From Detect to Block
 
@@ -194,8 +195,9 @@ and match on the real client, list the ingress controller's pods in
 The WAF sets `X-Real-IP`, which the forge and Anubis read before
 `X-Forwarded-For`, to the client it found, replacing any it received, so a
 client can't name its own even through an ingress controller that only
-appends to `X-Forwarded-For`, as Envoy-based ones do. In Sidecar placement, list the ingress controller (and Anubis's pods,
-with bot protection) in `trustedProxies` for the forge to log the client.
+appends to `X-Forwarded-For`, as Envoy-based ones do. In Sidecar
+placement, list the ingress controller (and Anubis's pods, with bot
+protection) in `trustedProxies` for the forge to log the client.
 Deployment placement trusts `podCIDR` already, where the ingress
 controller's pods connect from. A controller on the host network connects
 from a node's address; add the node CIDR to `trustedProxies` then.
@@ -289,6 +291,7 @@ labels:
 | `forge_waf_inspection_duration_seconds` | time spent inspecting a request |
 | `forge_waf_rules_loaded{hash,crs_version}` | the rule set in use |
 | `forge_waf_rules_reload_errors_total` | rule sets the WAF couldn't load |
+| `forge_waf_upstream_fallback` | 1 while the Deployment forwards to the forge because Anubis has no ready pod |
 
 ## NetworkPolicy
 

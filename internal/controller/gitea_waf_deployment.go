@@ -95,17 +95,20 @@ func wafPodLabels(gitea *hyperv1.Forge) map[string]string {
 	return l
 }
 
-// wafUpstream is where the WAF Deployment forwards: Anubis while it
-// serves, so the WAF comes first, and the forge's Service otherwise.
-func wafUpstream(gitea *hyperv1.Forge) string {
-	if anubisServing(gitea) {
-		scheme := schemeHTTP
-		if gitea.Spec.TLS {
-			scheme = schemeHTTPS
-		}
-		return fmt.Sprintf("%s://%s.%s.svc", scheme, anubisName(gitea), gitea.Namespace)
+// wafUpstreams are where the WAF Deployment forwards: Anubis while bot
+// protection is on, so the WAF comes first, with the forge's Service as
+// the fallback the WAF takes itself while Anubis has no ready pod; the
+// forge's Service alone otherwise. Whether Anubis is ready doesn't change
+// the pod template, so an Anubis outage doesn't roll the WAF.
+func wafUpstreams(gitea *hyperv1.Forge) (upstream, fallback string) {
+	if !anubisEnabled(gitea) {
+		return apiURL(gitea), ""
 	}
-	return apiURL(gitea)
+	scheme := schemeHTTP
+	if gitea.Spec.TLS {
+		scheme = schemeHTTPS
+	}
+	return fmt.Sprintf("%s://%s.%s.svc", scheme, anubisName(gitea), gitea.Namespace), apiURL(gitea)
 }
 
 // wafDeploymentPod renders the WAF Deployment's pod template. With
@@ -114,7 +117,11 @@ func wafUpstream(gitea *hyperv1.Forge) string {
 // ca is empty. It reloads both when they change, so a renewal doesn't
 // roll it.
 func wafDeploymentPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateSpec {
-	args := []string{"--upstream=" + wafUpstream(gitea)}
+	upstream, fallback := wafUpstreams(gitea)
+	args := []string{"--upstream=" + upstream}
+	if fallback != "" {
+		args = append(args, "--fallback-upstream="+fallback)
+	}
 	var mounts []corev1.VolumeMount
 	vols := wafVolumes(gitea)
 	if gitea.Spec.TLS {
