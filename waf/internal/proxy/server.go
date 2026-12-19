@@ -175,29 +175,54 @@ func adminMux(engine *Engine, m *Metrics, transport http.RoundTripper, cfg Confi
 	})
 	client := &http.Client{Transport: transport, Timeout: upstreamCheckTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// upstream reports why the upstream's health check fails, or nil.
+	upstream := func(ctx context.Context) error {
+		if cfg.UpstreamHealthPath == "" {
+			return nil
+		}
+		u := *cfg.Upstream
+		u.Path, u.RawQuery = cfg.UpstreamHealthPath, ""
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return errors.New(resp.Status)
+		}
+		return nil
+	}
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if !engine.Ready() {
 			http.Error(w, "no rules loaded", http.StatusServiceUnavailable)
 			return
 		}
-		if cfg.UpstreamHealthPath != "" {
-			u := *cfg.Upstream
-			u.Path, u.RawQuery = cfg.UpstreamHealthPath, ""
-			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				http.Error(w, "upstream: "+err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 400 {
-				http.Error(w, "upstream: "+resp.Status, http.StatusServiceUnavailable)
-				return
-			}
+		if err := upstream(r.Context()); err != nil {
+			http.Error(w, "upstream: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintln(w, engine.Hash())
+	})
+	// The upstream's health alone, for a probe of the upstream that can't
+	// reach it itself: a sidecar's forge listens on loopback, which the
+	// kubelet can't reach.
+	mux.HandleFunc("GET /upstream/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := upstream(r.Context()); err != nil {
+			http.Error(w, "upstream: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintln(w, "ok")
+	})
+	// The loaded rule set's hash, whatever the upstream's state, for the
+	// operator to see whether a change has reached the WAF.
+	mux.HandleFunc("GET /rules", func(w http.ResponseWriter, _ *http.Request) {
+		if !engine.Ready() {
+			http.Error(w, "no rules loaded", http.StatusServiceUnavailable)
+			return
 		}
 		_, _ = fmt.Fprintln(w, engine.Hash())
 	})

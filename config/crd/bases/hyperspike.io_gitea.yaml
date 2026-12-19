@@ -8808,6 +8808,181 @@ spec:
                 default: false
                 description: valkey runs a Valkey cache for Gitea.
                 type: boolean
+              waf:
+                description: |-
+                  waf puts a web application firewall, Coraza with the OWASP Core Rule
+                  Set and exclusions tuned for a forge, in front of the forge's HTTP
+                  port. See WAFSpec.
+                properties:
+                  enabled:
+                    description: |-
+                      enabled runs the WAF; disabling it removes it and gives the forge its
+                      HTTP port back, rolling the pod.
+                    type: boolean
+                  image:
+                    description: |-
+                      image is the forge-waf image. Defaults to the release matching this
+                      operator.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  inboundAnomalyThreshold:
+                    default: 5
+                    description: |-
+                      inboundAnomalyThreshold is the anomaly score at which CRS blocks a
+                      request: a critical match scores 5, an error 4, a warning 3, a
+                      notice 2. Defaults to 5, CRS's default, so one critical match blocks.
+                    format: int32
+                    maximum: 10000
+                    minimum: 1
+                    type: integer
+                  mode:
+                    default: Detect
+                    description: |-
+                      mode is Detect, which logs and counts what the rules would block and
+                      lets it through, or Block, which refuses it with 403. Start with
+                      Detect, read the audit log and forge_waf_rule_matches_total, add
+                      exclusions, then switch to Block. Defaults to Detect.
+                    enum:
+                    - Detect
+                    - Block
+                    type: string
+                  paranoiaLevel:
+                    default: 1
+                    description: |-
+                      paranoiaLevel is CRS's paranoia level, 1 to 4: higher levels run
+                      more rules and match more false positives. The forge exclusions are
+                      tested at 1 and 2. Defaults to 1.
+                    format: int32
+                    maximum: 4
+                    minimum: 1
+                    type: integer
+                  placement:
+                    default: Sidecar
+                    description: |-
+                      placement is where the WAF runs. Sidecar, a container in the forge's
+                      pod, is the only placement in this release.
+                    enum:
+                    - Sidecar
+                    type: string
+                  resources:
+                    description: |-
+                      resources for the WAF container. Request bodies up to 128 KiB are
+                      buffered in memory and larger ones, up to 13 MiB, in /tmp.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  rulesFrom:
+                    description: |-
+                      rulesFrom adds SecLang rules from ConfigMap keys in the forge's
+                      namespace, before or after CRS, in list order within each stage.
+                      Editing them reaches the WAF within about a minute, without a
+                      restart. A missing ConfigMap or key, or a rule set that doesn't
+                      compile, leaves the rules the WAF runs as they were and sets WAFReady
+                      to False.
+                    items:
+                      description: |-
+                        WAFRulesSource is a ConfigMap key holding SecLang rules, and where in
+                        the rule set they load.
+                      properties:
+                        key:
+                          description: key holding the rules.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        name:
+                          description: name of the ConfigMap.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        stage:
+                          description: |-
+                            stage is BeforeCRS, for exclusions, or AfterCRS, for rules of your
+                            own.
+                          enum:
+                          - BeforeCRS
+                          - AfterCRS
+                          type: string
+                      required:
+                      - key
+                      - name
+                      - stage
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  trustedProxies:
+                    description: |-
+                      trustedProxies are the addresses or CIDRs, such as the ingress
+                      controller's pods, whose X-Forwarded-For the WAF believes for the
+                      client's address in its rules and audit log. Defaults to none: the
+                      client is the connection's peer.
+                    items:
+                      maxLength: 64
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be an IP address or a CIDR
+                        rule: isIP(self) || isCIDR(self)
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - enabled
+                type: object
             type: object
             x-kubernetes-validations:
             - message: ingress and gateway are mutually exclusive
@@ -8991,6 +9166,40 @@ spec:
                   or for a tag that doesn't name one release (latest, nightly, 28,
                   a pre-release), the one the forge's API reports.
                 type: string
+              waf:
+                description: waf reports spec.waf's firewall and the rule set it runs.
+                properties:
+                  crsVersion:
+                    description: |-
+                      crsVersion is the Core Rule Set release the operator validated the
+                      rules with.
+                    maxLength: 64
+                    type: string
+                  loadedRulesHash:
+                    description: |-
+                      loadedRulesHash identifies the rule set the WAF reports it runs.
+                      While it differs from rulesHash, a change hasn't reached the WAF yet.
+                    maxLength: 64
+                    type: string
+                  mode:
+                    description: mode is the mode of the rule set the operator last
+                      wrote.
+                    enum:
+                    - Detect
+                    - Block
+                    type: string
+                  placement:
+                    description: placement is where the WAF runs.
+                    enum:
+                    - Sidecar
+                    type: string
+                  rulesHash:
+                    description: |-
+                      rulesHash identifies the rule set the operator last wrote to the
+                      <name>-waf-rules ConfigMap.
+                    maxLength: 64
+                    type: string
+                type: object
             required:
             - ready
             type: object
