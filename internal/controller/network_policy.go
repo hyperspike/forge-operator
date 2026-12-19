@@ -220,13 +220,22 @@ func forgeIsNew(gitea *hyperv1.Forge) bool {
 		st.Image == "" && st.Version == "" && st.Host == ""
 }
 
-// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
+// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports. While
+// Anubis serves, the ingress controller or Gateway reaches the HTTP port
+// only through it.
 func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) *netv1.NetworkPolicy {
 	np := gitea.Spec.NetworkPolicy
 	runners := forgeClientPeer(gitea, roleRunner, clients.runners)
 	ingress, _ := ingressPeers(gitea)
 
-	httpFrom := append([]netv1.NetworkPolicyPeer{}, ingress...)
+	var httpFrom []netv1.NetworkPolicyPeer
+	if anubisServing(gitea) {
+		httpFrom = append(httpFrom, netv1.NetworkPolicyPeer{
+			PodSelector: &metav1.LabelSelector{MatchLabels: anubisSelector(gitea)},
+		})
+	} else {
+		httpFrom = append(httpFrom, ingress...)
+	}
 	httpFrom = append(httpFrom, runners...)
 	httpFrom = append(httpFrom, forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...)
 	if operatorNamespace != "" {
@@ -320,12 +329,15 @@ func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clie
 		return out
 	}
 	add(giteaNetworkPolicy(gitea, operatorNamespace, clients))
+	if anubisEnabled(gitea) {
+		add(anubisNetworkPolicy(gitea))
+	}
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
 		forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...))
 	if gitea.Spec.Valkey {
 		add(backendNetworkPolicy(gitea, gitea.Name+"-valkey", map[string]string{
-			"app.kubernetes.io/name":     "valkey",
+			appNameLabel:                 "valkey",
 			"app.kubernetes.io/instance": gitea.Name + "-valkey",
 		}, valkeyOperatorNamespace, valkeyMetricsPort))
 	}
@@ -335,7 +347,7 @@ func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clie
 // networkPolicyNames are every policy the operator may create for an
 // instance, so disabled ones can be deleted.
 func networkPolicyNames(gitea *hyperv1.Forge) []string {
-	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea)}
+	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea), anubisName(gitea)}
 }
 
 // upsertNetworkPolicies creates or updates the instance's NetworkPolicies and

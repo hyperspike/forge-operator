@@ -95,7 +95,7 @@ func kubernetesRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 	pod := corev1.PodSpec{
 		AutomountServiceAccountToken: new(true),
 		Volumes: []corev1.Volume{
-			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 		Containers: []corev1.Container{
 			{
@@ -108,7 +108,7 @@ func kubernetesRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 				Env: append([]corev1.EnvVar{{Name: "HOME", Value: runnerDataDir}}, common...),
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: dataVolume, MountPath: runnerDataDir},
-					{Name: "tmp", MountPath: "/tmp"},
+					{Name: tmpVolume, MountPath: "/tmp"},
 				},
 			},
 		},

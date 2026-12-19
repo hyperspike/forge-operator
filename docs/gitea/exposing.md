@@ -130,6 +130,10 @@ the Gateway API CRDs; a `Forge` that sets `spec.gateway` then reports
 `ingress` and `gateway` are mutually exclusive; the API server rejects a
 `Forge` with both.
 
+With [bot protection](bot-protection.md), the Ingress or HTTPRoute sends
+HTTP to Anubis's Service, `<name>-anubis`, once Anubis is available. SSH
+and the TCPRoute still go to the forge.
+
 ## SSH
 
 SSH is always served in-cluster on port 22 of the Service `<name>`, which

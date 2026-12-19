@@ -197,6 +197,50 @@ func TestHandlerRefusesCrossOriginRequests(t *testing.T) {
 	}
 }
 
+func TestPassthroughHandlerKeepsTheClientsHeaders(t *testing.T) {
+	got := make(chan http.Header, 1)
+	hosts := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+		hosts <- r.Host
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(srv.Close)
+	up, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := PassthroughHandler(up)
+	// A cross-site form post, such as an identity provider's, which
+	// Handler would refuse.
+	req := httptest.NewRequest(http.MethodPost, "https://git.example.com/user/oauth2/idp/callback", strings.NewReader("code=1"))
+	req.Header.Set("Origin", "https://idp.example.com")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %q", rec.Code, rec.Body)
+	}
+	hdr := <-got
+	if host := <-hosts; host != "git.example.com" {
+		t.Errorf("upstream Host = %q, want the client's", host)
+	}
+	for name, want := range map[string]string{
+		"Origin":            "https://idp.example.com",
+		"Sec-Fetch-Site":    "cross-site",
+		"X-Real-Ip":         "203.0.113.7",
+		"X-Forwarded-For":   "203.0.113.7",
+		"X-Forwarded-Proto": "https",
+	} {
+		if v := hdr.Get(name); v != want {
+			t.Errorf("%s = %q, want %q", name, v, want)
+		}
+	}
+}
+
 func TestRunServesTLSAndStreams(t *testing.T) {
 	dir := t.TempDir()
 	leaf := writePair(t, dir, 1, time.Now())

@@ -138,9 +138,9 @@ func withParentDefaults(ref gwv1.ParentReference) gwv1.ParentReference {
 	return ref
 }
 
-// serviceBackend refers to a port of the Gitea Service, with the fields the
+// serviceBackend refers to a port of the Service name, with the fields the
 // API server defaults set.
-func serviceBackend(gitea *hyperv1.Forge, port int32) gwv1.BackendRef {
+func serviceBackend(name string, port int32) gwv1.BackendRef {
 	group := gwv1.Group("")
 	kind := gwv1.Kind("Service")
 	p := port
@@ -149,7 +149,7 @@ func serviceBackend(gitea *hyperv1.Forge, port int32) gwv1.BackendRef {
 		BackendObjectReference: gwv1.BackendObjectReference{
 			Group: &group,
 			Kind:  &kind,
-			Name:  gwv1.ObjectName(gitea.Name),
+			Name:  gwv1.ObjectName(name),
 			Port:  &p,
 		},
 		Weight: &weight,
@@ -181,7 +181,7 @@ func giteaHTTPRouteSpec(gitea *hyperv1.Forge) gwv1.HTTPRouteSpec {
 		Rules: []gwv1.HTTPRouteRule{{
 			Matches: []gwv1.HTTPRouteMatch{{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &path}}},
 			BackendRefs: []gwv1.HTTPBackendRef{{
-				BackendRef: serviceBackend(gitea, servicePort(gitea, "http")),
+				BackendRef: serviceBackend(frontendService(gitea), servicePort(gitea, "http")),
 			}},
 		}},
 	}
@@ -206,7 +206,7 @@ func giteaTCPRouteSpec(gitea *hyperv1.Forge) gwv1.TCPRouteSpec {
 	return gwv1.TCPRouteSpec{
 		CommonRouteSpec: gwv1.CommonRouteSpec{ParentRefs: parents},
 		Rules: []gwv1.TCPRouteRule{{
-			BackendRefs: []gwv1.BackendRef{serviceBackend(gitea, servicePort(gitea, "ssh"))},
+			BackendRefs: []gwv1.BackendRef{serviceBackend(gitea.Name, servicePort(gitea, "ssh"))},
 		}},
 	}
 }

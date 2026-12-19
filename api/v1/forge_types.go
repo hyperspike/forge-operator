@@ -363,6 +363,94 @@ type ForgeSpec struct {
 	// enforces. Changing it rolls the MCP server, not the forge.
 	// +optional
 	MCP *ForgeMCPSpec `json:"mcp,omitempty"`
+
+	// botProtection puts a challenge proxy between the Ingress or Gateway
+	// and the forge's web UI, so AI and other scrapers crawling every
+	// commit, blame and diff page don't drive up the forge's load. Git,
+	// the API, the registries, Actions runners and OAuth2 clients pass
+	// without a challenge.
+	// +optional
+	BotProtection *BotProtectionSpec `json:"botProtection,omitempty"`
+}
+
+// BotProtectionSpec chooses how a forge is protected from scrapers.
+type BotProtectionSpec struct {
+	// anubis runs Anubis (https://anubis.techaro.lol), a proof-of-work
+	// challenge proxy, in front of the forge.
+	// +optional
+	Anubis *AnubisSpec `json:"anubis,omitempty"`
+}
+
+// AnubisSpec runs Anubis as its own Deployment, Service and
+// NetworkPolicy, named <name>-anubis. Once its pods are available, the
+// Ingress or HTTPRoute sends the forge's HTTP traffic to Anubis, which
+// forwards what passes to the forge's Service. Runners, Woodpecker, the MCP
+// server and the operator keep reaching the forge directly. With
+// spec.networkPolicy, the forge's HTTP port then admits Anubis in place of
+// the ingress controller or Gateway. Its signing key, in the Secret
+// <name>-anubis-key, is generated once and kept, so a passed challenge
+// stays valid across pod restarts. With spec.tls, anvil's TLS proxy serves
+// Anubis's port with a certificate from spec.certIssuer, and Anubis
+// verifies the forge's certificate. Changing it rolls Anubis, not the
+// forge.
+// +kubebuilder:validation:XValidation:rule="!has(self.replicas) || self.replicas == 1 || has(self.policyFrom)",message="more than one replica needs policyFrom with a shared store, such as valkey"
+type AnubisSpec struct {
+	// enabled runs Anubis; disabling it sends traffic back to the forge
+	// and deletes Anubis's objects.
+	// +required
+	Enabled bool `json:"enabled"`
+
+	// image is the Anubis image. Defaults to the release this operator
+	// version is tested with.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// replicas is the number of Anubis pods. Anubis keeps the challenges it
+	// issued in its store, which in the default policy is the pod's
+	// memory, so a challenge answered at another pod fails. More than one
+	// replica needs policyFrom with a store the pods share. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// resources for the Anubis container.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// policyFrom is a ConfigMap in this namespace holding an Anubis bot
+	// policy, which replaces the operator's. The operator's policy lets
+	// the forge's git, API, LFS, registry, feed, go-get and OAuth2 routes
+	// through, then applies Anubis's default rules. Those routes are in
+	// /etc/anubis/policy/forge.yaml, so a policy that starts its bots with
+	// "- import: /etc/anubis/policy/forge.yaml" keeps them. Editing the
+	// ConfigMap rolls Anubis.
+	// +optional
+	PolicyFrom *AnubisPolicySource `json:"policyFrom,omitempty"`
+
+	// serveRobotsTxt has Anubis answer /robots.txt with its own, which
+	// disallows every crawler, search engines included. Unset, /robots.txt
+	// is the forge's: its default, or custom/public/robots.txt mounted
+	// with extraVolumes and extraVolumeMounts.
+	// +optional
+	ServeRobotsTxt bool `json:"serveRobotsTxt,omitempty"`
+}
+
+// AnubisPolicySource selects the ConfigMap key holding an Anubis policy.
+type AnubisPolicySource struct {
+	// name of the ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// key holding the policy, in YAML or JSON. Defaults to botPolicy.yaml.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Key string `json:"key,omitempty"`
 }
 
 // ForgeMCPSpec configures a forge's MCP server: gitea-mcp in stateless HTTP

@@ -102,23 +102,36 @@ func watchSecretRefs(mgr ctrl.Manager, b *builder.Builder, obj client.Object, li
 		return nil, err
 	}
 	return b.Watches(&corev1.Secret{},
-		handler.EnqueueRequestsFromMapFunc(secretReferrers(mgr.GetClient(), list)),
+		handler.EnqueueRequestsFromMapFunc(referrers(mgr.GetClient(), list, secretRefsField)),
 		builder.WithPredicates(secretDataChanged)), nil
 }
 
-// secretReferrers maps a Secret to reconcile requests for the resources of
-// list's type, in the same namespace, whose secretRefsField index holds its
-// name.
-func secretReferrers(c client.Reader, list client.ObjectList) handler.MapFunc {
-	return func(ctx context.Context, secret client.Object) []reconcile.Request {
+// watchConfigMapRefs indexes obj's type with refs and returns a watch on
+// ConfigMaps that enqueues every resource of that type referencing the
+// changed ConfigMap. The cache drops ConfigMaps' data, so any update to a
+// referenced one causes a reconcile, which reads it from the API server.
+func watchConfigMapRefs(mgr ctrl.Manager, b *builder.Builder, obj client.Object, list client.ObjectList,
+	refs func(client.Object) []string) (*builder.Builder, error) {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), obj, configMapRefsField, refs); err != nil {
+		return nil, err
+	}
+	return b.Watches(&corev1.ConfigMap{},
+		handler.EnqueueRequestsFromMapFunc(referrers(mgr.GetClient(), list, configMapRefsField))), nil
+}
+
+// referrers maps a Secret or ConfigMap to reconcile requests for the
+// resources of list's type, in the same namespace, whose field index holds
+// its name.
+func referrers(c client.Reader, list client.ObjectList, field string) handler.MapFunc {
+	return func(ctx context.Context, ref client.Object) []reconcile.Request {
 		items, ok := list.DeepCopyObject().(client.ObjectList)
 		if !ok {
 			return nil
 		}
-		if err := c.List(ctx, items, client.InNamespace(secret.GetNamespace()),
-			client.MatchingFields{secretRefsField: secret.GetName()}); err != nil {
-			log.FromContext(ctx).Error(err, "listing resources that reference a secret",
-				"secret", client.ObjectKeyFromObject(secret))
+		if err := c.List(ctx, items, client.InNamespace(ref.GetNamespace()),
+			client.MatchingFields{field: ref.GetName()}); err != nil {
+			log.FromContext(ctx).Error(err, "listing resources that reference an object",
+				"object", client.ObjectKeyFromObject(ref))
 			return nil
 		}
 		var reqs []reconcile.Request

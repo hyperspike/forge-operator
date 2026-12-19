@@ -78,6 +78,12 @@ const (
 	mcpTransport = "http"
 	// appInstanceLabel is the recommended label naming an app's instance.
 	appInstanceLabel = "app.kubernetes.io/instance"
+	// appNameLabel is the recommended label naming an app.
+	appNameLabel = "app.kubernetes.io/name"
+	// tmpVolume is the writable /tmp of pods with a read-only root.
+	tmpVolume = "tmp"
+	// tlsVolume holds a TLS proxy's certificate and key.
+	tlsVolume = "tls"
 )
 
 func mcpEnabled(gitea *hyperv1.Forge) bool {
@@ -121,7 +127,7 @@ func mcpURL(gitea *hyperv1.Forge) string {
 // select the forge's own pods, for its Service among others.
 func mcpSelector(gitea *hyperv1.Forge) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":    "gitea-mcp",
+		appNameLabel:                "gitea-mcp",
 		appInstanceLabel:            mcpName(gitea),
 		"app.kubernetes.io/part-of": Gitea,
 	}
@@ -155,8 +161,8 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 	if spec.ReadOnly {
 		args = append(args, "-read-only")
 	}
-	mounts := []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}
-	vols := []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	mounts := []corev1.VolumeMount{{Name: tmpVolume, MountPath: "/tmp"}}
+	vols := []corev1.Volume{{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	annotations := map[string]string{}
 	if len(ca) > 0 {
 		args = append(args, "-ca-cert", mcpCADir+"/"+runnerCAKey)
@@ -217,7 +223,7 @@ func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Vol
 		ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{mcpBinary, "-healthcheck"}}},
 		PeriodSeconds: 10,
 	}
-	*vols = append(*vols, corev1.Volume{Name: "tls", VolumeSource: corev1.VolumeSource{
+	*vols = append(*vols, corev1.Volume{Name: tlsVolume, VolumeSource: corev1.VolumeSource{
 		Secret: &corev1.SecretVolumeSource{SecretName: mcpTLSSecret(gitea)},
 	}})
 	probe := &corev1.Probe{
@@ -227,7 +233,7 @@ func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Vol
 		PeriodSeconds: 10,
 	}
 	proxy := corev1.Container{
-		Name:  "tls",
+		Name:  tlsVolume,
 		Image: anvilImage(gitea),
 		Args: []string{"tls-proxy",
 			"-listen", fmt.Sprintf(":%d", mcpTLSPort),
@@ -236,7 +242,7 @@ func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Vol
 			"-key", mcpTLSDir + "/tls.key",
 		},
 		Ports:          []corev1.ContainerPort{{Name: mcpPortName, ContainerPort: mcpTLSPort, Protocol: corev1.ProtocolTCP}},
-		VolumeMounts:   []corev1.VolumeMount{{Name: "tls", MountPath: mcpTLSDir, ReadOnly: true}},
+		VolumeMounts:   []corev1.VolumeMount{{Name: tlsVolume, MountPath: mcpTLSDir, ReadOnly: true}},
 		ReadinessProbe: probe,
 		LivenessProbe:  probe.DeepCopy(),
 	}
@@ -246,14 +252,20 @@ func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Vol
 // mcpCertificate is the MCP Service's certificate, from the forge's issuer,
 // so clients that trust the forge's CA trust it too.
 func mcpCertificate(gitea *hyperv1.Forge, clusterDomain string) *certv1.Certificate {
-	svc := mcpName(gitea) + "." + gitea.Namespace + ".svc"
+	return serviceCertificate(gitea, mcpTLSName(gitea), mcpTLSSecret(gitea), mcpSelector(gitea), clusterDomain)
+}
+
+// serviceCertificate is the certificate, from the forge's issuer, of the
+// Service name in the forge's namespace, written to secret.
+func serviceCertificate(gitea *hyperv1.Forge, name, secret string, labels map[string]string, clusterDomain string) *certv1.Certificate {
+	svc := name + "." + gitea.Namespace + ".svc"
 	return &certv1.Certificate{
-		ObjectMeta: metav1.ObjectMeta{Name: mcpTLSName(gitea), Namespace: gitea.Namespace, Labels: mcpSelector(gitea)},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: gitea.Namespace, Labels: labels},
 		Spec: certv1.CertificateSpec{
 			CommonName: svc,
-			SecretName: mcpTLSSecret(gitea),
+			SecretName: secret,
 			IssuerRef:  cmetav1.IssuerReference{Name: gitea.Spec.CertIssuer, Kind: gitea.Spec.CertIssuerType},
-			DNSNames:   []string{mcpName(gitea), mcpName(gitea) + "." + gitea.Namespace, svc, svc + "." + clusterDomain},
+			DNSNames:   []string{name, name + "." + gitea.Namespace, svc, svc + "." + clusterDomain},
 		},
 	}
 }

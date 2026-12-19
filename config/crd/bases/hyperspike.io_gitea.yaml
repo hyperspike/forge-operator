@@ -1064,6 +1064,139 @@ spec:
                       ones in place.
                     type: boolean
                 type: object
+              botProtection:
+                description: |-
+                  botProtection puts a challenge proxy between the Ingress or Gateway
+                  and the forge's web UI, so AI and other scrapers crawling every
+                  commit, blame and diff page don't drive up the forge's load. Git,
+                  the API, the registries, Actions runners and OAuth2 clients pass
+                  without a challenge.
+                properties:
+                  anubis:
+                    description: |-
+                      anubis runs Anubis (https://anubis.techaro.lol), a proof-of-work
+                      challenge proxy, in front of the forge.
+                    properties:
+                      enabled:
+                        description: |-
+                          enabled runs Anubis; disabling it sends traffic back to the forge
+                          and deletes Anubis's objects.
+                        type: boolean
+                      image:
+                        description: |-
+                          image is the Anubis image. Defaults to the release this operator
+                          version is tested with.
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      policyFrom:
+                        description: |-
+                          policyFrom is a ConfigMap in this namespace holding an Anubis bot
+                          policy, which replaces the operator's. The operator's policy lets
+                          the forge's git, API, LFS, registry, feed, go-get and OAuth2 routes
+                          through, then applies Anubis's default rules. Those routes are in
+                          /etc/anubis/policy/forge.yaml, so a policy that starts its bots with
+                          "- import: /etc/anubis/policy/forge.yaml" keeps them. Editing the
+                          ConfigMap rolls Anubis.
+                        properties:
+                          key:
+                            description: key holding the policy, in YAML or JSON.
+                              Defaults to botPolicy.yaml.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: name of the ConfigMap.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      replicas:
+                        description: |-
+                          replicas is the number of Anubis pods. Anubis keeps the challenges it
+                          issued in its store, which in the default policy is the pod's
+                          memory, so a challenge answered at another pod fails. More than one
+                          replica needs policyFrom with a store the pods share. Defaults to 1.
+                        format: int32
+                        maximum: 10
+                        minimum: 1
+                        type: integer
+                      resources:
+                        description: resources for the Anubis container.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      serveRobotsTxt:
+                        description: |-
+                          serveRobotsTxt has Anubis answer /robots.txt with its own, which
+                          disallows every crawler, search engines included. Unset, /robots.txt
+                          is the forge's: its default, or custom/public/robots.txt mounted
+                          with extraVolumes and extraVolumeMounts.
+                        type: boolean
+                    required:
+                    - enabled
+                    type: object
+                    x-kubernetes-validations:
+                    - message: more than one replica needs policyFrom with a shared
+                        store, such as valkey
+                      rule: '!has(self.replicas) || self.replicas == 1 || has(self.policyFrom)'
+                type: object
               certIssuer:
                 description: certIssuer is the cert-manager issuer for the TLS certificate.
                 type: string
