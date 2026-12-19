@@ -50,7 +50,7 @@ mirrors, migrations and webhooks. They need a CNI that enforces them.
 
 | Port | Accepts |
 |------|---------|
-| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (see below), the operator's namespace, `clientsFrom` |
+| Gitea HTTP | `ingressFrom`, runners (see below), Woodpecker servers (see below), the operator's namespace, the [MCP server](mcp.md) with `spec.mcp`, `clientsFrom` |
 | Gitea SSH | runners and `clientsFrom`; plus `ingressFrom` with `gateway.ssh`, or everyone with `externalSSH` |
 | Postgres, Valkey | Gitea, their own cluster's pods, `operatorsFrom`; Postgres also Woodpecker servers |
 | Metrics (with `prometheus`) | `metricsFrom` |
@@ -97,7 +97,9 @@ set it, or the Ingress or Gateway can't reach Gitea (a Warning event says
 so). `operatorsFrom` defaults to the `postgres-operator` (Zalando) or
 `cnpg-system` (CloudNativePG) namespace and `valkey-operator-system`.
 
-Disabling `networkPolicy` deletes the policies.
+Disabling `networkPolicy` deletes the policies. The [MCP server](mcp.md#who-can-reach-it)'s
+policy, `<name>-mcp`, is the exception: it exists whenever `spec.mcp` is
+enabled, and limits the server's egress as well as its ingress.
 
 The operator's own metrics endpoint has an optional NetworkPolicy too; see
 [Monitoring](monitoring.md#the-operators-metrics).
@@ -106,7 +108,7 @@ The operator's own metrics endpoint has an optional NetworkPolicy too; see
 
 | Credential | Where | Rotation |
 |------------|-------|----------|
-| Site administrator `gitea`: password, API token and user ID | Secret `<name>-admin` | Generated once. The Secret is the source of truth: anvil keeps the password in the database matching it, so editing the Secret changes the password within a minute or two, without a restart, and a change made in the web UI is reset (anvil logs a warning when it does). The same goes for demoting, deactivating or barring the account from signing in. If it's renamed, the next pod start renames it back, unless it owns packages or another user has taken the name. anvil finds the account by the user ID the operator records in the Secret's `id` key, and never makes another user the admin: a user who registers the name `gitea` after a rename is left alone, and the pod doesn't start until that user is renamed or deleted. |
+| Site administrator `gitea`: password, API token and user ID | Secret `<name>-admin` | Generated once. The Secret is the source of truth: anvil keeps the password in the database matching it, so editing the Secret changes the password within a minute or two, without a restart, and a change made in the web UI is reset (anvil logs a warning when it does). The same goes for demoting, deactivating or barring the account from signing in. If it's renamed, anvil renames it back within a minute or so, without a restart, unless it owns packages or another user has taken the name. anvil finds the account by the user ID the operator records in the Secret's `id` key, and never makes another user the admin: a user who registers the name `gitea` after a rename is left alone, and the pod doesn't start until that user is renamed or deleted. |
 | Gitea's `SECRET_KEY`, `INTERNAL_TOKEN`, JWT secrets | the data volume's `app.ini` | Generated on first start and kept; carried over by a [restore](backup-restore.md#restoring). |
 | Database user | the Postgres operator's Secret | Managed by the Postgres operator. |
 | Valkey password | Secret `<name>-valkey` | Managed by the Valkey operator. |

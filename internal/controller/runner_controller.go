@@ -108,6 +108,19 @@ func (r *RunnerReconciler) reconcileRunner(ctx context.Context, runner *hyperv1.
 	if m == nil {
 		return res, nil
 	}
+	// An instance-wide Runner on a connection registers through the admin
+	// API, which an org owner's token is refused.
+	if m.scope.org == "" && m.forge == (types.NamespacedName{}) {
+		err := requireSiteAdmin(m.h, "an instance-wide Runner")
+		if refused, ok := stderrors.AsType[*missingCapability](err); ok {
+			markCondition(runner, &runner.Status.Conditions, conditionReady, metav1.ConditionFalse, refused.reason, refused.message)
+			return ctrl.Result{RequeueAfter: missingCapabilityRecheck}, nil
+		}
+		if err != nil {
+			markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+	}
 	t := managedTarget(runner, m)
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url
@@ -195,7 +208,7 @@ func (r *RunnerReconciler) upsertRunner(ctx context.Context, runner *hyperv1.Run
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
-	if err := r.upsertRunnerConfig(ctx, runner, t.forge, false); err != nil {
+	if err := r.upsertRunnerConfig(ctx, runner, t, false); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
 	if err := r.upsertRunnerSts(ctx, runner, t); err != nil {
@@ -709,7 +722,7 @@ func (r *RunnerReconciler) upsertRunnerSts(ctx context.Context, runner *hyperv1.
 	logger := log.FromContext(ctx)
 
 	sts := runnerStatefulSet(runner, t)
-	if err := applyRunnerConfig(runner, &sts.Spec.Template, t.forge, false); err != nil {
+	if err := applyRunnerConfig(runner, &sts.Spec.Template, t, false); err != nil {
 		return err
 	}
 	applyRunnerCA(t, &sts.Spec.Template)

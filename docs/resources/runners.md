@@ -455,6 +455,15 @@ Each job pod then gets:
   any proxy that adds the provider's credentials) holds the model keys, so
   job pods never see one. Map the URL to the variable your agent reads,
   such as `ANTHROPIC_BASE_URL`, in the workflow.
+- **The forge's [MCP server](../gitea/mcp.md)'s URL** as `FORGE_MCP_URL`,
+  such as `http://git-mcp.default.svc/mcp`, when the `Forge` the runners
+  register with has `spec.mcp`. A forge reached through a connection or
+  `spec.remote` has no server the operator knows of.
+- **The forge's private CA**, when its in-cluster certificate has one,
+  mounted at `/etc/forge-ca/ca.crt` and named by `FORGE_CA_CERT` and
+  `NODE_EXTRA_CA_CERTS`, so jobs can verify the forge's Services and,
+  with `spec.tls`, its MCP server. `NODE_EXTRA_CA_CERTS` adds to the
+  system roots rather than replacing them.
 - **Default-deny egress.** The policy `<runner>-jobs` lets job pods reach
   only:
 
@@ -462,6 +471,7 @@ Each job pod then gets:
   |---|---|
   | Cluster DNS (`kube-system` pods labelled `k8s-app: kube-dns`) | 53 UDP and TCP |
   | The forge's pods | `http`, `ssh` |
+  | The forge's MCP server's pods, when it has `spec.mcp` | `mcp` |
   | The ingress controller's pods, when the `Forge` has `ingress.host` | all |
   | The model gateway's pods | the Service port's target port |
   | The `Runner`'s own pods, for the cache server | `config.cache.port`, pinned to 8088 unless set |
@@ -550,3 +560,10 @@ and [agent runners](#agent-runners) the reasons an agent `Runner` is
 held). `status.url` is the URL the runners connect to (the
 instance's in-cluster Service for `org` and `instance`), and `status.tls`
 says whether that is over TLS.
+
+An `instance` `Runner` on a [connection](external.md) registers through
+the admin API, so the operator first checks the connection's token may use
+it. A token that isn't a site administrator's with `write:admin`, such as
+an org owner's, sets `Ready` False with `AdminTokenRequired` before
+anything is created. The token Secret is watched; the token's account
+being made an admin in the forge isn't, so the `Runner` asks again hourly.

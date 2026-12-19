@@ -11,6 +11,11 @@ the parts the operator ships today:
 - a model gateway, which holds the model provider's key so that job pods
   never see it.
 
+The forge can also run an [MCP server](mcp.md) (`spec.mcp`), which
+gives the agent the forge's issues, pull requests and repositories as
+tools, with the bot's token. The workflow below calls the API directly,
+which works without it.
+
 A planned `ForgeAgent` kind will set the same thing up from one resource
 ([design](../design/software-factory-agent.md)). Until then you wire the
 pieces together yourself, as below.
@@ -73,7 +78,8 @@ Why these choices:
   `mode: Persistent`. On Forgejo 16 and later, a bot's
   tokens are minted with the admin token. Gitea uses the password in the
   `<forge>-admin` Secret instead, so a Gitea reached through
-  `instance.connection` can't have bots
+  `instance.connection` needs the connection's
+  [`adminPasswordSecretRef`](../resources/external.md) for bots
   ([`AdminPasswordRequired`](../resources/users.md#bots)).
 - **No forge-wide runners.** A runner registered to the whole forge
   (`spec.instance`, or one added by hand in the site administration) can
@@ -338,7 +344,10 @@ spec:
 Don't give the org Actions secrets, other runners or other repositories:
 its home repository's jobs would get them. Job pods get
 `MODEL_GATEWAY_URL` (`http://agentgateway.ai.svc:4000`), and can reach the
-forge, the gateway, cluster DNS and the hosts you list.
+forge, the gateway, cluster DNS and the hosts you list. With `spec.mcp` on
+the forge they also get `FORGE_MCP_URL` and can reach its MCP server; a
+forge with a private CA puts it at `FORGE_CA_CERT` and in
+`NODE_EXTRA_CA_CERTS`.
 
 Without `fqdns`, the agent can't download dependencies, so it can't run
 tests that need them. Allow the mirrors it needs, or bake the dependencies
@@ -576,6 +585,8 @@ The agent is contained only while all of these hold:
   mustn't see each other need separate agents. On Forgejo, a token can be
   [limited to repositories](../resources/users.md#limiting-a-token-to-repositories),
   but only to ones that exist when it's created, which the forks may not.
+  Even then, a token with `write:issue` can open issues and comment on
+  any public repository whose owning user or org is public too.
 - **The gateway can't tell agents apart.** Job pods call it without a
   credential, so its logs show only their addresses. Run a gateway per
   agent to account for each one's spending.

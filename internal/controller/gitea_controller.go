@@ -426,6 +426,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if r.WebhookAllowedHost != "" {
 		inlineConfig["webhook"] = "ALLOWED_HOST_LIST=external," + r.WebhookAllowedHost
 	}
+	if proxy, ok := proxyConfig(gitea); ok {
+		inlineConfig[proxySection] = proxy
+	}
 	// spec.indexer and the user's own settings go last, over the
 	// operator's defaults.
 	ok, err := r.userConfig(ctx, gitea, inlineConfig)
@@ -473,7 +476,16 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		hashed = append(hashed, map[string]string{"signing": configHash(stringData(signing.data))})
 	}
 	if err := r.upsertGiteaSts(ctx, gitea, configHash(hashed...), signing); err != nil {
-		return ctrl.Result{}, err
+		var invalid *podSpecInvalid
+		if !stderrors.As(err, &invalid) {
+			return ctrl.Result{}, err
+		}
+		// The running pod is left as it is until the spec is fixed.
+		if c := meta.FindStatusCondition(gitea.Status.Conditions, conditionReady); c == nil || c.Reason != reasonPodSpecInvalid {
+			r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, reasonPodSpecInvalid, "Configure", "%s", invalid.msg)
+		}
+		markReady(gitea, false, reasonPodSpecInvalid, invalid.msg)
+		return ctrl.Result{}, nil
 	}
 	// The init scripts once lived in these Secrets; anvil's init
 	// subcommands replaced them. Delete them only now that the
@@ -492,6 +504,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	if err := r.upsertGateway(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.upsertMCP(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -778,6 +793,20 @@ func (r *ForgeReconciler) pgRunning(ctx context.Context, gitea *hyperv1.Forge) (
 
 // }}}
 
+// valkeyIssuer is the issuer of the Valkey's certificate: the forge's own, or
+// nil when it names none. The kind is always set, since a Valkey's issuerRef
+// defaults to Issuer and spec.certIssuerType to ClusterIssuer.
+func valkeyIssuer(gitea *hyperv1.Forge) *valkeyv1.IssuerRef {
+	if gitea.Spec.CertIssuer == "" {
+		return nil
+	}
+	kind := gitea.Spec.CertIssuerType
+	if kind == "" {
+		kind = certv1.ClusterIssuerKind
+	}
+	return &valkeyv1.IssuerRef{Name: gitea.Spec.CertIssuer, Kind: kind}
+}
+
 // upsertValkey - Create or update a valkey cluster {{{
 func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
@@ -798,8 +827,7 @@ func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge
 	}
 	if gitea.Spec.TLS {
 		vk.Spec.TLS = true
-		vk.Spec.CertIssuer = gitea.Spec.CertIssuer
-		vk.Spec.CertIssuerType = gitea.Spec.CertIssuerType
+		vk.Spec.IssuerRef = valkeyIssuer(gitea)
 	}
 	if err := controllerutil.SetControllerReference(gitea, vk, r.Scheme); err != nil {
 		return err
@@ -2424,6 +2452,15 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 		},
 	}
 	sts.Spec.Template.Spec.Containers[0].Env = append(sts.Spec.Template.Spec.Containers[0].Env, envs...)
+	if gitea.Spec.Proxy != nil {
+		// The forge's and anvil's own requests; the user's extra containers
+		// set their own.
+		proxy := proxyEnv(gitea, r.clusterDomain(ctx, gitea))
+		for i := range 2 {
+			sts.Spec.Template.Spec.Containers[i].Env = append(sts.Spec.Template.Spec.Containers[i].Env, proxy...)
+		}
+	}
+	applyIssuerTrust(gitea, &sts.Spec.Template.Spec)
 	applyScheduling(gitea, &sts.Spec.Template.Spec)
 	if restoring(gitea) {
 		src, err := r.restoreSource(ctx, gitea)
@@ -2436,6 +2473,13 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	applyPodOptions(gitea, &sts.Spec.Template, labels(gitea.Name))
 	if gitea.Spec.Rootless {
 		applyRestricted(&sts.Spec.Template.Spec, r.OpenShift)
+	}
+	claims := make([]string, 0, len(sts.Spec.VolumeClaimTemplates))
+	for _, c := range sts.Spec.VolumeClaimTemplates {
+		claims = append(claims, c.Name)
+	}
+	if err := applyExtras(gitea, &sts.Spec.Template.Spec, claims); err != nil {
+		return err
 	}
 	if cfgHash != "" {
 		if sts.Spec.Template.Annotations == nil {
@@ -2743,6 +2787,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Owns(&certv1.Certificate{})
 	}
 	return b.Owns(&appsv1.StatefulSet{}).
+		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
 		Owns(&netv1.Ingress{}).
 		Owns(&netv1.NetworkPolicy{}).

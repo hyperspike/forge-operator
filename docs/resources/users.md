@@ -141,8 +141,11 @@ repositories it names:
 
 - The token can then only have the `read:issue`, `write:issue`,
   `read:repository` and `write:repository` scopes, as Forgejo requires.
-- It can't reach private repositories outside the list, and can only
-  read public ones, as anyone can.
+- It can't reach private repositories outside the list, or any
+  repository of a private or limited org or user. It keeps read access
+  to every other public repository, and with `write:issue` read access
+  is enough to open issues and comment on them. Keep the repositories a
+  bot mustn't post to private, or in a private or limited org.
 - Changing the list replaces the token.
 - Gitea, and Forgejo before 15, can't limit a token this way. There the
   token isn't created, a token of that name made before `repositories`
@@ -180,10 +183,12 @@ spec:
   as the admin with the password in the `<forge>-admin` Secret, and
   creates the tokens as soon as that Secret has one. A Gitea, or a
   Forgejo before 16, reached through [`instance.connection`](external.md)
-  has no such Secret, so a bot's tokens aren't created there, and `Ready`
-  is False with `AdminPasswordRequired`. The User asks the forge again every
-  hour, so its tokens are created without an edit if the forge is later
-  upgraded to a release that can mint them.
+  has no such Secret: the operator signs in as the admin the connection's
+  token belongs to, with the password from the connection's
+  `adminPasswordSecretRef`. Without it, a bot's tokens aren't created
+  there, and `Ready` is False with `AdminPasswordRequired`. The User asks
+  the forge again every hour, so its tokens are created without an edit if
+  the forge is later upgraded to a release that can mint them.
 - **It's a restricted user.** It sees only the orgs, teams and
   repositories it is given, even public ones. Give it access to each
   repository it needs, as a collaborator or through a team without
@@ -238,8 +243,13 @@ without calling it.
 `Ready` is True once the account exists and matches the spec. While it's
 False the reason says why: `GiteaNotFound`, `GiteaNotReady` (the instance
 is starting), `AdminPasswordRequired` (a bot's tokens on a Gitea, or a
-Forgejo before 16, reached through a connection; if another error happens
+Forgejo before 16, reached through a connection without
+`adminPasswordSecretRef`, or whose token isn't a site admin's; if another error happens
 too, its message is added), `AccountExists` (a bot's name is taken by an
-account it didn't create), `TokenRepositoriesUnsupported` (a token has
+account it didn't create), `AdminTokenRequired` (the `User` is on a
+connection whose token can't use the admin API: it isn't a site
+administrator's with `write:admin`, such as an org owner's; nothing is
+sent to the forge, and a `User` that never created its account is
+released when deleted), `TokenRepositoriesUnsupported` (a token has
 `repositories`, which the forge can't do), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.

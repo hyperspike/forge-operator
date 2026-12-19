@@ -39,11 +39,13 @@ type GiteaConnection struct {
 	// +required
 	URL string `json:"url"`
 
-	// tokenSecretRef is the key of a Secret holding an access token of a
-	// site administrator, with the write:admin, write:organization,
-	// write:repository and write:user scopes (all, to manage everything the
-	// operator can). A change applies on the next reconcile, so it can be
-	// rotated in place.
+	// tokenSecretRef is the key of a Secret holding an access token. An
+	// org owner's token with write:organization and write:repository
+	// covers an Org and its Repos and org Runners; a User, a User's Repo
+	// and an instance-wide Runner need a site administrator's, with
+	// write:admin, write:user and write:repository (all, to manage
+	// everything the operator can). A change applies on the next
+	// reconcile, so it can be rotated in place.
 	// +required
 	TokenSecretRef corev1.SecretKeySelector `json:"tokenSecretRef"`
 
@@ -52,6 +54,17 @@ type GiteaConnection struct {
 	// trusted.
 	// +optional
 	CASecretRef *corev1.SecretKeySelector `json:"caSecretRef,omitempty"`
+
+	// adminPasswordSecretRef is the key of a Secret holding the password
+	// of the site administrator that tokenSecretRef's token belongs to.
+	// Gitea, and Forgejo before v16, mint a bot User's tokens only for an
+	// admin signed in with a password, so without it a bot's tokens aren't
+	// created there and the User reports AdminPasswordRequired. The
+	// account must sign in with a local password and have no two-factor
+	// authentication or security keys enrolled: give the operator an admin
+	// account of its own. A change applies on the next reconcile.
+	// +optional
+	AdminPasswordSecretRef *corev1.SecretKeySelector `json:"adminPasswordSecretRef,omitempty"`
 }
 
 // UserRef refers to a User.

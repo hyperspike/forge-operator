@@ -28,6 +28,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.ingress) || (!has(self.ingress.host) && !has(self.ingress.className) && !has(self.ingress.annotations) && !has(self.ingress.certificate))",message="ingress and gateway are mutually exclusive"
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.certificate) || has(self.gateway.certificate.issuer) || has(self.certIssuer)",message="gateway.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer) || has(self.certIssuer)",message="ingress.certificate needs an issuer, or spec.certIssuer to default to"
+// +kubebuilder:validation:XValidation:rule="!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls) && self.tls)",message="trustCertIssuer needs tls"
 // +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="backup needs objectStorage of type s3, gcs or azure"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="restore needs objectStorage of type s3, gcs or azure"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && self.restore.source.type == self.objectStorage.type)",message="restore.source must be in the instance's objectStorage type"
@@ -148,6 +149,73 @@ type ForgeSpec struct {
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 
+	// hostAliases are added to the Gitea pod's /etc/hosts, e.g. for mirror
+	// or webhook hosts that DNS doesn't resolve.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	HostAliases []corev1.HostAlias `json:"hostAliases,omitempty"`
+
+	// dnsPolicy of the Gitea pod. Defaults to ClusterFirst.
+	// +kubebuilder:validation:Enum=ClusterFirstWithHostNet;ClusterFirst;Default;None
+	// +optional
+	DNSPolicy corev1.DNSPolicy `json:"dnsPolicy,omitempty"`
+
+	// dnsConfig of the Gitea pod: nameservers, searches and options added
+	// to those dnsPolicy gives it, or all of them with dnsPolicy None.
+	// +optional
+	DNSConfig *corev1.PodDNSConfig `json:"dnsConfig,omitempty"`
+
+	// proxy sends the forge's and anvil's outbound HTTP through an egress
+	// proxy: mirrors, migrations, webhooks, avatars, OAuth2 discovery and
+	// object storage. It sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY, in both
+	// cases, on the forge and anvil containers, and [proxy] PROXY_ENABLED in
+	// app.ini, which makes the forge follow them. In-cluster hosts, the
+	// Kubernetes API and localhost are always left out of the proxy.
+	// Changing it rolls the pod.
+	// +optional
+	Proxy *ProxySpec `json:"proxy,omitempty"`
+
+	// extraVolumes are added to the Gitea pod, for extraVolumeMounts,
+	// extraInitContainers and extraContainers. A name the operator uses for
+	// its own volumes is refused, and Ready is False with PodSpecInvalid.
+	// Secrets and ConfigMaps they mount aren't watched: the kubelet updates
+	// mounted ones in place, except through subPath, and the pod isn't
+	// rolled.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ExtraVolumes []corev1.Volume `json:"extraVolumes,omitempty"`
+
+	// extraVolumeMounts are added to the forge container, e.g. to mount
+	// templates or assets under /data/gitea/custom. Each names a volume of
+	// the pod, usually one of extraVolumes. A mountPath the operator
+	// already mounts something at is refused, and Ready is False with
+	// PodSpecInvalid.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ExtraVolumeMounts []corev1.VolumeMount `json:"extraVolumeMounts,omitempty"`
+
+	// extraInitContainers run after the operator's init containers, before
+	// the forge starts. One with restartPolicy Always is a sidecar. With
+	// rootless, one without a securityContext gets the restricted one the
+	// operator's containers have; one with its own must still meet the
+	// restricted Pod Security Standard. Their resources are their own:
+	// anvilResources doesn't apply. A name the operator uses is refused.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ExtraInitContainers []corev1.Container `json:"extraInitContainers,omitempty"`
+
+	// extraContainers run beside the forge and anvil, such as a log
+	// shipper. securityContext and resources work as in
+	// extraInitContainers. A name the operator uses is refused.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	ExtraContainers []corev1.Container `json:"extraContainers,omitempty"`
+
 	// resources for the forge container, and for the migrate init container
 	// that runs the forge's binary. Unset, the containers have no requests
 	// or limits.
@@ -234,6 +302,16 @@ type ForgeSpec struct {
 	// +optional
 	CertIssuer string `json:"certIssuer,omitempty"`
 
+	// trustCertIssuer adds the CA that issued the forge's TLS certificate to
+	// the CAs the forge trusts for its own outbound HTTPS, such as webhooks
+	// and mirrors to in-cluster services whose certificates come from the
+	// same issuer. Public CAs stay trusted. It mounts only the ca.crt of the
+	// forge's TLS Secret and adds it to SSL_CERT_DIR; the forge reads it when
+	// it starts, so a rotated CA is trusted after the pod restarts. Needs
+	// tls. Changing it rolls the pod.
+	// +optional
+	TrustCertIssuer bool `json:"trustCertIssuer,omitempty"`
+
 	// certIssuerType is the kind of certIssuer.
 	// +kubebuilder:default:="ClusterIssuer"
 	// +kubebuilder:validation:Enum=ClusterIssuer;Issuer
@@ -277,6 +355,60 @@ type ForgeSpec struct {
 	// upgrade configures how a change to image is applied.
 	// +optional
 	Upgrade *ForgeUpgradeSpec `json:"upgrade,omitempty"`
+
+	// mcp runs an MCP server next to the forge, so AI agents reach its
+	// issues, pull requests and repositories through tools rather than raw
+	// API calls. The server holds no credentials: each request carries the
+	// caller's own forge token, whose scopes and repository limits the forge
+	// enforces. Changing it rolls the MCP server, not the forge.
+	// +optional
+	MCP *ForgeMCPSpec `json:"mcp,omitempty"`
+}
+
+// ForgeMCPSpec configures a forge's MCP server: gitea-mcp in stateless HTTP
+// mode, which serves Gitea and Forgejo alike. Its Deployment, Service and
+// NetworkPolicy are named <name>-mcp, and it answers at
+// http://<name>-mcp.<namespace>.svc/mcp.
+type ForgeMCPSpec struct {
+	// enabled runs the server; disabling it deletes the server's objects.
+	// +required
+	Enabled bool `json:"enabled"`
+
+	// image is the gitea-mcp image. Defaults to the release this operator
+	// version is tested with.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// replicas is the number of server pods. The server keeps no state
+	// between requests, so any pod can answer any request. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// resources for the server's container.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// readOnly exposes only the tools that read. A write-capable server
+	// lets a caller do nothing its token doesn't already allow, so this
+	// limits what agents can do through the server, not what their tokens
+	// can.
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
+
+	// clientsFrom selects the pods that may call the server, as
+	// NetworkPolicy peers. The job and runner pods of Runners that
+	// register with this forge are always admitted. A request without a
+	// token acts anonymously and can read whatever the forge shows
+	// signed-out visitors, so the server's NetworkPolicy, which this
+	// feeds, is always created, whatever spec.networkPolicy says.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	ClientsFrom []netv1.NetworkPolicyPeer `json:"clientsFrom,omitempty"`
 }
 
 // ForgeUpgradeSpec configures how a change to a forge's image is applied.
@@ -344,6 +476,37 @@ type GiteaBackupSpec struct {
 	// suspend stops scheduling backups, leaving existing ones in place.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+}
+
+// ProxySpec is the egress proxy a forge's outbound HTTP goes through. The
+// URLs are in the pod's spec, so they can't hold credentials: use a proxy
+// that admits the forge by its address, or another means of
+// authentication.
+// +kubebuilder:validation:XValidation:rule="has(self.http) || has(self.https)",message="set http, https or both"
+type ProxySpec struct {
+	// http is the proxy for http:// URLs, such as http://proxy.corp:3128.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^@/\s]+/?$`
+	// +optional
+	HTTP string `json:"http,omitempty"`
+
+	// https is the proxy for https:// URLs, often the same as http.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^@/\s]+/?$`
+	// +optional
+	HTTPS string `json:"https,omitempty"`
+
+	// noProxy are more hosts reached directly: a host name, a domain with a
+	// leading dot for its subdomains, an IP address or a CIDR. The cluster's
+	// Service domain, the Kubernetes API, localhost and 127.0.0.1 are always
+	// added. Add hosts the forge reaches by a short name, or by a Pod or
+	// Service IP, which those don't cover.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[^,\s]+$`
+	// +optional
+	NoProxy []string `json:"noProxy,omitempty"`
 }
 
 // NetworkPolicySpec configures the NetworkPolicies for a Gitea instance. They

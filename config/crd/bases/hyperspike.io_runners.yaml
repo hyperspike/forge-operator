@@ -396,6 +396,38 @@ spec:
                       it as in its own; features that run inside the forge's pod, such as
                       Auth login sources and backups, aren't available.
                     properties:
+                      adminPasswordSecretRef:
+                        description: |-
+                          adminPasswordSecretRef is the key of a Secret holding the password
+                          of the site administrator that tokenSecretRef's token belongs to.
+                          Gitea, and Forgejo before v16, mint a bot User's tokens only for an
+                          admin signed in with a password, so without it a bot's tokens aren't
+                          created there and the User reports AdminPasswordRequired. The
+                          account must sign in with a local password and have no two-factor
+                          authentication or security keys enrolled: give the operator an admin
+                          account of its own. A change applies on the next reconcile.
+                        properties:
+                          key:
+                            description: The key of the secret to select from.  Must
+                              be a valid secret key.
+                            type: string
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                          optional:
+                            description: Specify whether the Secret or its key must
+                              be defined
+                            type: boolean
+                        required:
+                        - key
+                        type: object
+                        x-kubernetes-map-type: atomic
                       caSecretRef:
                         description: |-
                           caSecretRef is the key of a Secret holding the PEM CA certificates
@@ -425,11 +457,13 @@ spec:
                         x-kubernetes-map-type: atomic
                       tokenSecretRef:
                         description: |-
-                          tokenSecretRef is the key of a Secret holding an access token of a
-                          site administrator, with the write:admin, write:organization,
-                          write:repository and write:user scopes (all, to manage everything the
-                          operator can). A change applies on the next reconcile, so it can be
-                          rotated in place.
+                          tokenSecretRef is the key of a Secret holding an access token. An
+                          org owner's token with write:organization and write:repository
+                          covers an Org and its Repos and org Runners; a User, a User's Repo
+                          and an instance-wide Runner need a site administrator's, with
+                          write:admin, write:user and write:repository (all, to manage
+                          everything the operator can). A change applies on the next
+                          reconcile, so it can be rotated in place.
                         properties:
                           key:
                             description: The key of the secret to select from.  Must

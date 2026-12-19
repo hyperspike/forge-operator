@@ -525,6 +525,30 @@ storage and backups.
 | `status` _[ForgeStatus](#forgestatus)_ | status is the observed state of the forge. |  | Optional: \{\} <br /> |
 
 
+#### ForgeMCPSpec
+
+
+
+ForgeMCPSpec configures a forge's MCP server: gitea-mcp in stateless HTTP
+mode, which serves Gitea and Forgejo alike. Its Deployment, Service and
+NetworkPolicy are named <name>-mcp, and it answers at
+http://<name>-mcp.<namespace>.svc/mcp.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | enabled runs the server; disabling it deletes the server's objects. |  | Required: \{\} <br /> |
+| `image` _string_ | image is the gitea-mcp image. Defaults to the release this operator<br />version is tested with. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of server pods. The server keeps no state<br />between requests, so any pod can answer any request. Defaults to 1. |  | Maximum: 10 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the server's container. |  | Optional: \{\} <br /> |
+| `readOnly` _boolean_ | readOnly exposes only the tools that read. A write-capable server<br />lets a caller do nothing its token doesn't already allow, so this<br />limits what agents can do through the server, not what their tokens<br />can. |  | Optional: \{\} <br /> |
+| `clientsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | clientsFrom selects the pods that may call the server, as<br />NetworkPolicy peers. The job and runner pods of Runners that<br />register with this forge are always admitted. A request without a<br />token acts anonymously and can read whatever the forge shows<br />signed-out visitors, so the server's NetworkPolicy, which this<br />feeds, is always created, whatever spec.networkPolicy says. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+
+
 #### ForgeSpec
 
 
@@ -555,6 +579,14 @@ _Appears in:_
 | `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity for the Gitea pod. |  | Optional: \{\} <br /> |
 | `topologySpreadConstraints` _[TopologySpreadConstraint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#topologyspreadconstraint-v1-core) array_ | topologySpreadConstraints for the Gitea pod. Its labelSelector can<br />match app.kubernetes.io/instance=<name>, which every Gitea pod has. |  | Optional: \{\} <br /> |
 | `priorityClassName` _string_ | priorityClassName is the PriorityClass of the Gitea pod. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `hostAliases` _[HostAlias](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#hostalias-v1-core) array_ | hostAliases are added to the Gitea pod's /etc/hosts, e.g. for mirror<br />or webhook hosts that DNS doesn't resolve. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `dnsPolicy` _[DNSPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#dnspolicy-v1-core)_ | dnsPolicy of the Gitea pod. Defaults to ClusterFirst. |  | Enum: [ClusterFirstWithHostNet ClusterFirst Default None] <br />Optional: \{\} <br /> |
+| `dnsConfig` _[PodDNSConfig](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#poddnsconfig-v1-core)_ | dnsConfig of the Gitea pod: nameservers, searches and options added<br />to those dnsPolicy gives it, or all of them with dnsPolicy None. |  | Optional: \{\} <br /> |
+| `proxy` _[ProxySpec](#proxyspec)_ | proxy sends the forge's and anvil's outbound HTTP through an egress<br />proxy: mirrors, migrations, webhooks, avatars, OAuth2 discovery and<br />object storage. It sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY, in both<br />cases, on the forge and anvil containers, and [proxy] PROXY_ENABLED in<br />app.ini, which makes the forge follow them. In-cluster hosts, the<br />Kubernetes API and localhost are always left out of the proxy.<br />Changing it rolls the pod. |  | Optional: \{\} <br /> |
+| `extraVolumes` _[Volume](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#volume-v1-core) array_ | extraVolumes are added to the Gitea pod, for extraVolumeMounts,<br />extraInitContainers and extraContainers. A name the operator uses for<br />its own volumes is refused, and Ready is False with PodSpecInvalid.<br />Secrets and ConfigMaps they mount aren't watched: the kubelet updates<br />mounted ones in place, except through subPath, and the pod isn't<br />rolled. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `extraVolumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#volumemount-v1-core) array_ | extraVolumeMounts are added to the forge container, e.g. to mount<br />templates or assets under /data/gitea/custom. Each names a volume of<br />the pod, usually one of extraVolumes. A mountPath the operator<br />already mounts something at is refused, and Ready is False with<br />PodSpecInvalid. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `extraInitContainers` _[Container](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#container-v1-core) array_ | extraInitContainers run after the operator's init containers, before<br />the forge starts. One with restartPolicy Always is a sidecar. With<br />rootless, one without a securityContext gets the restricted one the<br />operator's containers have; one with its own must still meet the<br />restricted Pod Security Standard. Their resources are their own:<br />anvilResources doesn't apply. A name the operator uses is refused. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `extraContainers` _[Container](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#container-v1-core) array_ | extraContainers run beside the forge and anvil, such as a log<br />shipper. securityContext and resources work as in<br />extraInitContainers. A name the operator uses is refused. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the forge container, and for the migrate init container<br />that runs the forge's binary. Unset, the containers have no requests<br />or limits. |  | Optional: \{\} <br /> |
 | `anvilResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | anvilResources for the anvil sidecar and the init containers that run<br />anvil's image. Unset, they have no requests or limits. |  | Optional: \{\} <br /> |
 | `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to the Gitea pod. The operator's own<br />annotations, such as hyperspike.io/config-hash, take precedence.<br />Changing them rolls the pod. |  | Optional: \{\} <br /> |
@@ -568,6 +600,7 @@ _Appears in:_
 | `valkey` _boolean_ | valkey runs a Valkey cache for Gitea. | false | Optional: \{\} <br /> |
 | `tls` _boolean_ | tls serves Gitea over HTTPS with a certificate from cert-manager. | false | Optional: \{\} <br /> |
 | `certIssuer` _string_ | certIssuer is the cert-manager issuer for the TLS certificate. |  | Optional: \{\} <br /> |
+| `trustCertIssuer` _boolean_ | trustCertIssuer adds the CA that issued the forge's TLS certificate to<br />the CAs the forge trusts for its own outbound HTTPS, such as webhooks<br />and mirrors to in-cluster services whose certificates come from the<br />same issuer. Public CAs stay trusted. It mounts only the ca.crt of the<br />forge's TLS Secret and adds it to SSL_CERT_DIR; the forge reads it when<br />it starts, so a rotated CA is trusted after the pod restarts. Needs<br />tls. Changing it rolls the pod. |  | Optional: \{\} <br /> |
 | `certIssuerType` _string_ | certIssuerType is the kind of certIssuer. | ClusterIssuer | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
 | `clusterDomain` _string_ | clusterDomain is the cluster's DNS domain. When empty the operator<br />detects it, falling back to cluster.local. |  | Optional: \{\} <br /> |
 | `networkPolicy` _[NetworkPolicySpec](#networkpolicyspec)_ | networkPolicy creates NetworkPolicies that only let expected clients<br />reach Gitea, its database and its cache. |  | Optional: \{\} <br /> |
@@ -576,6 +609,7 @@ _Appears in:_
 | `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs or azure,<br />with the backup in the same provider. |  | Optional: \{\} <br /> |
 | `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs or azure. |  | Optional: \{\} <br /> |
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
+| `mcp` _[ForgeMCPSpec](#forgemcpspec)_ | mcp runs an MCP server next to the forge, so AI agents reach its<br />issues, pull requests and repositories through tools rather than raw<br />API calls. The server holds no credentials: each request carries the<br />caller's own forge token, whose scopes and repository limits the forge<br />enforces. Changing it rolls the MCP server, not the forge. |  | Optional: \{\} <br /> |
 
 
 #### ForgeStatus
@@ -759,8 +793,9 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `url` _string_ | url of the forge's web root, such as https://git.example.com, as the<br />operator reaches it. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
-| `tokenSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecretRef is the key of a Secret holding an access token of a<br />site administrator, with the write:admin, write:organization,<br />write:repository and write:user scopes (all, to manage everything the<br />operator can). A change applies on the next reconcile, so it can be<br />rotated in place. |  | Required: \{\} <br /> |
+| `tokenSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecretRef is the key of a Secret holding an access token. An<br />org owner's token with write:organization and write:repository<br />covers an Org and its Repos and org Runners; a User, a User's Repo<br />and an instance-wide Runner need a site administrator's, with<br />write:admin, write:user and write:repository (all, to manage<br />everything the operator can). A change applies on the next<br />reconcile, so it can be rotated in place. |  | Required: \{\} <br /> |
 | `caSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecretRef is the key of a Secret holding the PEM CA certificates<br />that signed the forge's certificate, when they aren't publicly<br />trusted. |  | Optional: \{\} <br /> |
+| `adminPasswordSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | adminPasswordSecretRef is the key of a Secret holding the password<br />of the site administrator that tokenSecretRef's token belongs to.<br />Gitea, and Forgejo before v16, mint a bot User's tokens only for an<br />admin signed in with a password, so without it a bot's tokens aren't<br />created there and the User reports AdminPasswordRequired. The<br />account must sign in with a local password and have no two-factor<br />authentication or security keys enrolled: give the operator an admin<br />account of its own. A change applies on the next reconcile. |  | Optional: \{\} <br /> |
 
 
 #### GiteaRestoreSpec
@@ -1213,6 +1248,27 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `provider` _string_ | provider is the Postgres operator that runs the database. | zalando | Enum: [zalando cnpg] <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for each Postgres instance. Unset, an instance requests 10m<br />CPU and 128Mi memory and is limited to 1500m CPU and 1280Mi memory.<br />The zalando provider takes cpu, memory and hugepages only; a cpu or<br />memory request or limit left out there is the default above, raised<br />to the request or lowered to the limit given. Changing them rolls the<br />database's pods. |  | Optional: \{\} <br /> |
+
+
+#### ProxySpec
+
+
+
+ProxySpec is the egress proxy a forge's outbound HTTP goes through. The
+URLs are in the pod's spec, so they can't hold credentials: use a proxy
+that admits the forge by its address, or another means of
+authentication.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `http` _string_ | http is the proxy for http:// URLs, such as http://proxy.corp:3128. |  | MaxLength: 2048 <br />Pattern: `^https?://[^@/\s]+/?$` <br />Optional: \{\} <br /> |
+| `https` _string_ | https is the proxy for https:// URLs, often the same as http. |  | MaxLength: 2048 <br />Pattern: `^https?://[^@/\s]+/?$` <br />Optional: \{\} <br /> |
+| `noProxy` _string array_ | noProxy are more hosts reached directly: a host name, a domain with a<br />leading dot for its subdomains, an IP address or a CIDR. The cluster's<br />Service domain, the Kubernetes API, localhost and 127.0.0.1 are always<br />added. Add hosts the forge reaches by a short name, or by a Pod or<br />Service IP, which those don't cover. |  | MaxItems: 64 <br />items:MaxLength: 253 <br />items:Pattern: `^[^,\s]+$` <br />Optional: \{\} <br /> |
 
 
 #### Repo
