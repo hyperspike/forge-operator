@@ -21,13 +21,17 @@ import (
 )
 
 // WAFPlacement is where a forge's web application firewall runs.
-// +kubebuilder:validation:Enum=Sidecar
+// +kubebuilder:validation:Enum=Sidecar;Deployment
 type WAFPlacement string
 
 const (
 	// WAFSidecar runs the WAF as a container in the forge's pod, in front
 	// of the forge's HTTP port, so every HTTP client goes through it.
 	WAFSidecar WAFPlacement = "Sidecar"
+	// WAFDeployment runs the WAF as its own Deployment and Service, which
+	// the Ingress or HTTPRoute targets: external traffic goes through it,
+	// and in-cluster clients reach the forge directly.
+	WAFDeployment WAFPlacement = "Deployment"
 )
 
 // WAFMode is whether the WAF only reports what it would block, or blocks.
@@ -71,14 +75,28 @@ const (
 // without restarting. Turning the WAF on or off, or changing its image or
 // resources, rolls the forge's pod; mode, paranoiaLevel,
 // inboundAnomalyThreshold and rulesFrom don't.
+//
+// In Deployment placement the WAF is its own Deployment, Service,
+// PodDisruptionBudget and NetworkPolicy, named <name>-waf, which the
+// Ingress or HTTPRoute targets once its pods are available. It forwards to
+// Anubis when botProtection.anubis serves, and to the forge's Service
+// otherwise, verifying the next hop's certificate with spec.tls. Only
+// external traffic goes through it; runners, the MCP server, Woodpecker
+// and the operator reach the forge directly. The forge trusts
+// X-Forwarded-For from podCIDR, so it logs the client's address. Changing
+// placement brings the new placement up before the old one is removed.
+// +kubebuilder:validation:XValidation:rule="!has(self.replicas) || (has(self.placement) && self.placement == 'Deployment')",message="replicas applies to placement Deployment"
+// +kubebuilder:validation:XValidation:rule="!has(self.placement) || self.placement != 'Deployment' || has(self.podCIDR)",message="placement Deployment needs podCIDR"
 type WAFSpec struct {
 	// enabled runs the WAF; disabling it removes it and gives the forge its
 	// HTTP port back, rolling the pod.
 	// +required
 	Enabled bool `json:"enabled"`
 
-	// placement is where the WAF runs. Sidecar, a container in the forge's
-	// pod, is the only placement in this release.
+	// placement is where the WAF runs: Sidecar, a container in the forge's
+	// pod that every HTTP client goes through, or Deployment, its own pods
+	// in front of the forge's Service for external traffic only, which
+	// scale and roll apart from the forge. Defaults to Sidecar.
 	// +kubebuilder:default:=Sidecar
 	// +optional
 	Placement WAFPlacement `json:"placement,omitempty"`
@@ -122,8 +140,11 @@ type WAFSpec struct {
 
 	// trustedProxies are the addresses or CIDRs, such as the ingress
 	// controller's pods, whose X-Forwarded-For the WAF believes for the
-	// client's address in its rules and audit log. Defaults to none: the
-	// client is the connection's peer.
+	// client's address in its rules and audit log, and whose X-Real-IP it
+	// passes on to the forge and Anubis; from any other peer it replaces
+	// X-Real-IP with the peer. Defaults to none in Sidecar placement, so
+	// the client is the connection's peer. Deployment placement trusts
+	// podCIDR as well.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
 	// +kubebuilder:validation:items:XValidation:rule="isIP(self) || isCIDR(self)",message="must be an IP address or a CIDR"
@@ -142,6 +163,25 @@ type WAFSpec struct {
 	// buffered in memory and larger ones, up to 13 MiB, in /tmp.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// replicas is the number of WAF pods in Deployment placement, spread
+	// across nodes, with a PodDisruptionBudget allowing one down at a time.
+	// Defaults to 2.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=20
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// podCIDR is the cluster's pod CIDR, such as 10.244.0.0/16, which the
+	// forge trusts for X-Forwarded-For in Deployment placement so that it
+	// sees the client's address rather than the WAF's. Required with
+	// Deployment placement: the operator can't discover it portably. A pod
+	// that reaches the forge directly can then set the address the forge
+	// logs for it, though not get past anything with it.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a CIDR"
+	// +optional
+	PodCIDR string `json:"podCIDR,omitempty"`
 }
 
 // WAFRulesSource is a ConfigMap key holding SecLang rules, and where in
@@ -167,7 +207,9 @@ type WAFRulesSource struct {
 
 // WAFStatus reports a forge's WAF.
 type WAFStatus struct {
-	// placement is where the WAF runs.
+	// placement is where the WAF serves the forge's traffic now. While
+	// spec.waf.placement changes, it stays the old placement until the new
+	// one is available.
 	// +optional
 	Placement WAFPlacement `json:"placement,omitempty"`
 

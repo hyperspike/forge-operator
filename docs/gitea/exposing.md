@@ -149,8 +149,10 @@ the Gateway API CRDs; a `Forge` that sets `spec.gateway` then reports
 `Forge` with both.
 
 With [bot protection](bot-protection.md), the Ingress or HTTPRoute sends
-HTTP to Anubis's Service, `<name>-anubis`, once Anubis is available. SSH
-and the TCPRoute still go to the forge.
+HTTP to Anubis's Service, `<name>-anubis`, once Anubis is available. With
+the [WAF](waf.md) in `Deployment` placement, it sends HTTP to the WAF's
+Service, `<name>-waf`, once the WAF is available, and the WAF forwards to
+Anubis or the forge. SSH and the TCPRoute still go to the forge.
 
 ## SSH
 
