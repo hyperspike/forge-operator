@@ -1,0 +1,7 @@
+# Browsing a shell script in a repository.
+GET /alice/demo/src/branch/main/scripts/install.sh HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html,application/xhtml+xml
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f
+

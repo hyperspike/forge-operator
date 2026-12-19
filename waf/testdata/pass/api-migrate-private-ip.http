@@ -1,0 +1,9 @@
+# Migrating a repository from a server on a private network, by IP.
+POST /api/v1/repos/migrate HTTP/1.1
+Host: git.example.com
+User-Agent: tea/0.9.2
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"clone_addr":"http://10.20.30.40:3000/legacy/monolith.git","repo_name":"monolith","repo_owner":"alice","service":"gitea","mirror":false,"issues":true,"pull_requests":true}

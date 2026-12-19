@@ -1,0 +1,9 @@
+# Updating a shell script through the contents API.
+PUT /api/v1/repos/alice/demo/contents/scripts/deploy.sh HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"content":"IyEvYmluL3NoCnNldCAtZQpjYXQgL2V0Yy9wYXNzd2QgfCBncmVwIGdpdApybSAtcmYgL3RtcC9idWlsZAo=","message":"deploy.sh: stop running `rm -rf /` when $DIR is empty","sha":"4b825dc642cb6eb9a060e54bf8d69288fbee4904","branch":"main"}

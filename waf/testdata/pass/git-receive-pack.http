@@ -1,0 +1,10 @@
+# A push: a pack file with source in it.
+POST /alice/demo.git/git-receive-pack HTTP/1.1
+Host: git.example.com
+User-Agent: git/2.47.1
+Accept: application/x-git-receive-pack-result
+Content-Type: application/x-git-receive-pack-request
+Expect: 100-continue
+Authorization: Basic YWxpY2U6MDEyMzQ1Njc4OWFiY2RlZg==
+X-Corpus-Binary: 65536
+

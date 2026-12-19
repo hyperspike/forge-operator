@@ -1,0 +1,6 @@
+# Blame on .gitignore.
+GET /alice/demo/blame/branch/main/.gitignore HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+

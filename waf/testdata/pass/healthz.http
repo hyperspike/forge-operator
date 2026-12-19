@@ -1,0 +1,5 @@
+# The kubelet's probe.
+GET /api/healthz HTTP/1.1
+Host: 10.244.1.17:3000
+User-Agent: kube-probe/1.32
+

@@ -33,6 +33,13 @@ See `README.md` for the user-facing overview.
   code is in `anvil/internal/`, behind `internal/backend.Backend`; per-forge
   modules are `anvil/backends/gitea` and `anvil/backends/forgejo`. The
   operator's own `AuthReconciler` is a stub: Auth work happens in anvil.
+- `waf/` — forge-waf, the Coraza WAF image (`ghcr.io/hyperspike/forge-waf`).
+  **Its own Go module** with its own Makefile, independent of the root
+  module. `waf/rules` assembles the rule set (base config, `crs-setup.conf`,
+  the forge exclusion plugin in `waf/rules/plugin`, user rules, CRS); a
+  false positive becomes a raw request in `waf/testdata/pass/`. `make test`
+  runs the corpus and CRS's go-ftw suite; `make test-integration` drives
+  real forge traffic through it (Docker). See `docs/design/waf.md`.
 - `config/` — kustomize: `crd/bases` and `rbac/role.yaml` are generated;
   `samples/` holds example CRs. `default` builds `dist/install.yaml` and
   `helm` is the chart's input; `metrics` and `certmanager` are components

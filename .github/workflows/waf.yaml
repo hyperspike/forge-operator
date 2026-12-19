@@ -1,0 +1,83 @@
+name: forge-waf
+
+# forge-waf (the Coraza WAF) is its own Go module under waf/. The root
+# Makefile and scan.yaml skip waf/; these jobs cover it instead.
+on:
+  pull_request:
+    paths:
+    - 'waf/**'
+    - '.github/workflows/waf*.yaml'
+  push:
+    branches:
+    - main
+    paths:
+    - 'waf/**'
+    - '.github/workflows/waf*.yaml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: waf
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    - name: Check go.mod and go.sum are tidy
+      run: make check-tidy
+    # Every architecture the image is published for.
+    - name: Build
+      run: make V=1 image-binaries
+    # Unit tests, the request corpus, and CRS's regression suite.
+    - name: Test
+      run: make test
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    # testcontainers-go starts Gitea and Forgejo on the runner's Docker
+    # daemon; git and git-lfs come with the runner image.
+    - name: Run the false-positive test
+      run: make test-integration
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    - name: golangci-lint
+      uses: golangci/golangci-lint-action@v9
+      with:
+        version: latest
+        working-directory: waf
+        args: --timeout=5m --config=${{ github.workspace }}/waf/.golangci.yml --build-tags integration
+
+  hadolint:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: hadolint/hadolint-action@v3.5.0
+      with:
+        dockerfile: waf/Dockerfile
+
+  gosec:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+    - name: Security Scan
+      run: make gosec

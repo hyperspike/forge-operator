@@ -1,0 +1,9 @@
+# Uploading an LFS object.
+PUT /alice/demo.git/info/lfs/objects/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 HTTP/1.1
+Host: git.example.com
+User-Agent: git-lfs/3.6.0 (GitHub; linux amd64; go 1.23.3)
+Accept: application/vnd.git-lfs
+Content-Type: application/octet-stream
+Authorization: Basic YWxpY2U6MDEyMzQ1Njc4OWFiY2RlZg==
+X-Corpus-Binary: 1048576
+

@@ -1,0 +1,20 @@
+# Submitting a pull request review with a code suggestion.
+POST /alice/demo/pulls/7/files/reviews/submit HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: */*
+Content-Type: application/x-www-form-urlencoded
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- commit_id
+4b825dc642cb6eb9a060e54bf8d69288fbee4904
+--- content
+```suggestion
+rows, err := db.Query("SELECT id, name FROM users WHERE id = $1 AND deleted_at IS NULL", id)
+```
+Never `fmt.Sprintf("... WHERE name='%s'", name)`: `'; DELETE FROM users; --`.
+--- type
+approve

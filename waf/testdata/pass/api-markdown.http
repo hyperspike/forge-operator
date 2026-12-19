@@ -1,0 +1,8 @@
+# Rendering Markdown through the API.
+POST /api/v1/markdown HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: text/html
+Content-Type: application/json
+
+{"Mode":"gfm","Context":"alice/demo","text":"<details><summary>x</summary>\n\n```bash\nfor f in $(ls /etc/*.conf); do cat $f; done\n```\n</details>\n\n[up](../README.md)"}

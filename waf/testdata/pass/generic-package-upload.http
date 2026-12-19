@@ -1,0 +1,8 @@
+# Uploading a generic package file named like a script.
+PUT /api/packages/alice/generic/tools/1.0.0/install.sh HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Content-Type: application/octet-stream
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+X-Corpus-Binary: 8192
+

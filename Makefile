@@ -109,7 +109,7 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 
 .PHONY: scan-gosec
 scan-gosec: gosec ## Run gosec for static security scanning
-	$Q$(GOSEC) -exclude-dir=anvil ./...
+	$Q$(GOSEC) -exclude-dir=anvil -exclude-dir=waf ./...
 
 CLOUDSCAN_OUT ?= $(shell pwd)/cloudscan
 CLOUDSCAN_SEVERITY ?= HIGH,CRITICAL

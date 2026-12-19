@@ -1,0 +1,28 @@
+# A new issue from the web UI whose title and body quote SQL.
+POST /alice/demo/issues/new HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8
+Accept-Language: en-US,en;q=0.5
+Content-Type: application/x-www-form-urlencoded
+Origin: https://git.example.com
+Referer: https://git.example.com/alice/demo/issues/new
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- title
+Login fails when the name has a quote: ' OR 1=1 --
+--- content
+The query in `models/user.go` is built by hand:
+
+```sql
+SELECT * FROM "user" WHERE lower_name = '' OR 1=1 UNION SELECT passwd, salt FROM "user"; DROP TABLE access_token; --
+```
+
+It should use the builder.
+--- label_ids
+3,7
+--- milestone_id
+2

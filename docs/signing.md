@@ -6,6 +6,7 @@ Every release artifact is signed or attested by the workflow that built it:
 |---|---|:---:|:---:|:---:|
 | `ghcr.io/hyperspike/forge-operator` (operator image) | `image.yaml` | yes | yes | |
 | `ghcr.io/hyperspike/anvil` (sidecar images, `:<tag>` and `:<tag>-forgejo`) | `anvil-image.yaml` | yes | yes | |
+| `ghcr.io/hyperspike/forge-waf` (web application firewall image) | `waf-image.yaml` | yes | yes | |
 | `ghcr.io/hyperspike/charts/forge-operator` (OCI Helm chart) | `publish.yaml` | yes | yes | yes |
 | `ghcr.io/hyperspike/forge-operator-bundle` (OLM bundle image) | `publish.yaml` | yes | yes | |
 | `ghcr.io/hyperspike/forge-operator-catalog` (OLM catalog image, not for release candidates) | `publish.yaml` | yes | yes | |
@@ -29,13 +30,13 @@ images.
 LATEST=$(curl -s https://api.github.com/repos/hyperspike/forge-operator/releases/latest | jq -cr .tag_name)
 
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|publish)\.yaml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|waf-image|publish)\.yaml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 gh attestation verify oci://ghcr.io/hyperspike/forge-operator:$LATEST -R hyperspike/forge-operator
 ```
 
-The same works for `anvil:$LATEST` (and `anvil:$LATEST-forgejo`),
+The same works for `anvil:$LATEST` (and `anvil:$LATEST-forgejo`), `forge-waf:$LATEST`,
 `forge-operator-bundle:$LATEST`, `forge-operator-catalog:$LATEST` and the
 chart, `charts/forge-operator:${LATEST#v}`. The regexp accepts only the
 release workflows, run for a release tag. To pin one workflow and tag, use

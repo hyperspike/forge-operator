@@ -1,0 +1,14 @@
+# SQL injection in a form field the exclusions don't cover, on a route they do.
+POST /alice/demo/issues/new HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+Content-Type: application/x-www-form-urlencoded
+X-Corpus-Form: 1
+
+--- title
+A title
+--- content
+A body
+--- label_ids
+1' UNION SELECT passwd FROM "user" WHERE '1'='1
