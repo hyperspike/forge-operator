@@ -137,6 +137,7 @@ lifecycle:
   syncGroups: true
   interval: 15m           # 5m to 24h
   maxDisablePerSync: 10   # or a percentage, "5%"
+  revokeOwned: false      # also delete deploy keys, webhooks and push mirrors on the user's own repositories
 ```
 
 Defaults: `deprovision: Report` and `syncGroups: false` when `identityProviderRef` is set. Nothing changes in the forge until someone asks for it, but the report shows what would.
@@ -154,13 +155,17 @@ Each pass, per `Auth`:
    - **Unknown:** anything else, such as a timeout, a 5xx, a partial page or a 401. This aborts the pass. Unknown never leads to an action.
 4. **Circuit breaker.** If Gone plus Disabled exceeds `maxDisablePerSync`, nobody is disabled. The pass sets `Auth` condition `DeprovisionHeld=True` with the count and emits one event. An admin raises the limit or fixes the provider, and the next pass acts. This is what stops a wrong realm, a wiped test instance or a changed subject mode from locking everyone out.
 5. **Disable** (when `deprovision: Disable`), per user, in one transaction:
-   - set `prohibit_login`, which blocks web sign-in and is checked on every request for existing sessions;
-   - delete the user's access tokens and OAuth2 grants (tokens other apps hold for them);
-   - remove them from the teams `groupTeamMap` maps, if `groupTeamMapRemoval` is set;
-   - leave SSH and GPG keys in place, because `prohibit_login` also refuses SSH. That way an admin who re-enables the user doesn't have to collect keys again.
+   - set `prohibit_login`. The [spike](#spike-what-prohibit_login-stops-908) showed this stops every path that authenticates *as the user*, including existing web sessions;
+   - delete the user's access tokens and OAuth2 grants. On Gitea 1.27 and Forgejo 17 a refresh token still mints access tokens after `prohibit_login`. Those tokens are refused while the user is prohibited, but they would work again after a re-enable;
+   - reset the runner registration tokens of every scope where the user could read them: their own, each org they own or administer, each repository they administer, and the instance's if they were a site admin. Registration tokens can be reused, and `prohibit_login` doesn't stop them from registering new runners. The operator's `Runner`s request a fresh token on every registration, so a reset doesn't affect them;
+   - disable the user's own runners (`owner_id` is the user), which keep fetching jobs, with the secrets of the user's repositories, until something stops them. Gitea has `is_disabled`. Forgejo 17 has no such flag, so there anvil soft-deletes them (`deleted`), and a re-enabled user registers them again;
+   - remove the user from the teams `groupTeamMap` maps, if `groupTeamMapRemoval` is set;
+   - leave SSH and GPG keys in place, because `prohibit_login` also refuses SSH with the user's keys. That way an admin who re-enables the user doesn't have to collect keys again.
+
+   Some access the user set up isn't tied to the user in the forge's database: deploy keys, org- and repository-level runners, webhooks and push mirrors. The spike showed deploy keys keep read and write access, and runners keep taking jobs. Anvil doesn't delete these from shared scopes, because it can't tell who created them and they may be the team's automation. Instead it lists them in `status.lifecycle.review`, per disabled user: those in the user's own repositories, and those in scopes the user administered. On Gitea 28 it narrows the list with the audit log, which records who added a deploy key, webhook or push mirror (runners have no audit event). On Forgejo it lists everything in those scopes. With `lifecycle.revokeOwned: true`, anvil also deletes the deploy keys, webhooks and push mirrors of repositories the user owns, and disables their runners.
 
    Anvil records each user it disabled, with the reason, in a ConfigMap `<auth>-deprovisioned` owned by the `Auth`. It doesn't modify the forge's schema.
-6. **Re-enable.** A user anvil disabled who is Active again has `prohibit_login` cleared, and is dropped from the record. Tokens aren't restored. Users disabled by hand in the forge aren't in the record, so anvil never re-enables them.
+6. **Re-enable.** A user anvil disabled who is Active again has `prohibit_login` cleared, and is dropped from the record. Tokens, registration tokens and runners aren't restored. Users disabled by hand in the forge aren't in the record, so anvil never re-enables them.
 7. **Groups** (when `syncGroups`). For Active users, read their groups from the same listing (or `GET users/{id}/groups` on Keycloak) and apply `groupTeamMap`, `adminGroup` and `restrictedGroup` exactly as a sign-in would. The forge's own group sync code is what anvil calls (the backend interface gets a method for it), so the rules can't drift from what sign-in does.
 
 **Report mode** runs steps 1 to 4 and writes the would-be actions to `status.lifecycle`: counts plus the first 20 usernames, `lastSyncTime`, `nextSyncTime`. One event is emitted when the set changes. Metrics: `anvil_idp_sync_users{state}`, `anvil_idp_sync_duration_seconds`, `anvil_idp_sync_errors_total{reason}`.
@@ -180,6 +185,42 @@ Each pass, per `Auth`:
 - **Anvil integration** for the database half on both backends, as the Auth tests do today, with schemas from the Gitea and Forgejo images.
 - **e2e:** one Keycloak flow on minikube, sign-in through the browser-less OIDC test helper.
 
+## Spike: what `prohibit_login` stops ([#908](https://github.com/hyperspike/forge-operator/issues/908))
+
+On 2026-12-19 a script ran against `gitea/gitea:28.5.0-rootless`, `gitea/gitea:1.27.3-rootless` and `codeberg.org/forgejo/forgejo:17.0.4-rootless` (sqlite, built-in SSH). It gave a user every kind of access, then set `prohibit_login` through the admin API (`PATCH /admin/users/{name}`, as an admin) and tried each access again. The access was: a web session, a password, a PAT, an OAuth2 grant, an SSH key, a private repository with an LFS object, a package, a user- and an org-level runner, and a write deploy key.
+
+**Stopped on all three**, with no restart, for everything that authenticates as the user:
+
+| Path | Response after `prohibit_login` |
+|---|---|
+| Existing web session (settings, repo pages, raw files, archives) | the "prohibited" or "suspended" page, status 200 |
+| New password sign-in | refused |
+| API with a PAT (header or basic), password or OAuth2 access token | 403, or 401 for the password |
+| Git over HTTP with a PAT or password: clone, fetch, push | refused |
+| LFS batch API with a PAT | refused |
+| Git over SSH with the user's key | refused |
+| Package upload, container registry push | 401 |
+
+`is_active=false` isn't needed. Every path that `is_active` guards also checks `prohibit_login`.
+
+**Differences between forges:**
+
+- **OAuth2 refresh.** On Gitea 1.27.3 and Forgejo 17.0.4 a refresh token still returns new tokens, though the API refuses them while the user is prohibited. Gitea 28 refuses the refresh (`invalid_grant`, "user is not allowed to sign in"). Deleting grants, as the Disable step does, covers all three.
+- **Registry token.** On Gitea 1.27.3 and Forgejo 17.0.4, `/v2/token` still issues a registry token for a PAT, and `/v2/` accepts it. Every registry operation is refused (`reqPackageAccess`), so it grants nothing. Gitea 28 refuses the token.
+- **Forgejo 17** requires password basic auth to add SSH keys (`reqBasicOrRevProxyAuth`). This doesn't affect anvil, which writes to the database.
+
+**Not stopped on any of the three**, because none of these authenticate as the user:
+
+| Path | After `prohibit_login` |
+|---|---|
+| Runners the user registered (user- and org-level) | keep fetching jobs |
+| Registration tokens the user saw | still register new runners (tokens can be reused, and registration checks only that the owner exists) |
+| Deploy keys the user added | still read and push over SSH |
+
+From the source, not tested: the user's webhooks and push mirrors keep sending repository events and content to wherever they point.
+
+The forge records no creator for deploy keys, runners, registration tokens or webhooks: `owner_id` is the scope, not the person. Gitea 28's audit log does record who added a deploy key, webhook or push mirror, but has no event for runners. Forgejo has no audit log (see [anvil and Forgejo audit](anvil-forgejo-audit.md)). The Disable step above is shaped by these results.
+
 ## Phases
 
 1. `IdentityProvider` for Keycloak, and client provisioning in `AuthReconciler`, with docs.
@@ -190,5 +231,4 @@ Each pass, per `Auth`:
 ## Open questions
 
 - **Cluster-scoped connections.** Should `IdentityProvider` also exist as a cluster-scoped `ClusterIdentityProvider`, for one realm shared by forges in many namespaces? It's useful, but the credential then lives in the operator's namespace and any namespace can use it. Start namespaced, and add the cluster kind if it's asked for.
-- **Does `prohibit_login` stop everything on both forges?** Gitea checks it for web sessions, basic auth and SSH. A spike should confirm token auth on the API, git over HTTP with a PAT, and the Actions runner token path on Gitea 28 and Forgejo 17, before Phase 2 relies on it. If a path doesn't check it, anvil also sets `is_active=false`, which every path checks but which makes the account look unconfirmed.
 - **Back-channel logout.** Keycloak can call a client's back-channel logout URL when a session ends. Neither forge implements one. Anvil could, and end the user's forge sessions at once, but that needs a route to anvil from the provider. Leave it out unless the polling interval proves too slow.
