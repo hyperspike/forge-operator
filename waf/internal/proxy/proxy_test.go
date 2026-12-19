@@ -363,6 +363,41 @@ func TestForwarding(t *testing.T) {
 	}
 }
 
+// An ingress controller that only appends X-Forwarded-For, as Envoy-based
+// ones do, passes the client's own X-Real-IP through: the WAF replaces it
+// with the client it found.
+func TestTrustedPeerCantPassRealIPThrough(t *testing.T) {
+	f := newFixture(t, block(1), rules.Set{})
+	req := httptest.NewRequest(http.MethodGet, "http://git.example.com/alice/demo", nil)
+	req.RemoteAddr = "10.244.0.9:41000" // the ingress controller, trusted
+	req.Header.Set("X-Forwarded-For", "198.51.100.4")
+	req.Header.Set("X-Real-IP", "192.0.2.1") // written by the client
+	if rec := f.serve(req); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if v := f.upstream.last(t).header.Get("X-Real-IP"); v != "198.51.100.4" {
+		t.Errorf("X-Real-IP = %q, want the client from X-Forwarded-For", v)
+	}
+}
+
+func TestUntrustedPeerCantSetForwardedHost(t *testing.T) {
+	f := newFixture(t, block(1), rules.Set{})
+	req := httptest.NewRequest(http.MethodGet, "http://git.example.com/alice/demo", nil)
+	req.RemoteAddr = "203.0.113.7:41000"
+	req.Header.Set("X-Forwarded-Host", "evil.example.com")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if rec := f.serve(req); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	got := f.upstream.last(t)
+	if v := got.header.Get("X-Forwarded-Host"); v != "git.example.com" {
+		t.Errorf("X-Forwarded-Host = %q, want the request's Host", v)
+	}
+	if v := got.header.Get("X-Forwarded-Proto"); v != "http" {
+		t.Errorf("X-Forwarded-Proto = %q, want the request's scheme", v)
+	}
+}
+
 func TestUntrustedPeerCantSetRealIP(t *testing.T) {
 	f := newFixture(t, block(1), rules.Set{})
 	req := httptest.NewRequest(http.MethodGet, "http://git.example.com/alice/demo", nil)

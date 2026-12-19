@@ -31,7 +31,7 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 | `--upstream-health-path` | `/api/healthz` | what `/readyz` asks the upstream; empty skips it |
 | `--rules-dir` | | the rule set directory (below), checked every `--reload-interval` (10s) |
 | `--mode`, `--paranoia-level`, `--anomaly-threshold` | `Detect`, `1`, `5` | used when the rule set has no `crs-setup.conf` |
-| `--trusted-proxies` | none | CIDRs whose `X-Forwarded-For` names the client; `X-Real-IP` from any other peer is replaced with the peer |
+| `--trusted-proxies` | none | CIDRs whose `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` the WAF believes; `X-Real-IP` is always set to the client the WAF found |
 | `--check` | | compile `--rules-dir` and exit 0 or 1 |
 
 `/readyz` answers 200 with the loaded rule set's hash once rules are loaded

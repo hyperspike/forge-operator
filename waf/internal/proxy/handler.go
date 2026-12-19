@@ -76,13 +76,18 @@ func NewHandler(cfg HandlerConfig) *Handler {
 
 type peerKey struct{}
 
+// clientKey holds the client address ClientIP found, as a netip.Addr.
+type clientKey struct{}
+
 // upstreamProxy forwards to upstream as a transparent hop: the Host, and
 // the X-Forwarded-Host and X-Forwarded-Proto an ingress controller set,
 // reach the forge as the client's request had them, and the WAF appends
-// its peer to X-Forwarded-For, as a proxy does. X-Real-IP is kept only
-// from a trusted proxy; from any other peer it is replaced with the peer,
-// since the forge and Anubis trust the WAF and read it before
-// X-Forwarded-For.
+// its peer to X-Forwarded-For, as a proxy does. X-Real-IP is always the
+// client the WAF found itself, since the forge and Anubis trust the WAF
+// and read it before X-Forwarded-For: an ingress controller that only
+// appends X-Forwarded-For, as Envoy-based ones do, would otherwise pass a
+// client's own X-Real-IP through. X-Forwarded-Host and X-Forwarded-Proto
+// are kept only from a trusted proxy, and otherwise come from the request.
 func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted TrustedProxies) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -105,12 +110,16 @@ func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted Trust
 			if xff != "" {
 				pr.Out.Header.Set("X-Forwarded-For", xff)
 			}
-			if a, err := netip.ParseAddr(peer); err == nil && !trusted.trusts(a) {
-				pr.Out.Header.Set("X-Real-IP", a.Unmap().String())
+			if client, ok := pr.In.Context().Value(clientKey{}).(netip.Addr); ok && client.IsValid() {
+				pr.Out.Header.Set("X-Real-IP", client.String())
+			} else {
+				pr.Out.Header.Del("X-Real-IP")
 			}
-			for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
-				if v, ok := pr.In.Header[h]; ok {
-					pr.Out.Header[h] = v
+			if a, err := netip.ParseAddr(peer); err == nil && trusted.trusts(a) {
+				for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto"} {
+					if v, ok := pr.In.Header[h]; ok {
+						pr.Out.Header[h] = v
+					}
 				}
 			}
 			if pr.Out.Header.Get("X-Forwarded-Host") == "" {
@@ -150,6 +159,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	client := h.trusted.ClientIP(r)
 	ctx := context.WithValue(r.Context(), peerKey{}, r.RemoteAddr)
+	ctx = context.WithValue(ctx, clientKey{}, client)
 	in := r.WithContext(ctx)
 	if client.IsValid() {
 		// Coraza reads REMOTE_ADDR from RemoteAddr.
