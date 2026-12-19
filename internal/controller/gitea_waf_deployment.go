@@ -401,12 +401,18 @@ func (r *ForgeReconciler) wafForwardsToAnubis(ctx context.Context, gitea *hyperv
 }
 
 // deploymentRolledOut reports whether every pod of dep runs its current
-// template.
+// template. status.replicas leaves out terminating pods, which can still
+// be finishing a request through the old upstream, so terminatingReplicas
+// must be zero too where the API server reports it (the
+// DeploymentReplicaSetTerminatingReplicas feature).
 func deploymentRolledOut(dep *appsv1.Deployment) bool {
 	want := int32(1)
 	if dep.Spec.Replicas != nil {
 		want = *dep.Spec.Replicas
 	}
 	st := dep.Status
+	if st.TerminatingReplicas != nil && *st.TerminatingReplicas > 0 {
+		return false
+	}
 	return st.ObservedGeneration >= dep.Generation && st.UpdatedReplicas >= want && st.Replicas <= st.UpdatedReplicas
 }

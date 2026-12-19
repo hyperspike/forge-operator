@@ -110,6 +110,16 @@ var _ = Describe("Forge WAF", func() {
 		Expect(set.Validate()).To(Succeed())
 	})
 
+	It("counts a Deployment rolled out only once its old pods have terminated", func() {
+		dep := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(2))}}
+		dep.Status.Replicas, dep.Status.UpdatedReplicas = 2, 2
+		Expect(deploymentRolledOut(dep)).To(BeTrue())
+		dep.Status.TerminatingReplicas = new(int32(1))
+		Expect(deploymentRolledOut(dep)).To(BeFalse(), "an old pod can still be forwarding")
+		dep.Status.TerminatingReplicas = new(int32(0))
+		Expect(deploymentRolledOut(dep)).To(BeTrue())
+	})
+
 	It("keeps rulesFrom file names within a ConfigMap key's length", func() {
 		long := strings.Repeat("a", 252) + "b"
 		name := wafFileName(hyperspikeiov1.WAFRulesSource{Name: long, Key: "a", Stage: hyperspikeiov1.WAFBeforeCRS}, 15)

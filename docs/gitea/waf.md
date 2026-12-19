@@ -49,7 +49,7 @@ Each exclusion is commented in
 |---|---|---|
 | What goes through it | every HTTP client | external traffic only |
 | Scales and rolls | with the forge's pod | on its own, 2 replicas by default |
-| Changing image or resources | rolls the forge | rolls only the WAF |
+| Changing image, resources or trustedProxies | rolls the forge | rolls only the WAF |
 | Needs | nothing | `podCIDR` |
 
 ### Sidecar
@@ -78,9 +78,9 @@ runners, MCP server, Woodpecker, operator ──────▶ forge-waf :3000 
   unready but doesn't restart the forge or cut SSH.
 
 Turning the WAF on or off, or changing `image`, `resources` or
-`trustedProxies`, rolls the forge's pod. `mode`, `paranoiaLevel`, `inboundAnomalyThreshold` and
-`rulesFrom` don't: they're in the rules ConfigMap, which the WAF reloads in
-place.
+`trustedProxies`, rolls the forge's pod. `mode`, `paranoiaLevel`,
+`inboundAnomalyThreshold` and `rulesFrom` don't: they're in the rules
+ConfigMap, which the WAF reloads in place.
 
 With [bot protection](bot-protection.md) on as well, Anubis is in front of
 the forge's Service, and so in front of the sidecar:
@@ -143,7 +143,11 @@ down, so traffic stays inspected throughout:
 
 The `Switched` event marks the moment the new placement takes over.
 Turning bot protection off while the WAF runs as a Deployment keeps Anubis
-until the WAF's pods have rolled to forward to the forge instead.
+until the WAF's pods have rolled to forward to the forge instead, and the
+old pods have finished terminating. While Anubis has no available pod, the
+WAF forwards to the forge, which rolls the WAF's pods, and rolls them again
+when Anubis comes back. More than one Anubis replica (which needs a shared
+store, see [bot protection](bot-protection.md)) avoids that.
 
 ## From Detect to Block
 

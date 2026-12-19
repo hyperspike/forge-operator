@@ -72,9 +72,10 @@ const (
 // the MCP server and the operator. SSH isn't covered. The rule set is the
 // ConfigMap <name>-waf-rules, which the operator compiles before writing,
 // so an invalid rule never replaces working ones; the WAF reloads it
-// without restarting. Turning the WAF on or off, or changing its image,
-// resources or trustedProxies, rolls the forge's pod; mode, paranoiaLevel,
-// inboundAnomalyThreshold and rulesFrom don't.
+// without restarting. In Sidecar placement, turning the WAF on or off, or
+// changing its image, resources or trustedProxies, rolls the forge's pod;
+// in Deployment placement those changes roll only <name>-waf. mode,
+// paranoiaLevel, inboundAnomalyThreshold and rulesFrom roll neither.
 //
 // In Deployment placement the WAF is its own Deployment, Service,
 // PodDisruptionBudget and NetworkPolicy, named <name>-waf, which the
