@@ -192,6 +192,14 @@ var _ = Describe("Forge WAF", func() {
 		Expect(err.Error()).To(ContainSubstring("paranoiaLevel"))
 	})
 
+	It("refuses a trusted proxy that isn't an address or a CIDR, which would stop the WAF starting", func() {
+		g := forge("waf-proxies")
+		g.Spec.WAF.TrustedProxies = []string{"10.0.0.0/8", "ingress-nginx"}
+		err := k8sClient.Create(ctx, g)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("must be an IP address or a CIDR"))
+	})
+
 	Describe("rules", func() {
 		const name = "waf-rules"
 		key := types.NamespacedName{Name: name + "-waf-rules", Namespace: DEFAULT}
