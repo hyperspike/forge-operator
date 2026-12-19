@@ -202,7 +202,7 @@ Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf
 `Forge` condition `WAFReady`:
 
 - True when the rules compile, the ConfigMap is current, and the sidecar container or Deployment is available.
-- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `Unavailable`, and `PodCIDRRequired` for the Deployment placement. True is `Loaded`, or `Reloading` while a change is on its way.
+- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `RulesTooLarge`, `Unavailable`, and `PodCIDRRequired` for the Deployment placement. True is `Loaded`, or `Reloading` while a change is on its way.
 
 `status.waf` reports the placement, mode, CRS version, the hash of the rule set the operator wrote (`rulesHash`), and the one the WAF reports as loaded (`loadedRulesHash`, from the pod's `/rules`; the forge's NetworkPolicy admits the operator to the admin port). While they differ, `WAFReady` is True with reason `Reloading`, since the old rules still protect the forge, and the operator looks again every 20 seconds: the kubelet's ConfigMap sync has no event to watch.
 

@@ -184,6 +184,7 @@ kubectl get forge git -o jsonpath='{.status.waf}{"\n"}{.status.conditions[?(@.ty
 | `Reloading` | True | A change is on its way to the WAF |
 | `InvalidRules` | False | A rule doesn't compile; the message names its ConfigMap and key |
 | `RulesSourceMissing` | False | A `rulesFrom` ConfigMap or key doesn't exist |
+| `RulesTooLarge` | False | The rule set is over the 1000 KiB a ConfigMap holds |
 | `Unavailable` | False | The WAF container isn't ready, or its admin port doesn't answer |
 
 ## Metrics

@@ -108,6 +108,19 @@ var _ = Describe("Forge WAF", func() {
 		Expect(set.Validate()).To(Succeed())
 	})
 
+	It("keeps rulesFrom file names within a ConfigMap key's length", func() {
+		long := strings.Repeat("a", 252) + "b"
+		name := wafFileName(hyperspikeiov1.WAFRulesSource{Name: long, Key: "a", Stage: hyperspikeiov1.WAFBeforeCRS}, 15)
+		Expect(len(name)).To(BeNumerically("<=", 253))
+		Expect(name).To(HavePrefix("before-15-aaa"))
+		Expect(rules.Set{name: ""}.Validate()).To(Succeed())
+	})
+
+	It("measures a rule set as ConfigMap data", func() {
+		Expect(wafRulesSize(rules.Set{"a.conf": "12345"})).To(Equal(11))
+		Expect(wafRulesSize(rules.Set{"a": strings.Repeat("x", wafMaxRules)})).To(BeNumerically(">", wafMaxRules))
+	})
+
 	It("puts the WAF on the forge's http port, with the forge probed through it and anvil going around it", func() {
 		g := forge("waf-pod")
 		g.Spec.TLS = true

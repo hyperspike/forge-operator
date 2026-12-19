@@ -129,7 +129,29 @@ func wafFileName(src hyperv1.WAFRulesSource, i int) string {
 		prefix = rules.BeforePrefix
 	}
 	name := strings.Trim(wafFileUnsafe.ReplaceAllString(strings.ToLower(src.Name), "-"), "-.")
+	// A ConfigMap key is at most 253 characters, and a ConfigMap's name can
+	// be as long. The position keeps a shortened name unique.
+	if limit := wafMaxKey - len(fmt.Sprintf("%s%02d-%s", prefix, i, rules.Ext)); len(name) > limit {
+		name = strings.TrimRight(name[:limit], "-.")
+	}
 	return fmt.Sprintf("%s%02d-%s%s", prefix, i, name, rules.Ext)
+}
+
+const (
+	// wafMaxKey is the longest ConfigMap key.
+	wafMaxKey = 253
+	// wafMaxRules is the most rule text the rules ConfigMap holds, under
+	// the API server's 1 MiB object limit with room for its metadata.
+	wafMaxRules = 1000 << 10
+)
+
+// wafRulesSize is the size of set as ConfigMap data.
+func wafRulesSize(set rules.Set) int {
+	n := 0
+	for k, v := range set {
+		n += len(k) + len(v)
+	}
+	return n
 }
 
 // wafRuleSet is the rule set spec.waf asks for: crs-setup.conf and each
@@ -227,6 +249,13 @@ func (r *ForgeReconciler) upsertWAF(ctx context.Context, gitea *hyperv1.Forge) (
 	}
 	if missing != "" {
 		markWAFRules(gitea, "RulesSourceMissing", missing)
+		return false, nil
+	}
+	if n := wafRulesSize(set); n > wafMaxRules {
+		// The API server would refuse the ConfigMap, failing every reconcile
+		// of the Forge at this step.
+		markWAFRules(gitea, "RulesTooLarge", fmt.Sprintf(
+			"the rule set is %d KiB, over the %d KiB a ConfigMap holds", n>>10, wafMaxRules>>10))
 		return false, nil
 	}
 	if msg := wafValidator.check(set, sources); msg != "" {
