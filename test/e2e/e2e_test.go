@@ -326,7 +326,10 @@ func forgeSpecs(ns, image string, forgejo bool) {
 			g.Expect(code).To(Equal(http.StatusOK), body)
 		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 		code, body, err := requestAs(http.MethodPost, base+"/api/v1/repos/e2e-org/e2e-repo/issues", "demo", "e2e-Passw0rd!",
-			map[string]string{"title": "query fails", "body": "```sql\nSELECT * FROM user WHERE name = '' OR 1=1 --\n```\n<script>alert(1)</script>"})
+			map[string]string{
+				"title": "query fails",
+				"body":  "```sql\nSELECT * FROM user WHERE name = '' OR 1=1 --\n```\n<script>alert(1)</script>",
+			})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusCreated), body)
 
