@@ -170,9 +170,12 @@ Service along with the HTTPRoute.
 ## NetworkPolicy
 
 With [`spec.networkPolicy`](security.md#networkpolicies) enabled, the
-policy `<name>-anubis` admits `ingressFrom` to Anubis. Once Anubis serves,
-the forge's HTTP port admits Anubis in place of `ingressFrom`, so nothing
-outside the cluster gets around the challenge. Anubis's egress isn't
+policy `<name>-anubis` admits `ingressFrom` to Anubis, and the forge's HTTP
+port admits Anubis. Once the Ingress or HTTPRoute sends traffic to Anubis,
+the forge's HTTP port no longer admits `ingressFrom`, so nothing outside
+the cluster gets around the challenge. While the Ingress or HTTPRoute
+moves between the forge and Anubis, in either direction, `ingressFrom`
+reaches both, so a reconcile that stops partway doesn't cut the forge off. Anubis's egress isn't
 restricted, so a store or DNSBL lookup named in a `policyFrom` policy still
 works.
 

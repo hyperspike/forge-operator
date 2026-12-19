@@ -268,7 +268,14 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	// The policies depend only on the spec and the Forge's clients, so
 	// they go first: a new Runner's namespace is admitted even while a
 	// later step, such as object storage, keeps failing or requeueing.
-	if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+	fronted, err := r.anubisFronted(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// Until the Ingress or HTTPRoute moves to or from Anubis, below, the
+	// policies admit the ingress controller to both.
+	switching := switchingFrontends(gitea, fronted)
+	if err := r.upsertNetworkPoliciesFor(ctx, gitea, switching); err != nil {
 		return ctrl.Result{}, err
 	}
 	if r.missingDependency(gitea) {
@@ -516,6 +523,13 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	}
 	if err := r.upsertAnubis(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
+	}
+	if switching != wantedFrontends(gitea) {
+		// The Ingress or HTTPRoute has moved: admit the ingress controller
+		// only where it now sends traffic.
+		if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	up, err := r.instanceUp(ctx, gitea)

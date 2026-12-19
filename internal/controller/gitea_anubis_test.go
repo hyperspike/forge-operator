@@ -162,7 +162,7 @@ var _ = Describe("Forge Anubis bot protection", func() {
 
 		all := desiredNetworkPolicies(g, "", forgeClients{})
 		Expect(all["anubis-np"].Spec.Ingress[0].From).To(ContainElement(nginx), "until Anubis serves")
-		Expect(all["anubis-np"].Spec.Ingress[0].From).NotTo(ContainElement(anubis))
+		Expect(all["anubis-np"].Spec.Ingress[0].From).To(ContainElement(anubis))
 
 		serving(g)
 		all = desiredNetworkPolicies(g, "", forgeClients{})
@@ -174,10 +174,49 @@ var _ = Describe("Forge Anubis bot protection", func() {
 		Expect(p.Spec.Ingress).To(ConsistOf(netv1.NetworkPolicyIngressRule{Ports: namedPort(httpPortName), From: []netv1.NetworkPolicyPeer{nginx}}))
 		Expect(networkPolicyNames(g)).To(ContainElement("anubis-np-anubis"), "so disabling deletes it")
 
+		By("admitting the ingress controller to both until the Ingress has moved to Anubis")
+		Expect(switchingFrontends(g, false)).To(Equal(frontends{forge: true, anubis: true}))
+		Expect(switchingFrontends(g, true)).To(Equal(wantedFrontends(g)), "no rewrite once it has")
+
 		g.Spec.BotProtection.Anubis.Enabled = false
 		all = desiredNetworkPolicies(g, "", forgeClients{})
 		Expect(all).NotTo(HaveKey("anubis-np-anubis"))
 		Expect(all["anubis-np"].Spec.Ingress[0].From).To(ContainElement(nginx))
+		Expect(all["anubis-np"].Spec.Ingress[0].From).NotTo(ContainElement(anubis))
+
+		By("keeping Anubis reachable until the Ingress has moved back to the forge")
+		front := switchingFrontends(g, true)
+		Expect(front).To(Equal(frontends{forge: true, anubis: true}))
+		all = desiredNetworkPoliciesFor(g, "", forgeClients{}, front)
+		Expect(all).To(HaveKey("anubis-np-anubis"))
+		Expect(all["anubis-np"].Spec.Ingress[0].From).To(ContainElement(nginx))
+		Expect(switchingFrontends(g, false)).To(Equal(wantedFrontends(g)))
+	})
+
+	It("tells whether the Ingress sends traffic to Anubis", func() {
+		g := forge("anubis-fronted")
+		newGitea(ctx, g.Name)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: g.Name, Namespace: DEFAULT}, g)).To(Succeed())
+		g.Spec.Ingress.Host = anubisTestHost
+		g.Spec.BotProtection = &hyperspikeiov1.BotProtectionSpec{Anubis: &hyperspikeiov1.AnubisSpec{Enabled: true}}
+		r := &ForgeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(20)}
+		fronted, err := r.anubisFronted(ctx, g)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fronted).To(BeFalse(), "without an Ingress or HTTPRoute")
+
+		ing := giteaIngress(g)
+		Expect(k8sClient.Create(ctx, ing)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, ing); cleanup(ctx, g) })
+		fronted, err = r.anubisFronted(ctx, g)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fronted).To(BeFalse())
+
+		serving(g)
+		ing.Spec = giteaIngress(g).Spec
+		Expect(k8sClient.Update(ctx, ing)).To(Succeed())
+		fronted, err = r.anubisFronted(ctx, g)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fronted).To(BeTrue())
 	})
 
 	It("refuses more than one replica without a policyFrom to bring a shared store", func() {

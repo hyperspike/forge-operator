@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -373,6 +374,43 @@ func (r *ForgeReconciler) observeAnubis(ctx context.Context, gitea *hyperv1.Forg
 	markGitea(gitea, conditionAnubisReady, metav1.ConditionTrue, "Available",
 		"the forge's HTTP traffic goes through Anubis "+anubisName(gitea))
 	return nil
+}
+
+// anubisFronted is whether the forge's Ingress or HTTPRoute sends traffic
+// to Anubis now, as the last reconcile that reached them left them.
+func (r *ForgeReconciler) anubisFronted(ctx context.Context, gitea *hyperv1.Forge) (bool, error) {
+	key := types.NamespacedName{Name: gitea.Name, Namespace: gitea.Namespace}
+	ing := &netv1.Ingress{}
+	switch err := r.Get(ctx, key, ing); {
+	case err == nil:
+		for _, rule := range ing.Spec.Rules {
+			if rule.HTTP == nil {
+				continue
+			}
+			for _, p := range rule.HTTP.Paths {
+				if p.Backend.Service != nil && p.Backend.Service.Name == anubisName(gitea) {
+					return true, nil
+				}
+			}
+		}
+	case !apierrors.IsNotFound(err):
+		return false, fmt.Errorf("anubis: ingress: %w", err)
+	}
+	route := &gwv1.HTTPRoute{}
+	key.Name = gatewayRouteName(gitea)
+	switch err := r.Get(ctx, key, route); {
+	case err == nil:
+		for _, rule := range route.Spec.Rules {
+			for _, b := range rule.BackendRefs {
+				if string(b.Name) == anubisName(gitea) {
+					return true, nil
+				}
+			}
+		}
+	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+		return false, fmt.Errorf("anubis: HTTPRoute: %w", err)
+	}
+	return false, nil
 }
 
 // anubisPolicy is the policy Anubis loads: policyFrom's, or the operator's.
