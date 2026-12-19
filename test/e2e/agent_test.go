@@ -396,6 +396,15 @@ func agentSpecs(ns string, forgejo bool, base *string) {
 		if keep() {
 			return
 		}
+		// The bot's fork isn't a Repo, and the forge won't delete an
+		// account that still owns repositories, so the User's finalizer
+		// would hold cleanup until its timeout.
+		if admin != "" {
+			code, body, err := as(http.MethodDelete, fmt.Sprintf("/api/v1/repos/%s/%s-%s", agentBot, mainOrg, mainRepo), nil)
+			if err != nil || (code != http.StatusNoContent && code != http.StatusNotFound) {
+				_, _ = fmt.Fprintf(GinkgoWriter, "deleting the bot's fork: %d %s %v\n", code, body, err)
+			}
+		}
 		_, _ = kubectl("delete", "namespace", gatewayNS, "--ignore-not-found", "--wait=false")
 	})
 
@@ -419,7 +428,12 @@ func agentSpecs(ns string, forgejo bool, base *string) {
 		Expect(err).NotTo(HaveOccurred())
 
 		By("starting a stand-in gateway in its own namespace, and a decoy beside the forge")
-		_, _ = kubectl("create", "namespace", gatewayNS)
+		// A gateway namespace left by an earlier run may still be
+		// terminating, which would refuse the Deployment.
+		_, err = kubectl("delete", "namespace", gatewayNS, "--ignore-not-found", "--wait=true", "--timeout=5m")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("create", "namespace", gatewayNS)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(apply(gatewayNS, netexec("gateway", gatewayPort))).To(Succeed())
 		Expect(apply(ns, netexec("decoy", decoyPort))).To(Succeed())
 		for _, d := range []struct{ ns, name string }{{gatewayNS, "gateway"}, {ns, "decoy"}} {
