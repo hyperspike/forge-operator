@@ -231,14 +231,16 @@ func (r *reloader) run(ctx context.Context, every time.Duration) {
 // check loads the directory if it changed since the last check. A set
 // that fails to compile is logged and counted, and the loaded one stays.
 // The first check always leaves a set loaded: when the directory can't be
-// compiled, the proxy starts with CRS and the plugin alone.
+// compiled, the proxy starts with CRS and the plugin alone, under the
+// directory's crs-setup.conf if that compiles, so a forge in Block mode
+// doesn't come up in the flags' mode instead.
 func (r *reloader) check() {
 	s := rules.Set{}
 	if r.dir != "" {
 		var err error
 		if s, err = rules.ReadDir(r.dir); err != nil {
 			slog.Error("reading the rules", slog.String("dir", r.dir), slog.String("error", err.Error()))
-			r.fallback()
+			r.fallback(nil)
 			return
 		}
 	}
@@ -250,15 +252,23 @@ func (r *reloader) check() {
 	if err := r.engine.Load(s); err != nil {
 		slog.Error("the rules don't compile; keeping the rules in use",
 			slog.String("rules", hash), slog.String("in_use", r.engine.Hash()), slog.String("error", err.Error()))
-		r.fallback()
+		r.fallback(s)
 		return
 	}
 	slog.Info("rules loaded", slog.String("rules", hash), slog.Int("files", len(s)))
 }
 
-func (r *reloader) fallback() {
+func (r *reloader) fallback(s rules.Set) {
 	if r.engine.Ready() {
 		return
+	}
+	if setup, ok := s[rules.SetupFile]; ok {
+		err := r.engine.Load(rules.Set{rules.SetupFile: setup})
+		if err == nil {
+			slog.Warn("serving the built-in rules under the directory's crs-setup.conf")
+			return
+		}
+		slog.Error("compiling the built-in rules under the directory's crs-setup.conf", slog.String("error", err.Error()))
 	}
 	if err := r.engine.Load(rules.Set{}); err != nil {
 		slog.Error("compiling the built-in rules", slog.String("error", err.Error()))

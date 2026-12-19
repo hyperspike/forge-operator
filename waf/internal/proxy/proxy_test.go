@@ -25,6 +25,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -496,5 +498,35 @@ func TestRefusesConnect(t *testing.T) {
 	}
 	if f.upstream.count() != 0 {
 		t.Fatal("CONNECT reached the upstream")
+	}
+}
+
+// A rules directory that doesn't compile at startup leaves the proxy on
+// the built-in rules, but under the directory's crs-setup.conf: a forge
+// set to Block mustn't come up in the flags' Detect.
+func TestStartupFallbackKeepsTheDirectorysSetup(t *testing.T) {
+	setup, err := block(1).Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		rules.SetupFile:   setup,
+		"after-10-x.conf": `SecRule REQUEST_FILENAME "@nope /x" "id:1300,phase:1,deny"`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newFixture(t, block(1), rules.Set{})
+	f.engine = NewEngine(rules.Setup{Mode: rules.Detect, ParanoiaLevel: 1, InboundAnomalyThreshold: 5}, f.metrics)
+	f.handler.engine = f.engine
+	(&reloader{dir: dir, engine: f.engine}).check()
+	if !f.engine.Ready() {
+		t.Fatal("no rules loaded")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/explore/repos?q=%27%20UNION%20SELECT%201--%20%3Cscript%3E", nil)
+	if rec := f.serve(req); rec.Code != http.StatusForbidden {
+		t.Fatalf("the fallback dropped Block mode: %d", rec.Code)
 	}
 }
