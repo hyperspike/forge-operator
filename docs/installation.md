@@ -268,6 +268,7 @@ With that set, the images to mirror are:
 | `quay.io/prometheuscommunity/postgres-exporter:v0.15.0` | `registry.internal/mirror/prometheuscommunity/postgres-exporter:v0.15.0` | Zalando Postgres with `spec.prometheus` |
 | `woodpeckerci/woodpecker-server:v3.21.0`, `woodpeckerci/woodpecker-agent:v3.21.0` | `registry.internal/mirror/woodpeckerci/…` | Woodpecker without `spec.image` |
 | `docker.gitea.com/gitea-mcp-server:1.14.0` | `registry.internal/mirror/gitea-mcp-server:1.14.0` | `spec.mcp` without `image` |
+| `ghcr.io/hyperspike/forge-waf:<operator version>` | `registry.internal/mirror/hyperspike/forge-waf:…` | `spec.waf` without `image` |
 
 Images without a registry are on Docker Hub, and its official images
 (`docker`) sit under `library/` on the mirror, as most mirroring tools copy

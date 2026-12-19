@@ -25,7 +25,7 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 |---|---|---|
 | `--upstream` | (required) | the forge, `http://` or `https://` |
 | `--listen` | `:8080` | where requests are served |
-| `--admin-listen` | `:9090` | `/healthz`, `/readyz`, `/metrics` |
+| `--admin-listen` | `:9090` | `/healthz`, `/readyz`, `/upstream/healthz`, `/rules`, `/metrics` |
 | `--tls-cert`, `--tls-key` | | serve TLS; reloaded when cert-manager renews them |
 | `--upstream-ca`, `--upstream-server-name` | | verify an `https` upstream |
 | `--upstream-health-path` | `/api/healthz` | what `/readyz` asks the upstream; empty skips it |
@@ -35,7 +35,11 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 | `--check` | | compile `--rules-dir` and exit 0 or 1 |
 
 `/readyz` answers 200 with the loaded rule set's hash once rules are loaded
-and the upstream's health check passes.
+and the upstream's health check passes. `/upstream/healthz` checks the
+upstream alone: a sidecar's forge listens on loopback, which the kubelet
+can't probe, so its liveness probe asks this instead. `/rules` answers the
+loaded rule set's hash whatever the upstream's state, for the operator's
+`status.waf.loadedRulesHash`.
 
 ## Rules
 

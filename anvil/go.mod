@@ -160,3 +160,7 @@ require (
 
 // The operator API lives in the parent module of this repository.
 replace hyperspike.io/forge-operator => ../
+
+// The operator requires forge-waf's rules package from waf/ in this
+// repository, which has no published version.
+replace hyperspike.io/forge-operator/waf => ../waf

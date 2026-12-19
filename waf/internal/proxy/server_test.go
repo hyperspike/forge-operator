@@ -195,6 +195,17 @@ func TestReadyzChecksTheUpstream(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("healthz: %d", rec.Code)
 	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/upstream/healthz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("upstream/healthz with the upstream down: %d", rec.Code)
+	}
+	// The loaded rules are reported whatever the upstream's state.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rules", nil))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != e.Hash() {
+		t.Fatalf("rules: %d %q, want %s", rec.Code, rec.Body, e.Hash())
+	}
 }
 
 // issue writes a CA and a certificate it signs for names, and returns the

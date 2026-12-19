@@ -17,6 +17,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -281,5 +282,60 @@ func forgeSpecs(ns, image string, forgejo bool) {
 
 	Context("agent", Label("agent"), func() {
 		agentSpecs(ns, forgejo, &base)
+	})
+
+	// Last, since it rolls the pod and blocks what its rules match.
+	It("puts a WAF in front of the forge that blocks an attack and passes code in an issue", Label("waf"), func() {
+		uid, err := jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+		Expect(err).NotTo(HaveOccurred())
+		waf := map[string]any{"enabled": true, "mode": "Block"}
+		// A development operator runs forge-waf:latest, which only a
+		// release publishes; E2E_WAF_IMAGE names one pushed for the run.
+		if img := os.Getenv("E2E_WAF_IMAGE"); img != "" {
+			waf["image"] = img
+		}
+		patch, err := json.Marshal(map[string]any{"spec": map[string]any{"waf": waf}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectl("patch", forgeObj, "-n", ns, "--type=merge", "-p", string(patch))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("rolling the forge's pod to add the sidecar")
+		Eventually(func() string {
+			now, _ := jsonpath(ns, "pod/"+forgeName+"-0", ".metadata.uid")
+			return now
+		}, 5*time.Minute, 5*time.Second).ShouldNot(Or(Equal(uid), BeEmpty()))
+		Expect(waitReady(ns, "pod/"+forgeName+"-0", 10*time.Minute)).To(Succeed())
+		containers, err := jsonpath(ns, "pod/"+forgeName+"-0", ".spec.containers[*].name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(containers).To(ContainSubstring("waf"))
+		Eventually(func() string {
+			r, _ := jsonpath(ns, forgeObj, `.status.conditions[?(@.type=="WAFReady")].reason`)
+			return r
+		}, 5*time.Minute, 5*time.Second).Should(Equal("Loaded"))
+		Expect(waitReady(ns, forgeObj, 5*time.Minute)).To(Succeed())
+
+		// The old forward went to the old pod.
+		stopForward()
+		base, stopForward, err = portForward(ns, forgeName, 80)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("passing the API and an issue whose body is code")
+		Eventually(func(g Gomega) {
+			code, body, err := getAs(base, "/api/v1/user", "demo", "e2e-Passw0rd!")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(Equal(http.StatusOK), body)
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		code, body, err := requestAs(http.MethodPost, base+"/api/v1/repos/e2e-org/e2e-repo/issues", "demo", "e2e-Passw0rd!",
+			map[string]string{"title": "query fails", "body": "```sql\nSELECT * FROM user WHERE name = '' OR 1=1 --\n```\n<script>alert(1)</script>"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusCreated), body)
+
+		By("blocking SQL injection in a query string")
+		code, _, err = getAs(base, "/explore/repos?q=1%27%20UNION%20SELECT%20passwd%20FROM%20user--", "", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(code).To(Equal(http.StatusForbidden))
+		logs, err := kubectl("logs", "-n", ns, forgeName+"-0", "-c", "waf")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(logs).To(ContainSubstring(`"action":"block"`))
 	})
 }

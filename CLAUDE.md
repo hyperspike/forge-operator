@@ -39,7 +39,11 @@ See `README.md` for the user-facing overview.
   the forge exclusion plugin in `waf/rules/plugin`, user rules, CRS); a
   false positive becomes a raw request in `waf/testdata/pass/`. `make test`
   runs the corpus and CRS's go-ftw suite; `make test-integration` drives
-  real forge traffic through it (Docker). See `docs/design/waf.md`.
+  real forge traffic through it (Docker). See `docs/design/waf.md`. The
+  operator imports `waf/rules` to validate `spec.waf` (`gitea_waf.go`),
+  through a `replace` to `./waf` that the anvil modules repeat: after
+  changing `waf/go.mod`, run `go mod tidy` at the root and `make
+  check-tidy` in `anvil/`.
 - `config/` — kustomize: `crd/bases` and `rbac/role.yaml` are generated;
   `samples/` holds example CRs. `default` builds `dist/install.yaml` and
   `helm` is the chart's input; `metrics` and `certmanager` are components

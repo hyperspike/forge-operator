@@ -164,13 +164,15 @@ Both need the operator's metrics scraped as well as each Forge's
 | Alert | Fires when |
 |-------|------------|
 | `ForgeNotReady` | A Forge's `Ready` condition has been False for 15 minutes. |
-| `ForgeScrapeFailing` | The forge, anvil or database exporter of a Forge hasn't been scraped for 10 minutes. |
+| `ForgeScrapeFailing` | The forge, anvil, WAF or database exporter of a Forge hasn't been scraped for 10 minutes. |
 | `ForgeResourceNotReady` | Any other resource hasn't been ready for 30 minutes. |
 | `ForgeBackupLate` | A scheduled backup hasn't completed two hours after it was due. |
 | `ForgeBackupFailed` | anvil failed to write a backup in the past two hours. |
 | `ForgeObjectKeyRotationFailing` | The access key failed to rotate more than once in three hours. |
 | `ForgeObjectKeyStale` | The access key is over 8 days old, a day past its rotation. |
 | `ForgeRunnerJobsQueued` | Jobs have waited 15 minutes for an Ephemeral Runner. |
+| `ForgeWAFBlockingMore` | The [WAF](waf.md) has blocked over 5% of a busy forge's requests for 15 minutes. |
+| `ForgeWAFRulesReloadFailing` | The WAF couldn't load a rule set in the past 30 minutes. |
 | `ForgeAnvilRestartFailed` | anvil couldn't restart the forge after changing a login source. |
 | `ForgeAnvilAdminSyncFailing` | Every admin account check has failed for 15 minutes. |
 | `ForgeOperatorReconcileErrors` | A controller has kept failing for 30 minutes. |
