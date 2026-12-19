@@ -111,7 +111,7 @@ The plugin has tests of its own (see Testing). Gitea and Forgejo routes differ i
 
 ### Spec
 
-Phase 2 implements this with an `enabled` field, as `mcp` and `botProtection.anubis` have, and without `replicas` and `podCIDR`, which come with the Deployment placement. `rulesFrom` entries are `{name, key, stage}`, and `stage` is required.
+Phase 2 implements this with an `enabled` field, as `mcp` and `botProtection.anubis` have, and `rulesFrom` entries are `{name, key, stage}`, with `stage` required. Phase 3 adds `replicas` and `podCIDR`. CEL refuses `replicas` without Deployment placement and Deployment placement without `podCIDR`, and checks `podCIDR` with `isCIDR`, so the `PodCIDRRequired` reason below never had to exist.
 
 ```go
 type WAFSpec struct {
@@ -178,7 +178,15 @@ The operator validates before it writes: it compiles the whole rule set with Cor
 - **Client IP.** The forge sees the WAF pods' IPs. It reads `REVERSE_PROXY_TRUSTED_PROXIES` only at start, and pod IPs change, so listing the WAF pods isn't possible. Instead, with `placement: Deployment` the forge trusts the cluster's pod CIDR, from `spec.waf.podCIDR`. That field is required for this placement, because the operator can't discover the CIDR portably. The cost: in-cluster clients that reach the forge directly, such as a runner's job pods, could set `X-Forwarded-For` and spoof the IP the forge logs for them. They can't bypass anything with it, and the guide says so. Today an ingress controller is in the same position, and the forge trusts its `X-Forwarded-For` only if the user configures that.
 - **Why choose it:** the WAF's memory for body buffering doesn't share the forge pod's limits, it scales with traffic, a WAF image upgrade doesn't restart the forge, and a forge with `replicas > 1` gets one shared WAF tier instead of one per pod.
 
-**Switching placement** on a running forge: the operator creates the new placement, then repoints the Ingress or HTTPRoute, then removes the old. Moving from Sidecar to Deployment rolls the forge pod once, to drop the sidecar and restore `HTTP_ADDR`. Expect a short window where requests take either path.
+**Switching placement** on a running forge: the operator creates the new placement, then repoints the Ingress or HTTPRoute, then removes the old. Expect a short window where requests take either path.
+
+As built in Phase 3:
+
+- `status.waf.placement` records where the WAF serves. `observeWAFPlacement` runs early in the reconcile and moves it to the spec's placement only once that placement is available: one available pod of the Deployment, or a ready `waf` container in the forge's pod. Everything else is derived from spec and status: the sidecar is in the pod while either names Sidecar, the Deployment is kept while either names Deployment, and the route targets the Deployment only while the status does.
+- Each switch rolls the forge's pod once. To Deployment, the pod rolls when the status switches, dropping the sidecar and adding `REVERSE_PROXY_TRUSTED_PROXIES` in the same change. Back to Sidecar, the pod rolls at once to add the sidecar and drop the trusted proxies; the Deployment serves until the sidecar is ready.
+- The route generalizes Anubis's switch-over. `routedFrontend` reads which Service the Ingress or HTTPRoute names now, and `switchingFrontends` admits `ingressFrom` to both it and the wanted hop until they've moved.
+- The WAF's certificate is its own, `<forge>-waf-tls`, from the forge's issuer: the WAF pods never mount the forge's private key. The forge's CA goes in a ConfigMap `<forge>-waf-ca` for `--upstream-ca`.
+- The WAF pods have no ServiceAccount token and no Service links.
 
 ### With Anubis
 
@@ -192,7 +200,7 @@ Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf
 - **Why the WAF first.** Cloudflare runs its custom and managed WAF rules before Super Bot Fight Mode ([interoperability](https://developers.cloudflare.com/waf/feature-interoperability/)), and AWS's [recommended web ACL order](https://aws.github.io/aws-security-services-best-practices/guides/waf/recommended-waf-rule-order/docs/) puts Bot Control last. A request the WAF blocks is never served a challenge, and Anubis, which parses cookies, tokens and challenge answers, sits behind the virtual patches as the forge does.
 - **What it doesn't change.** Anubis isn't an attack filter. It lets through, unchallenged, anything matching no rule, plus the API, git, LFS and the registries. A targeted attack reaches the WAF in either order, so the order decides cost, logs and Anubis's own exposure, not what is blocked.
 - **The cost.** In `Detect`, the WAF's metrics and audit log include crawler traffic that Anubis then denies. CRS on a crawler's bodiless `GET` matches only the URI and headers. Phase 1 measured it (`BenchmarkCrawlerGET`): about 0.45 ms per request through the whole proxy, including a loopback hop to the upstream, against the tens of milliseconds a forge takes to render the page.
-- **Anubis's upstream never changes.** It stays the forge Service, so turning the WAF on or off, or switching its placement, never rolls Anubis. Only the WAF's `--upstream` follows Anubis being turned on or off, which rolls the WAF Deployment under its PodDisruptionBudget.
+- **Anubis's upstream never changes.** It stays the forge Service, so turning the WAF on or off, or switching its placement, never rolls Anubis. Only the WAF's `--upstream` follows Anubis being turned on or off, which rolls the WAF Deployment under its PodDisruptionBudget. The WAF forwards to Anubis from the moment it is turned on, with the forge Service as `--fallback-upstream`, which the WAF uses on its own while Anubis refuses connections (no ready pod), so Anubis starting, or an Anubis outage, rolls nothing. Turning Anubis off keeps it, and its NetworkPolicies, until the WAF Deployment's template no longer names it and its rollout has finished (`wafForwardsToAnubis`).
 - **The outermost component owns the route.** The Ingress or HTTPRoute (and a BackendTLSPolicy) points at the first enabled hop, and only that hop admits `ingressFrom`. Each later hop admits only the one before it. While a hop is added or removed, the hops on both sides admit the old and the new predecessor, as Anubis's switch-over does, so a reconcile that stops partway doesn't cut the forge off.
 - **Sidecar placement puts Anubis first.** The sidecar is in the forge pod, behind the forge Service that Anubis forwards to. That fits the sidecar's purpose, which is to cover in-cluster clients (runners, the MCP server, Woodpecker, the operator) that never pass through Anubis. The guide says it plainly: choose Deployment to have the WAF in front of Anubis.
 - **Client IP.** Anubis reads `X-Real-IP` or else `X-Forwarded-For`, and drops private addresses from the right of `X-Forwarded-For`, so the WAF hop is skipped as the ingress controller's is. The WAF sets `X-Real-IP` to the client it found (the rightmost untrusted `X-Forwarded-For` address behind a trusted proxy, else its peer), never passing on the one it received, since Envoy-based ingress controllers only append to `X-Forwarded-For` and would leave a client's own `X-Real-IP` in place. It appends to `X-Forwarded-For`. The forge already trusts the pod CIDR in Deployment placement, so it reads the same client IP through either chain.
@@ -202,7 +210,7 @@ Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf
 `Forge` condition `WAFReady`:
 
 - True when the rules compile, the ConfigMap is current, and the sidecar container or Deployment is available.
-- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `RulesTooLarge`, `Unavailable`, and `PodCIDRRequired` for the Deployment placement. True is `Loaded`, or `Reloading` while a change is on its way.
+- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `RulesTooLarge` and `Unavailable`. True is `Loaded`, or `Reloading` while a change is on its way. In Deployment placement, the operator reads `/rules` from every ready pod, and `Loaded` needs all of them to run the current rules.
 
 `status.waf` reports the placement, mode, CRS version, the hash of the rule set the operator wrote (`rulesHash`), and the one the WAF reports as loaded (`loadedRulesHash`, from the pod's `/rules`; the forge's NetworkPolicy admits the operator to the admin port). While they differ, `WAFReady` is True with reason `Reloading`, since the old rules still protect the forge, and the operator looks again every 20 seconds: the kubelet's ConfigMap sync has no event to watch.
 

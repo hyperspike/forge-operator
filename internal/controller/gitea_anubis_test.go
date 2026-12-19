@@ -175,8 +175,8 @@ var _ = Describe("Forge Anubis bot protection", func() {
 		Expect(networkPolicyNames(g)).To(ContainElement("anubis-np-anubis"), "so disabling deletes it")
 
 		By("admitting the ingress controller to both until the Ingress has moved to Anubis")
-		Expect(switchingFrontends(g, false)).To(Equal(frontends{forge: true, anubis: true}))
-		Expect(switchingFrontends(g, true)).To(Equal(wantedFrontends(g)), "no rewrite once it has")
+		Expect(switchingFrontends(g, g.Name)).To(Equal(frontends{forge: true, anubis: true, anubisRuns: true}))
+		Expect(switchingFrontends(g, anubisName(g))).To(Equal(wantedFrontends(g)), "no rewrite once it has")
 
 		g.Spec.BotProtection.Anubis.Enabled = false
 		all = desiredNetworkPolicies(g, "", forgeClients{})
@@ -185,12 +185,12 @@ var _ = Describe("Forge Anubis bot protection", func() {
 		Expect(all["anubis-np"].Spec.Ingress[0].From).NotTo(ContainElement(anubis))
 
 		By("keeping Anubis reachable until the Ingress has moved back to the forge")
-		front := switchingFrontends(g, true)
-		Expect(front).To(Equal(frontends{forge: true, anubis: true}))
+		front := switchingFrontends(g, anubisName(g))
+		Expect(front).To(Equal(frontends{forge: true, anubis: true, anubisRuns: true}))
 		all = desiredNetworkPoliciesFor(g, "", forgeClients{}, front)
 		Expect(all).To(HaveKey("anubis-np-anubis"))
 		Expect(all["anubis-np"].Spec.Ingress[0].From).To(ContainElement(nginx))
-		Expect(switchingFrontends(g, false)).To(Equal(wantedFrontends(g)))
+		Expect(switchingFrontends(g, g.Name)).To(Equal(wantedFrontends(g)))
 	})
 
 	It("tells whether the Ingress sends traffic to Anubis", func() {

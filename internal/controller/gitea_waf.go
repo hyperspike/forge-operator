@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
@@ -81,10 +83,42 @@ func wafEnabled(gitea *hyperv1.Forge) bool {
 	return gitea.Spec.WAF != nil && gitea.Spec.WAF.Enabled
 }
 
-// wafSidecar reports whether the WAF runs in the forge's pod. Sidecar is
-// the only placement for now.
+// wafPlacement is where spec.waf asks the WAF to run.
+func wafPlacement(gitea *hyperv1.Forge) hyperv1.WAFPlacement {
+	if gitea.Spec.WAF.Placement == hyperv1.WAFDeployment {
+		return hyperv1.WAFDeployment
+	}
+	return hyperv1.WAFSidecar
+}
+
+// wafServing is where the WAF serves the forge's traffic now, as
+// observeWAFPlacement recorded it: the old placement while a new one comes
+// up. Empty before either has.
+func wafServing(gitea *hyperv1.Forge) hyperv1.WAFPlacement {
+	if gitea.Status.WAF == nil {
+		return ""
+	}
+	return gitea.Status.WAF.Placement
+}
+
+// wafSidecar reports whether the forge's pod runs the WAF: when spec.waf
+// asks for it, and while it still serves there after a switch to
+// Deployment placement, until the Deployment is available.
 func wafSidecar(gitea *hyperv1.Forge) bool {
-	return wafEnabled(gitea) && (gitea.Spec.WAF.Placement == "" || gitea.Spec.WAF.Placement == hyperv1.WAFSidecar)
+	return wafEnabled(gitea) && (wafPlacement(gitea) == hyperv1.WAFSidecar || wafServing(gitea) == hyperv1.WAFSidecar)
+}
+
+// wafDeployed reports whether the WAF's Deployment is kept: when spec.waf
+// asks for it, and while it still serves after a switch to Sidecar
+// placement, until the sidecar is ready.
+func wafDeployed(gitea *hyperv1.Forge) bool {
+	return wafEnabled(gitea) && (wafPlacement(gitea) == hyperv1.WAFDeployment || wafServing(gitea) == hyperv1.WAFDeployment)
+}
+
+// wafRouted reports whether the Ingress or HTTPRoute sends the forge's
+// traffic to the WAF's Deployment: once its pods are available.
+func wafRouted(gitea *hyperv1.Forge) bool {
+	return wafEnabled(gitea) && wafServing(gitea) == hyperv1.WAFDeployment
 }
 
 // wafRulesName is the ConfigMap holding a Forge's validated rule set.
@@ -277,12 +311,7 @@ func (r *ForgeReconciler) upsertWAF(ctx context.Context, gitea *hyperv1.Forge) (
 	}); err != nil {
 		return false, fmt.Errorf("waf: rules ConfigMap: %w", err)
 	}
-	st := gitea.Status.WAF
-	if st == nil {
-		st = &hyperv1.WAFStatus{}
-		gitea.Status.WAF = st
-	}
-	st.Placement = hyperv1.WAFSidecar
+	st := wafStatus(gitea)
 	st.Mode = hyperv1.WAFDetect
 	if gitea.Spec.WAF.Mode == hyperv1.WAFBlock {
 		st.Mode = hyperv1.WAFBlock
@@ -290,6 +319,59 @@ func (r *ForgeReconciler) upsertWAF(ctx context.Context, gitea *hyperv1.Forge) (
 	st.CRSVersion = rules.CRSVersion
 	st.RulesHash = set.Hash()
 	return true, nil
+}
+
+// wafStatus is status.waf, created if need be.
+func wafStatus(gitea *hyperv1.Forge) *hyperv1.WAFStatus {
+	if gitea.Status.WAF == nil {
+		gitea.Status.WAF = &hyperv1.WAFStatus{}
+	}
+	return gitea.Status.WAF
+}
+
+// observeWAFPlacement records where the WAF serves before the reconcile
+// builds anything from it, so the pod, NetworkPolicies, Ingress and routes
+// agree. A new placement takes over once it is available: the Deployment's
+// pods, or the forge pod's WAF container. Both are owned, so their
+// readiness requeues the Forge.
+func (r *ForgeReconciler) observeWAFPlacement(ctx context.Context, gitea *hyperv1.Forge) error {
+	if !wafEnabled(gitea) {
+		return nil
+	}
+	st := wafStatus(gitea)
+	want := wafPlacement(gitea)
+	if st.Placement == want {
+		return nil
+	}
+	switch want {
+	case hyperv1.WAFDeployment:
+		dep := &appsv1.Deployment{}
+		err := r.Get(ctx, types.NamespacedName{Name: wafName(gitea), Namespace: gitea.Namespace}, dep)
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("waf: deployment: %w", err)
+		}
+		if err != nil || dep.Status.AvailableReplicas == 0 || !metav1.IsControlledBy(dep, gitea) {
+			return nil
+		}
+	default:
+		// A Forge turning the WAF on starts with the sidecar in its pod.
+		if st.Placement != "" {
+			pod := &corev1.Pod{}
+			err := r.Get(ctx, types.NamespacedName{Name: statefulSetPodName(gitea.Name, 0), Namespace: gitea.Namespace}, pod)
+			if client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("waf: forge pod: %w", err)
+			}
+			if err != nil || !containerReady(pod, wafContainer) {
+				return nil
+			}
+		}
+	}
+	if st.Placement != "" {
+		r.Recorder.Eventf(gitea, nil, corev1.EventTypeNormal, "Switched", "WAFPlacement",
+			"the WAF serves the forge's traffic from its %s placement now", want)
+	}
+	st.Placement = want
+	return nil
 }
 
 // wafKept is message, and that the WAF keeps its rules if it has some.
@@ -329,33 +411,43 @@ var wafLoadedRules = func(ctx context.Context, addr string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// observeWAF sets WAFReady from the forge pod's WAF container and the
-// rule set it reports, once upsertWAF has written current rules. It
-// returns how soon to look again while the WAF hasn't loaded them: the
-// kubelet's ConfigMap sync has no event. The pod's readiness changing
-// requeues the Forge through its StatefulSet.
-func (r *ForgeReconciler) observeWAF(ctx context.Context, gitea *hyperv1.Forge, current bool) time.Duration {
+// observeWAF sets WAFReady from the WAF's pods, in the placement that
+// serves, and the rule set they report, once upsertWAF has written current
+// rules. It returns how soon to look again while they haven't loaded them:
+// the kubelet's ConfigMap sync has no event. The pods' readiness changing
+// requeues the Forge through its StatefulSet or the WAF's Deployment.
+func (r *ForgeReconciler) observeWAF(ctx context.Context, gitea *hyperv1.Forge, current bool) (time.Duration, error) {
 	if !wafEnabled(gitea) || !current {
-		return 0
-	}
-	pod := &corev1.Pod{}
-	err := r.Get(ctx, types.NamespacedName{Name: statefulSetPodName(gitea.Name, 0), Namespace: gitea.Namespace}, pod)
-	if err != nil || !containerReady(pod, wafContainer) || pod.Status.PodIP == "" {
-		markGitea(gitea, conditionWAFReady, metav1.ConditionFalse, "Unavailable", "waiting for the forge pod's WAF container")
-		return 0
+		return 0, nil
 	}
 	st := gitea.Status.WAF
-	loaded, err := wafLoadedRules(ctx, net.JoinHostPort(pod.Status.PodIP, fmt.Sprint(wafAdminPort)))
+	pods, err := r.wafPods(ctx, gitea)
 	if err != nil {
-		markGitea(gitea, conditionWAFReady, metav1.ConditionFalse, "Unavailable", "the WAF's admin port doesn't answer: "+err.Error())
-		return wafReloadCheck
+		return 0, err
+	}
+	if len(pods) == 0 {
+		markGitea(gitea, conditionWAFReady, metav1.ConditionFalse, "Unavailable", "waiting for the WAF's pods")
+		return 0, nil
+	}
+	loaded := ""
+	for _, pod := range pods {
+		got, err := wafLoadedRules(ctx, net.JoinHostPort(pod.Status.PodIP, fmt.Sprint(wafAdminPort)))
+		if err != nil {
+			markGitea(gitea, conditionWAFReady, metav1.ConditionFalse, "Unavailable",
+				fmt.Sprintf("the WAF's admin port on pod %s doesn't answer: %v", pod.Name, err))
+			return wafReloadCheck, nil
+		}
+		// The first that hasn't loaded them, if any.
+		if loaded == "" || loaded == st.RulesHash {
+			loaded = got
+		}
 	}
 	st.LoadedRulesHash = loaded
 	if loaded != st.RulesHash {
 		// The rules it runs still protect the forge; the change is on its way.
 		markGitea(gitea, conditionWAFReady, metav1.ConditionTrue, "Reloading",
 			fmt.Sprintf("the WAF runs rules %s; rules %s reach it within about a minute", loaded, st.RulesHash))
-		return wafReloadCheck
+		return wafReloadCheck, nil
 	}
 	// Once each time a rule set reaches the WAF, or it comes up.
 	if c := meta.FindStatusCondition(gitea.Status.Conditions, conditionWAFReady); c == nil || c.Reason != "Loaded" {
@@ -364,7 +456,37 @@ func (r *ForgeReconciler) observeWAF(ctx context.Context, gitea *hyperv1.Forge, 
 	}
 	markGitea(gitea, conditionWAFReady, metav1.ConditionTrue, "Loaded",
 		fmt.Sprintf("the WAF runs rules %s in %s mode with CRS %s", st.RulesHash, st.Mode, st.CRSVersion))
-	return 0
+	return 0, nil
+}
+
+// wafPods are the ready WAF pods of the placement that serves, or that
+// comes up when none does yet.
+func (r *ForgeReconciler) wafPods(ctx context.Context, gitea *hyperv1.Forge) ([]corev1.Pod, error) {
+	var candidates []corev1.Pod
+	serving := wafServing(gitea)
+	if serving == hyperv1.WAFDeployment || (serving == "" && wafPlacement(gitea) == hyperv1.WAFDeployment) {
+		list := &corev1.PodList{}
+		if err := r.List(ctx, list, client.InNamespace(gitea.Namespace), client.MatchingLabels(wafSelector(gitea))); err != nil {
+			return nil, fmt.Errorf("waf: pods: %w", err)
+		}
+		candidates = list.Items
+	} else {
+		pod := &corev1.Pod{}
+		err := r.Get(ctx, types.NamespacedName{Name: statefulSetPodName(gitea.Name, 0), Namespace: gitea.Namespace}, pod)
+		if client.IgnoreNotFound(err) != nil {
+			return nil, fmt.Errorf("waf: forge pod: %w", err)
+		}
+		if err == nil {
+			candidates = []corev1.Pod{*pod}
+		}
+	}
+	ready := candidates[:0]
+	for _, pod := range candidates {
+		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" && containerReady(&pod, wafContainer) {
+			ready = append(ready, pod)
+		}
+	}
+	return ready, nil
 }
 
 // containerReady reports whether pod's container name is ready.
@@ -413,25 +535,36 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 	anvil := containerNamed(pod.Containers, anvilContainer)
 	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_LOOPBACK_PORT", Value: strconv.Itoa(wafForgePort)})
 
-	spec := gitea.Spec.WAF
-	args := []string{
-		fmt.Sprintf("--listen=:%d", wafPort),
-		fmt.Sprintf("--admin-listen=:%d", wafAdminPort),
-		fmt.Sprintf("--upstream=http://%s:%d", loopback, wafForgePort),
-		"--rules-dir=" + wafRulesDir,
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: wafRulesVolume, MountPath: wafRulesDir, ReadOnly: true},
-		{Name: wafTmpVolume, MountPath: tmpDir},
-	}
+	args := []string{fmt.Sprintf("--upstream=http://%s:%d", loopback, wafForgePort)}
+	var mounts []corev1.VolumeMount
 	if gitea.Spec.TLS {
 		// The forge's certificate: the WAF answers for the forge's names.
 		args = append(args, "--tls-cert="+_CERTS+"/tls.crt", "--tls-key="+_CERTS+"/tls.key")
 		mounts = append(mounts, corev1.VolumeMount{Name: TLS, MountPath: _CERTS, ReadOnly: true})
 	}
-	if len(spec.TrustedProxies) > 0 {
-		args = append(args, "--trusted-proxies="+strings.Join(spec.TrustedProxies, ","))
+	c := wafContainerFor(gitea, args, mounts)
+	pod.Containers = append(pod.Containers, c)
+	pod.Volumes = append(pod.Volumes, wafVolumes(gitea)...)
+}
+
+// wafContainerFor is the WAF's container, serving the http port in front
+// of the upstream args name, with the rule set and /tmp mounted. It trusts
+// X-Forwarded-For and X-Real-IP from trusted, ahead of
+// spec.waf.trustedProxies.
+func wafContainerFor(gitea *hyperv1.Forge, args []string, mounts []corev1.VolumeMount, trusted ...string) corev1.Container {
+	spec := gitea.Spec.WAF
+	args = append([]string{
+		fmt.Sprintf("--listen=:%d", wafPort),
+		fmt.Sprintf("--admin-listen=:%d", wafAdminPort),
+		"--rules-dir=" + wafRulesDir,
+	}, args...)
+	if trusted = append(trusted, spec.TrustedProxies...); len(trusted) > 0 {
+		args = append(args, "--trusted-proxies="+strings.Join(trusted, ","))
 	}
+	mounts = append([]corev1.VolumeMount{
+		{Name: wafRulesVolume, MountPath: wafRulesDir, ReadOnly: true},
+		{Name: wafTmpVolume, MountPath: tmpDir},
+	}, mounts...)
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{
 			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
@@ -449,7 +582,7 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 			{Name: wafAdminPortName, ContainerPort: wafAdminPort, Protocol: corev1.ProtocolTCP},
 		},
 		VolumeMounts: mounts,
-		// Ready once the rules are loaded and the forge answers.
+		// Ready once the rules are loaded and the upstream answers.
 		ReadinessProbe:  probe("/readyz"),
 		LivenessProbe:   probe("/healthz"),
 		SecurityContext: restrictedContainer(),
@@ -458,9 +591,13 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 	if spec.Resources != nil {
 		c.Resources = *spec.Resources.DeepCopy()
 	}
-	pod.Containers = append(pod.Containers, c)
-	pod.Volumes = append(pod.Volumes,
-		corev1.Volume{Name: wafRulesVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+	return c
+}
+
+// wafVolumes are the rule set and /tmp of a WAF pod.
+func wafVolumes(gitea *hyperv1.Forge) []corev1.Volume {
+	return []corev1.Volume{
+		{Name: wafRulesVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: wafRulesName(gitea)},
 			// Until the first valid rule set is written, the WAF runs CRS
 			// and the forge exclusions in Detect mode.
@@ -469,10 +606,10 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 		// Bounded, so that many slow uploads, each buffered up to the
 		// body limit, can't fill the node's ephemeral storage: past it the
 		// kubelet evicts this pod alone.
-		corev1.Volume{Name: wafTmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+		{Name: wafTmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			SizeLimit: new(resource.MustParse(wafTmpSize)),
 		}}},
-	)
+	}
 }
 
 // wafConfigMapRefs lists the ConfigMaps spec.waf.rulesFrom names.

@@ -2010,7 +2010,7 @@ _Underlying type:_ _string_
 WAFPlacement is where a forge's web application firewall runs.
 
 _Validation:_
-- Enum: [Sidecar]
+- Enum: [Sidecar Deployment]
 
 _Appears in:_
 - [WAFSpec](#wafspec)
@@ -2019,6 +2019,7 @@ _Appears in:_
 | Field | Description |
 | --- | --- |
 | `Sidecar` | WAFSidecar runs the WAF as a container in the forge's pod, in front<br />of the forge's HTTP port, so every HTTP client goes through it.<br /> |
+| `Deployment` | WAFDeployment runs the WAF as its own Deployment and Service, which<br />the Ingress or HTTPRoute targets: external traffic goes through it,<br />and in-cluster clients reach the forge directly.<br /> |
 
 
 #### WAFRulesSource
@@ -2074,9 +2075,20 @@ when tls is set; every HTTP client goes through it, including runners,
 the MCP server and the operator. SSH isn't covered. The rule set is the
 ConfigMap <name>-waf-rules, which the operator compiles before writing,
 so an invalid rule never replaces working ones; the WAF reloads it
-without restarting. Turning the WAF on or off, or changing its image,
-resources or trustedProxies, rolls the forge's pod; mode, paranoiaLevel,
-inboundAnomalyThreshold and rulesFrom don't.
+without restarting. In Sidecar placement, turning the WAF on or off, or
+changing its image, resources or trustedProxies, rolls the forge's pod;
+in Deployment placement those changes roll only <name>-waf. mode,
+paranoiaLevel, inboundAnomalyThreshold and rulesFrom roll neither.
+
+In Deployment placement the WAF is its own Deployment, Service,
+PodDisruptionBudget and NetworkPolicy, named <name>-waf, which the
+Ingress or HTTPRoute targets once its pods are available. It forwards to
+Anubis when botProtection.anubis serves, and to the forge's Service
+otherwise, verifying the next hop's certificate with spec.tls. Only
+external traffic goes through it; runners, the MCP server, Woodpecker
+and the operator reach the forge directly. The forge trusts
+X-Forwarded-For from podCIDR, so it logs the client's address. Changing
+placement brings the new placement up before the old one is removed.
 
 
 
@@ -2086,14 +2098,16 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled runs the WAF; disabling it removes it and gives the forge its<br />HTTP port back, rolling the pod. |  | Required: \{\} <br /> |
-| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF runs. Sidecar, a container in the forge's<br />pod, is the only placement in this release. | Sidecar | Enum: [Sidecar] <br />Optional: \{\} <br /> |
+| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF runs: Sidecar, a container in the forge's<br />pod that every HTTP client goes through, or Deployment, its own pods<br />in front of the forge's Service for external traffic only, which<br />scale and roll apart from the forge. Defaults to Sidecar. | Sidecar | Enum: [Sidecar Deployment] <br />Optional: \{\} <br /> |
 | `mode` _[WAFMode](#wafmode)_ | mode is Detect, which logs and counts what the rules would block and<br />lets it through, or Block, which refuses it with 403. Start with<br />Detect, read the audit log and forge_waf_rule_matches_total, add<br />exclusions, then switch to Block. Defaults to Detect. | Detect | Enum: [Detect Block] <br />Optional: \{\} <br /> |
 | `paranoiaLevel` _integer_ | paranoiaLevel is CRS's paranoia level, 1 to 4: higher levels run<br />more rules and match more false positives. The forge exclusions are<br />tested at 1 and 2. Defaults to 1. | 1 | Maximum: 4 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `inboundAnomalyThreshold` _integer_ | inboundAnomalyThreshold is the anomaly score at which CRS blocks a<br />request: a critical match scores 5, an error 4, a warning 3, a<br />notice 2. Defaults to 5, CRS's default, so one critical match blocks. | 5 | Maximum: 10000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `rulesFrom` _[WAFRulesSource](#wafrulessource) array_ | rulesFrom adds SecLang rules from ConfigMap keys in the forge's<br />namespace, before or after CRS, in list order within each stage.<br />Editing them reaches the WAF within about a minute, without a<br />restart. A missing ConfigMap or key, or a rule set that doesn't<br />compile, leaves the rules the WAF runs as they were and sets WAFReady<br />to False. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
-| `trustedProxies` _string array_ | trustedProxies are the addresses or CIDRs, such as the ingress<br />controller's pods, whose X-Forwarded-For the WAF believes for the<br />client's address in its rules and audit log. Defaults to none: the<br />client is the connection's peer. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:XValidation: \{isIP(self) \|\| isCIDR(self) must be an IP address or a CIDR    <nil>\} <br />Optional: \{\} <br /> |
+| `trustedProxies` _string array_ | trustedProxies are the addresses or CIDRs, such as the ingress<br />controller's pods, whose X-Forwarded-For the WAF believes for the<br />client's address in its rules, its audit log and the X-Real-IP it<br />sends the forge and Anubis, which it always sets itself. Defaults to<br />none in Sidecar placement, so the client is the connection's peer.<br />Deployment placement trusts podCIDR as well. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />items:XValidation: \{isIP(self) \|\| isCIDR(self) must be an IP address or a CIDR    <nil>\} <br />Optional: \{\} <br /> |
 | `image` _string_ | image is the forge-waf image. Defaults to the release matching this<br />operator. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the WAF container. Request bodies up to 128 KiB are<br />buffered in memory and larger ones, up to 13 MiB, in /tmp. |  | Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of WAF pods in Deployment placement, spread<br />across nodes, with a PodDisruptionBudget allowing one down at a time.<br />Defaults to 2. |  | Maximum: 20 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `podCIDR` _string_ | podCIDR is the cluster's pod CIDR, such as 10.244.0.0/16, which the<br />forge trusts for X-Forwarded-For in Deployment placement so that it<br />sees the client's address rather than the WAF's. Required with<br />Deployment placement: the operator can't discover it portably. A pod<br />that reaches the forge directly can then set the address the forge<br />logs for it, though not get past anything with it. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
 
 
 #### WAFStatus
@@ -2109,7 +2123,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF runs. |  | Enum: [Sidecar] <br />Optional: \{\} <br /> |
+| `placement` _[WAFPlacement](#wafplacement)_ | placement is where the WAF serves the forge's traffic now. While<br />spec.waf.placement changes, it stays the old placement until the new<br />one is available. |  | Enum: [Sidecar Deployment] <br />Optional: \{\} <br /> |
 | `mode` _[WAFMode](#wafmode)_ | mode is the mode of the rule set the operator last wrote. |  | Enum: [Detect Block] <br />Optional: \{\} <br /> |
 | `crsVersion` _string_ | crsVersion is the Core Rule Set release the operator validated the<br />rules with. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
 | `rulesHash` _string_ | rulesHash identifies the rule set the operator last wrote to the<br /><name>-waf-rules ConfigMap. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
