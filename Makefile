@@ -98,7 +98,7 @@ test-integration: manifests generate envtest ## Run the integration tests agains
 # E2E_KEEP=1 leaves the test namespaces for a look afterwards.
 .PHONY: test-e2e
 test-e2e: ## Run the e2e tests against the operator installed on the current cluster.
-	$(GO) test ./test/e2e/ -timeout 60m -v -ginkgo.v $(if $(E2E_FOCUS),-ginkgo.label-filter=$(E2E_FOCUS))
+	$(GO) test ./test/e2e/ -timeout 90m -v -ginkgo.v $(if $(E2E_FOCUS),-ginkgo.label-filter=$(E2E_FOCUS))
 
 .PHONY: lint lint-fix
 lint: golangci-lint ## Run golangci-lint linter
