@@ -8994,11 +8994,10 @@ spec:
                     description: |-
                       trustedProxies are the addresses or CIDRs, such as the ingress
                       controller's pods, whose X-Forwarded-For the WAF believes for the
-                      client's address in its rules and audit log, and whose X-Real-IP it
-                      passes on to the forge and Anubis; from any other peer it replaces
-                      X-Real-IP with the peer. Defaults to none in Sidecar placement, so
-                      the client is the connection's peer. Deployment placement trusts
-                      podCIDR as well.
+                      client's address in its rules, its audit log and the X-Real-IP it
+                      sends the forge and Anubis, which it always sets itself. Defaults to
+                      none in Sidecar placement, so the client is the connection's peer.
+                      Deployment placement trusts podCIDR as well.
                     items:
                       maxLength: 64
                       type: string
