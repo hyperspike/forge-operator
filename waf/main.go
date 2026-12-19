@@ -49,6 +49,8 @@ func run() int {
 		upstreamCA   = flag.String("upstream-ca", "", "PEM CA bundle that verifies an https upstream")
 		upstreamName = flag.String("upstream-server-name", "",
 			"name an https upstream's certificate is checked for; default the upstream's host")
+		fallback = flag.String("fallback-upstream", "",
+			"URL requests go to while --upstream refuses connections, such as the forge behind Anubis")
 		healthPath = flag.String("upstream-health-path", "/api/healthz",
 			"upstream path /readyz requests; empty skips the check")
 		tlsCert        = flag.String("tls-cert", "", "PEM certificate to serve TLS with")
@@ -88,6 +90,14 @@ func run() int {
 		slog.Error("--upstream must be an http or https URL", slog.String("upstream", *upstream))
 		return 2
 	}
+	var fallbackURL *url.URL
+	if *fallback != "" {
+		fallbackURL, err = url.Parse(*fallback)
+		if err != nil || fallbackURL.Host == "" || (fallbackURL.Scheme != "http" && fallbackURL.Scheme != "https") {
+			slog.Error("--fallback-upstream must be an http or https URL", slog.String("fallback", *fallback))
+			return 2
+		}
+	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		slog.Error("--tls-cert and --tls-key go together")
 		return 2
@@ -104,6 +114,7 @@ func run() int {
 		Listen:             *listen,
 		AdminListen:        *adminListen,
 		Upstream:           up,
+		FallbackUpstream:   fallbackURL,
 		UpstreamCA:         *upstreamCA,
 		UpstreamServerName: *upstreamName,
 		UpstreamHealthPath: *healthPath,

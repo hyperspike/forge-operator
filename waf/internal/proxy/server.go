@@ -56,11 +56,17 @@ type Config struct {
 	AdminListen string
 	// Upstream is the forge, or the next hop in front of it.
 	Upstream *url.URL
+	// FallbackUpstream, if set, takes requests while Upstream refuses
+	// connections: the forge, behind a next hop that can be down.
+	FallbackUpstream *url.URL
+	// UpstreamCheckInterval is how often Upstream is checked when
+	// FallbackUpstream is set; zero is DefaultUpstreamCheckInterval.
+	UpstreamCheckInterval time.Duration
 	// UpstreamCA, if set, is a PEM bundle that verifies an https
 	// upstream, read again when it changes.
 	UpstreamCA string
 	// UpstreamServerName overrides the name an https upstream's
-	// certificate is checked for.
+	// certificate is checked for, the fallback's too.
 	UpstreamServerName string
 	// UpstreamHealthPath is requested from the upstream by /readyz; empty
 	// skips the check.
@@ -93,14 +99,26 @@ func Run(ctx context.Context, cfg Config) error {
 		return errors.New("no rule set compiled")
 	}
 
-	transport, err := upstreamTransport(cfg)
+	transport, err := upstreamTransports(cfg)
 	if err != nil {
 		return err
+	}
+	ups := &Upstreams{Primary: cfg.Upstream, Fallback: cfg.FallbackUpstream, onChange: func(fallingBack bool) {
+		if fallingBack {
+			metrics.fallback.Set(1)
+		} else {
+			metrics.fallback.Set(0)
+		}
+	}}
+	ups.check(ctx)
+	every := cfg.UpstreamCheckInterval
+	if every <= 0 {
+		every = DefaultUpstreamCheckInterval
 	}
 	handler := NewHandler(HandlerConfig{
 		Engine:         engine,
 		Metrics:        metrics,
-		Upstream:       cfg.Upstream,
+		Upstreams:      ups,
 		Transport:      transport,
 		TrustedProxies: cfg.TrustedProxies,
 		Audit:          slog.Default(),
@@ -126,7 +144,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	admin := &http.Server{
-		Handler:           adminMux(engine, metrics, transport, cfg),
+		Handler:           adminMux(engine, metrics, transport, ups, cfg),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
@@ -149,11 +167,13 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 	go func() { errc <- admin.Serve(adminLn) }()
 	go reloader.run(ctx, cfg.ReloadInterval)
+	go ups.run(ctx, every)
 	slog.Info("forge-waf serving",
 		slog.String("address", ln.Addr().String()),
 		slog.Bool("tls", srv.TLSConfig != nil),
 		slog.String("admin", adminLn.Addr().String()),
 		slog.String("upstream", cfg.Upstream.String()),
+		slog.Any("fallback", cfg.FallbackUpstream),
 		slog.String("crs", rules.CRSVersion),
 		slog.String("rules", engine.Hash()))
 
@@ -168,7 +188,7 @@ func Run(ctx context.Context, cfg Config) error {
 	return err
 }
 
-func adminMux(engine *Engine, m *Metrics, transport http.RoundTripper, cfg Config) *http.ServeMux {
+func adminMux(engine *Engine, m *Metrics, transport http.RoundTripper, ups *Upstreams, cfg Config) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintln(w, "ok")
@@ -181,7 +201,9 @@ func adminMux(engine *Engine, m *Metrics, transport http.RoundTripper, cfg Confi
 			return
 		}
 		if cfg.UpstreamHealthPath != "" {
-			u := *cfg.Upstream
+			// The upstream requests go to now: with a fallback in use, the
+			// WAF still serves.
+			u := *ups.Current()
 			u.Path, u.RawQuery = cfg.UpstreamHealthPath, ""
 			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 			if err != nil {
@@ -275,9 +297,37 @@ func (r *reloader) fallback(s rules.Set) {
 	}
 }
 
-// upstreamTransport reaches the upstream, verifying an https upstream
-// with UpstreamCA when it is set.
-func upstreamTransport(cfg Config) (http.RoundTripper, error) {
+// upstreamTransports reaches the upstream and the fallback, each with its
+// own transport, since each certificate is checked for its own host.
+func upstreamTransports(cfg Config) (http.RoundTripper, error) {
+	primary, err := upstreamTransport(cfg, cfg.Upstream)
+	if err != nil || cfg.FallbackUpstream == nil {
+		return primary, err
+	}
+	fallback, err := upstreamTransport(cfg, cfg.FallbackUpstream)
+	if err != nil {
+		return nil, err
+	}
+	return &routeTransport{primaryHost: cfg.Upstream.Host, primary: primary, fallback: fallback}, nil
+}
+
+// routeTransport sends a request to the primary's transport or the
+// fallback's, by its host.
+type routeTransport struct {
+	primaryHost       string
+	primary, fallback http.RoundTripper
+}
+
+func (t *routeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == t.primaryHost {
+		return t.primary.RoundTrip(r)
+	}
+	return t.fallback.RoundTrip(r)
+}
+
+// upstreamTransport reaches target, verifying it when https with
+// UpstreamCA when it is set.
+func upstreamTransport(cfg Config, target *url.URL) (http.RoundTripper, error) {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, errors.New("http.DefaultTransport is not an *http.Transport")
@@ -287,7 +337,7 @@ func upstreamTransport(cfg Config) (http.RoundTripper, error) {
 	// Responses stream as they are; the forge compresses what it wants to.
 	t.DisableCompression = true
 	t.ForceAttemptHTTP2 = false
-	if cfg.Upstream.Scheme != "https" {
+	if target.Scheme != schemeHTTPS {
 		return t, nil
 	}
 	tc := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.UpstreamServerName}
@@ -298,7 +348,7 @@ func upstreamTransport(cfg Config) (http.RoundTripper, error) {
 		}
 		serverName := cfg.UpstreamServerName
 		if serverName == "" {
-			serverName = cfg.Upstream.Hostname()
+			serverName = target.Hostname()
 		}
 		// The pool is read per connection so a renewed CA applies without a
 		// restart; verification is the standard chain and name check.

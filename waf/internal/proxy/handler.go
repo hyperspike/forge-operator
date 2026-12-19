@@ -51,6 +51,8 @@ type HandlerConfig struct {
 	Metrics *Metrics
 	// Upstream is the forge (or the next hop) to forward to.
 	Upstream *url.URL
+	// Upstreams, if set, replaces Upstream, adding a fallback.
+	Upstreams *Upstreams
 	// Transport reaches the upstream; nil is http.DefaultTransport.
 	Transport http.RoundTripper
 	// TrustedProxies are the peers whose X-Forwarded-For is believed.
@@ -65,11 +67,15 @@ func NewHandler(cfg HandlerConfig) *Handler {
 	if audit == nil {
 		audit = slog.Default()
 	}
+	ups := cfg.Upstreams
+	if ups == nil {
+		ups = &Upstreams{Primary: cfg.Upstream}
+	}
 	return &Handler{
 		engine:   cfg.Engine,
 		metrics:  cfg.Metrics,
 		trusted:  cfg.TrustedProxies,
-		upstream: upstreamProxy(cfg.Upstream, cfg.Transport, cfg.TrustedProxies),
+		upstream: upstreamProxy(ups, cfg.Transport, cfg.TrustedProxies),
 		audit:    audit,
 	}
 }
@@ -88,10 +94,10 @@ type clientKey struct{}
 // appends X-Forwarded-For, as Envoy-based ones do, would otherwise pass a
 // client's own X-Real-IP through. X-Forwarded-Host and X-Forwarded-Proto
 // are kept only from a trusted proxy, and otherwise come from the request.
-func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted TrustedProxies) http.Handler {
+func upstreamProxy(ups *Upstreams, transport http.RoundTripper, trusted TrustedProxies) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(upstream)
+			pr.SetURL(ups.Current())
 			pr.Out.Host = pr.In.Host
 			// Rewrite strips the forwarding headers. Inspection replaced
 			// RemoteAddr with the client's, so the peer comes from the
@@ -128,7 +134,7 @@ func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted Trust
 			if pr.Out.Header.Get("X-Forwarded-Proto") == "" {
 				proto := "http"
 				if pr.In.TLS != nil {
-					proto = "https"
+					proto = schemeHTTPS
 				}
 				pr.Out.Header.Set("X-Forwarded-Proto", proto)
 			}
@@ -137,6 +143,9 @@ func upstreamProxy(upstream *url.URL, transport http.RoundTripper, trusted Trust
 		// Git and the event streams send each chunk as it is written.
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if ups.isPrimary(r.URL.Host) {
+				ups.primaryRefused(err)
+			}
 			if r.Context().Err() == nil {
 				slog.Warn("forwarding to the upstream", slog.String("error", err.Error()))
 			}

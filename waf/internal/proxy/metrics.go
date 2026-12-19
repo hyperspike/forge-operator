@@ -47,6 +47,7 @@ type Metrics struct {
 	loadedAt     prometheus.Gauge
 	loaded       *prometheus.GaugeVec
 	reloadErrors prometheus.Counter
+	fallback     prometheus.Gauge
 }
 
 // NewMetrics registers the proxy's metrics, and Go's, on a new registry.
@@ -78,11 +79,15 @@ func NewMetrics() *Metrics {
 			Name: "forge_waf_rules_reload_errors_total",
 			Help: "Rule sets that failed to compile; the previous set stayed in use.",
 		}),
+		fallback: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "forge_waf_upstream_fallback",
+			Help: "1 while requests go to the fallback upstream because the upstream refuses connections.",
+		}),
 	}
 	for _, a := range []string{ActionPass, ActionDetect, ActionBlock} {
 		m.requests.WithLabelValues(a)
 	}
-	m.Registry.MustRegister(m.requests, m.ruleMatches, m.inspection, m.loadedAt, m.loaded, m.reloadErrors,
+	m.Registry.MustRegister(m.requests, m.ruleMatches, m.inspection, m.loadedAt, m.loaded, m.reloadErrors, m.fallback,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return m
 }

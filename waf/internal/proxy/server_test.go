@@ -176,7 +176,7 @@ func TestReadyzChecksTheUpstream(t *testing.T) {
 	m := NewMetrics()
 	e := NewEngine(rules.DefaultSetup(), m)
 	cfg := Config{Upstream: u, UpstreamHealthPath: "/api/healthz"}
-	mux := adminMux(e, m, http.DefaultTransport, cfg)
+	mux := adminMux(e, m, http.DefaultTransport, &Upstreams{Primary: u}, cfg)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if rec.Code != http.StatusServiceUnavailable {

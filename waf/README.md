@@ -27,7 +27,8 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 | `--listen` | `:8080` | where requests are served |
 | `--admin-listen` | `:9090` | `/healthz`, `/readyz`, `/metrics` |
 | `--tls-cert`, `--tls-key` | | serve TLS; reloaded when cert-manager renews them |
-| `--upstream-ca`, `--upstream-server-name` | | verify an `https` upstream |
+| `--fallback-upstream` | | where requests go while `--upstream` refuses connections, such as the forge behind Anubis; checked every 2s |
+| `--upstream-ca`, `--upstream-server-name` | | verify an `https` upstream, and an `https` fallback |
 | `--upstream-health-path` | `/api/healthz` | what `/readyz` asks the upstream; empty skips it |
 | `--rules-dir` | | the rule set directory (below), checked every `--reload-interval` (10s) |
 | `--mode`, `--paranoia-level`, `--anomaly-threshold` | `Detect`, `1`, `5` | used when the rule set has no `crs-setup.conf` |
@@ -35,7 +36,15 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 | `--check` | | compile `--rules-dir` and exit 0 or 1 |
 
 `/readyz` answers 200 with the loaded rule set's hash once rules are loaded
-and the upstream's health check passes.
+and the health check passes on the upstream requests go to now: the
+fallback while it is in use.
+
+With `--fallback-upstream`, the WAF dials `--upstream` every two seconds,
+and on any request that can't connect to it. While it refuses connections,
+as a Service with no ready pods does, requests go to the fallback, and
+`forge_waf_upstream_fallback` is 1. The next successful dial moves them
+back. A next hop that is down is skipped without reconfiguring the WAF, so
+nothing restarts.
 
 ## Rules
 
@@ -110,6 +119,7 @@ On the admin port's `/metrics`:
 | `forge_waf_rules_loaded{hash,crs_version}` | the rule set in use |
 | `forge_waf_rules_loaded_timestamp` | when it was loaded |
 | `forge_waf_rules_reload_errors_total` | rule sets that failed to compile |
+| `forge_waf_upstream_fallback` | 1 while requests go to `--fallback-upstream` |
 
 ## Tests
 
