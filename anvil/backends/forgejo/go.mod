@@ -292,3 +292,7 @@ replace hyperspike.io/forge-operator => ../../..
 // actionlint (via act) does not build against the final yaml/v4 API; newer
 // k8s.io modules from the operator would otherwise pull v4.0.0 in.
 replace go.yaml.in/yaml/v4 => go.yaml.in/yaml/v4 v4.0.0-rc.3
+
+// The operator requires forge-waf's rules package from waf/ in this
+// repository, which has no published version.
+replace hyperspike.io/forge-operator/waf => ../../../waf

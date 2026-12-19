@@ -574,12 +574,16 @@ func (r *ForgeReconciler) deleteAnubis(ctx context.Context, gitea *hyperv1.Forge
 // references.
 const configMapRefsField = ".spec.configMapRefs"
 
-// giteaConfigMapRefs lists the ConfigMap spec.botProtection.anubis.policyFrom
-// names.
+// giteaConfigMapRefs lists the ConfigMaps spec.botProtection.anubis.policyFrom
+// and spec.waf.rulesFrom name.
 func giteaConfigMapRefs(obj client.Object) []string {
 	gitea, ok := obj.(*hyperv1.Forge)
-	if !ok || !anubisEnabled(gitea) || gitea.Spec.BotProtection.Anubis.PolicyFrom == nil {
+	if !ok {
 		return nil
 	}
-	return []string{gitea.Spec.BotProtection.Anubis.PolicyFrom.Name}
+	refs := wafConfigMapRefs(gitea)
+	if anubisEnabled(gitea) && gitea.Spec.BotProtection.Anubis.PolicyFrom != nil {
+		refs = append(refs, gitea.Spec.BotProtection.Anubis.PolicyFrom.Name)
+	}
+	return refs
 }

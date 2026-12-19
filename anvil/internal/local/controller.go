@@ -129,10 +129,17 @@ func adminPassword() (string, error) {
 }
 
 func (l *Local) validateAdminPassword(ctx context.Context, username, password string) error {
+	// The forge's own listener: GITEA_URL when a WAF sidecar holds its
+	// port, else localhost:3000, over HTTPS with GITEA_TLS.
 	url := "http://localhost:3000"
-	client := http.Client{}
 	if os.Getenv("GITEA_TLS") != "" {
 		url = "https://localhost:3000"
+	}
+	if u := os.Getenv("GITEA_URL"); u != "" {
+		url = strings.TrimSuffix(u, "/")
+	}
+	client := http.Client{}
+	if strings.HasPrefix(url, "https://") {
 		client.Transport = &http.Transport{
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true, // #nosec G402

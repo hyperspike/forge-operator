@@ -1,6 +1,6 @@
 # Design: a Coraza web application firewall for the forge
 
-Status: phase 1 implemented in [`waf/`](../../waf/README.md) ([#912](https://github.com/hyperspike/forge-operator/issues/912)); phases 2 and 3 proposed ([#913](https://github.com/hyperspike/forge-operator/issues/913), [#914](https://github.com/hyperspike/forge-operator/issues/914))
+Status: phase 1 implemented in [`waf/`](../../waf/README.md) ([#912](https://github.com/hyperspike/forge-operator/issues/912)); phase 2, Sidecar placement, implemented ([#913](https://github.com/hyperspike/forge-operator/issues/913), [guide](../gitea/waf.md)); phase 3 proposed ([#914](https://github.com/hyperspike/forge-operator/issues/914))
 
 ## Summary
 
@@ -51,7 +51,7 @@ spec:
 
 A separate Go module at `waf/` with its own Makefile, `go.mod`, Dockerfile and workflows (`waf.yaml`, `waf-image.yaml`). It needs nothing from the root module. The dependency runs the other way: `waf/rules` assembles and compiles the rule set, and the operator imports it to validate rules (see Rules ConfigMap and validation), so the two can never disagree about what compiles.
 
-- **Proxy:** `net/http/httputil.ReverseProxy` to one upstream (`--upstream`), or to `--fallback-upstream` while the upstream refuses connections (dialled every two seconds and on a refused request), so a next hop that is down, such as Anubis with no ready pods, is skipped without reconfiguring the WAF. It listens on `--listen`, with TLS from `--tls-cert`/`--tls-key` (watched and reloaded), and on `--admin-listen` for `/healthz`, `/readyz` and `/metrics`.
+- **Proxy:** `net/http/httputil.ReverseProxy` to one upstream (`--upstream`), or to `--fallback-upstream` while the upstream refuses connections (dialled every two seconds and on a refused request), so a next hop that is down, such as Anubis with no ready pods, is skipped without reconfiguring the WAF. It listens on `--listen`, with TLS from `--tls-cert`/`--tls-key` (watched and reloaded), and on `--admin-listen` for `/healthz`, `/readyz` (rules loaded and the upstream in use healthy), `/upstream/healthz` (the upstream in use alone), `/rules` (the loaded rule set's hash, for the operator) and `/metrics`.
 - **Engine:** one Coraza WAF per rule set, held in an `atomic.Pointer`. Rules are files in `--rules-dir`, a mounted ConfigMap. When the directory changes, the proxy compiles a new WAF. If it compiles, it's swapped in. If not, the old one stays, the error is logged, and `forge_waf_rules_reload_errors_total` goes up. A bad edit never leaves the proxy without rules or down.
 - **Streaming bypass.** The forge plugin matches the forge's streaming routes (below) in phase 1 and turns request-body access off for them (`ctl:requestBodyAccess=Off`), so they get headers and URI inspection only, and the body streams through unbuffered. Doing it in SecLang rather than in Go keeps the route table in one place, visible and overridable as rules. Other bodies are buffered up to `SecRequestBodyLimit` (13 MiB, CRS's default) and refused with 413 beyond it. Attachments are among the streaming routes, so the forge's own attachment limits are the ones that apply.
 - **What the proxy refuses itself.** `CONNECT` (405), and paths with `.` or `..` segments after decoding (400), before Coraza sees them. No forge client sends either, and a dot segment could make the plugin's route patterns and the forge's router read one path two ways (`/api/packages/../v1/...`).
@@ -111,6 +111,8 @@ The plugin has tests of its own (see Testing). Gitea and Forgejo routes differ i
 
 ### Spec
 
+Phase 2 implements this with an `enabled` field, as `mcp` and `botProtection.anubis` have, and without `replicas` and `podCIDR`, which come with the Deployment placement. `rulesFrom` entries are `{name, key, stage}`, and `stage` is required.
+
 ```go
 type WAFSpec struct {
     // placement is Sidecar or Deployment. Default Sidecar.
@@ -146,9 +148,9 @@ CEL: `replicas` only with `Deployment`, `paranoiaLevel` in 1..4, at most 16 `rul
 
 ### Rules ConfigMap and validation
 
-The operator builds one ConfigMap, `<forge>-waf-rules`, holding `crs-setup.conf` and each `rulesFrom` entry as a numbered file. The proxy reads it from a mounted volume, so changes reach it in the kubelet's sync period (about a minute) without any pod restarting. That ConfigMap **isn't** part of the forge pod's config hash.
+The operator builds one ConfigMap, `<forge>-waf-rules`, holding `crs-setup.conf` and each `rulesFrom` entry as a numbered file, `before-NN-<configmap>.conf` or `after-NN-<configmap>.conf`. The proxy reads it from a mounted volume, so changes reach it in the kubelet's sync period (about a minute) without any pod restarting. That ConfigMap **isn't** part of the forge pod's config hash.
 
-The operator validates before it writes: it compiles the whole rule set with Coraza in-process, and on an error leaves the ConfigMap as it was. It reports `WAFReady=False, reason=InvalidRules` with the parser's message and the source ConfigMap. This makes the operator module depend on Coraza and CRS (pure Go, about 3 MB of embedded rules). The alternative is to rely on the proxy's keep-the-old-rules behaviour and report errors only in metrics. That would leave a user with a rule they believe is active and isn't, so validation in the operator is worth the dependency.
+The operator validates before it writes: it compiles the whole rule set with Coraza in-process, and on an error leaves the ConfigMap as it was. It reports `WAFReady=False, reason=InvalidRules` with the parser's message and the source ConfigMap. This makes the operator module depend on Coraza and CRS (pure Go, about 3 MB of embedded rules), through `waf/rules` and a `replace` of `hyperspike.io/forge-operator/waf` to `./waf`. A compile takes about 100 ms and 25 MiB of heap, so the operator runs one at a time and remembers each rule set's result by hash, within its 128 MiB limit. The WAF's volume is optional: until a first valid rule set is written, the WAF runs CRS and the forge plugin in Detect mode, with `WAFReady` False saying so. The alternative is to rely on the proxy's keep-the-old-rules behaviour and report errors only in metrics. That would leave a user with a rule they believe is active and isn't, so validation in the operator is worth the dependency.
 
 `rulesFrom` ConfigMaps are watched through `secret_refs.go`'s pattern, a predicate on a data hash, since the cache keeps ConfigMaps without data.
 
@@ -157,7 +159,8 @@ The operator validates before it writes: it compiles the whole rule set with Cor
 - The forge's `[server] HTTP_ADDR` becomes `127.0.0.1`, so nothing outside the pod can reach the forge except through the WAF.
 - The forge moves to `127.0.0.1:3001`. The `forge-waf` container takes port 3000 and the `http` port name, so the Services, Ingress, HTTPRoute and NetworkPolicy need no change, and its upstream is `http://127.0.0.1:3001`. `ROOT_URL` and clone URLs don't contain `HTTP_PORT`, so they stay the same. Anvil's sign-in check moves to `localhost:3001` with it, over plain HTTP even with `spec.tls` (`GITEA_TLS` off), or every check fails and anvil resets the admin on each pass.
 - **With `spec.tls`**, the WAF terminates TLS with the forge's certificate, mounted as it is for the forge today, and the forge serves plain HTTP on loopback. That's the gitea-mcp arrangement.
-- Probes move to the WAF's admin port: `/readyz` is ready when rules are loaded and the upstream's `/api/healthz` answers. The forge's own probe logic doesn't change.
+- Probes move to the WAF's admin port: `/readyz` is ready when rules are loaded and the upstream's `/api/healthz` answers. The forge container's liveness probe asks the WAF's `/upstream/healthz`, which checks `/api/healthz` alone, since the kubelet can't reach loopback and a WAF problem mustn't restart the forge.
+- The forge's git hooks call `LOCAL_ROOT_URL`, which Gitea and Forgejo derive from `PROTOCOL`, `HTTP_ADDR` and `HTTP_PORT` (`http://127.0.0.1:3001/`), so internal API calls go to the forge directly. `ROOT_URL` is set explicitly, so no URL a user sees names 3001. That answers the open question below.
 - Turning the sidecar on or off, or changing its image or resources, rolls the forge pod (config hash). Rules and `mode` don't.
 - Everything in the cluster goes through it: runners, the MCP server, the operator's API client, Woodpecker. The exclusion table covers their traffic. The operator's API client is one more reason to get the API exclusions right.
 
@@ -199,9 +202,9 @@ Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf
 `Forge` condition `WAFReady`:
 
 - True when the rules compile, the ConfigMap is current, and the sidecar container or Deployment is available.
-- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `Unavailable`, and `PodCIDRRequired` for the Deployment placement.
+- Reasons for False: `InvalidRules`, `RulesSourceMissing`, `Unavailable`, and `PodCIDRRequired` for the Deployment placement. True is `Loaded`, or `Reloading` while a change is on its way.
 
-`status.waf` reports the placement, mode, CRS version and the rule-set hash the proxies report as loaded (the operator reads `forge_waf_rules_loaded` from one pod's admin endpoint). This shows whether a rule change has reached them yet.
+`status.waf` reports the placement, mode, CRS version, the hash of the rule set the operator wrote (`rulesHash`), and the one the WAF reports as loaded (`loadedRulesHash`, from the pod's `/rules`; the forge's NetworkPolicy admits the operator to the admin port). While they differ, `WAFReady` is True with reason `Reloading`, since the old rules still protect the forge, and the operator looks again every 20 seconds: the kubelet's ConfigMap sync has no event to watch.
 
 There are no per-request events. The audit log and metrics carry those. The ServiceMonitor gains the WAF's admin port when `prometheus` is on, and the docs ship a small Grafana panel set and two alerts: a rising block rate, and failing rule reloads.
 
@@ -237,6 +240,5 @@ There are no per-request events. The audit log and metrics carry those. The Serv
 
 ## Open questions
 
-- **Moving the forge's port in Sidecar placement.** Moving the forge to 3001 is invisible to URLs, but `[server] HTTP_PORT` appears in some users' `config`, which the operator already reserves. Confirm no Forgejo or Gitea feature derives a URL from it when `ROOT_URL` is set.
 - **Exclusions upstream.** Offering the forge plugin to the CRS plugin registry gets it reviewed by people who tune CRS for a living, and gets it used beyond this operator. It also adds a second place to release it. Worth doing once it has survived a few months in `Detect` on real instances.
 - **The Coraza dependency in the operator.** If its size or CVE surface proves a burden, validation could move to a short-lived Job running the `forge-waf` image with `--check`, at the cost of slower feedback.

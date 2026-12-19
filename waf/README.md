@@ -25,7 +25,7 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 |---|---|---|
 | `--upstream` | (required) | the forge, `http://` or `https://` |
 | `--listen` | `:8080` | where requests are served |
-| `--admin-listen` | `:9090` | `/healthz`, `/readyz`, `/metrics` |
+| `--admin-listen` | `:9090` | `/healthz`, `/readyz`, `/upstream/healthz`, `/rules`, `/metrics` |
 | `--tls-cert`, `--tls-key` | | serve TLS; reloaded when cert-manager renews them |
 | `--fallback-upstream` | | where requests go while `--upstream` refuses connections, such as the forge behind Anubis; checked every 2s |
 | `--upstream-ca`, `--upstream-server-name` | | verify an `https` upstream, and an `https` fallback |
@@ -37,7 +37,11 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 
 `/readyz` answers 200 with the loaded rule set's hash once rules are loaded
 and the health check passes on the upstream requests go to now: the
-fallback while it is in use.
+fallback while it is in use. `/upstream/healthz` checks the
+upstream alone: a sidecar's forge listens on loopback, which the kubelet
+can't probe, so its liveness probe asks this instead. `/rules` answers the
+loaded rule set's hash whatever the upstream's state, for the operator's
+`status.waf.loadedRulesHash`.
 
 With `--fallback-upstream`, the WAF dials `--upstream` every two seconds,
 and on any request that can't connect to it. While it refuses connections,
