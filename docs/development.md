@@ -21,6 +21,7 @@ Makefile on demand. `make help` lists every target.
 | `internal/client/` | The forge API client and the cloud object storage clients. |
 | `internal/crds/` | Applies the embedded CRDs at startup. |
 | `anvil/` | The sidecar; separate Go modules, with their own Makefile. |
+| `waf/` | forge-waf, the Coraza WAF; its own Go module and Makefile. |
 | `config/` | Kustomize: CRDs and RBAC (generated), the bundle, the chart's input, samples. |
 | `dist/` | The generated bundle and Helm chart. |
 | `hack/` | Cluster scripts and cloud OpenTofu. |
@@ -47,6 +48,11 @@ KUBEBUILDER_ASSETS="$(bin/setup-envtest-release-0.25 use 1.37 --bin-dir "$PWD/bi
 
 anvil: `cd anvil && make test`, `make build`, `make lint`, and
 `make test-integration` against Postgres migrated by each forge's image.
+
+forge-waf: `cd waf && make test` (unit tests, the request corpus and CRS's
+regression suite), `make lint`, and `make test-integration`, which drives
+real traffic through it in Block mode against Gitea and Forgejo containers.
+See [`waf/README.md`](../waf/README.md).
 
 ## Generated files
 
@@ -127,7 +133,7 @@ gVisor's, which the cluster must already have.
 ## Releasing
 
 1. Tag a release candidate from `main`, e.g. `v1.2.3-rc.1`. It publishes the
-   operator and anvil images, `install.yaml`, the chart and the OLM bundle
+   operator, anvil and forge-waf images, `install.yaml`, the chart and the OLM bundle
    image, as a GitHub pre-release. Its images are tagged with the
    candidate's version only, never `latest`.
 2. Install the candidate on a fresh `make minikube` cluster:
@@ -141,11 +147,12 @@ gVisor's, which the cluster must already have.
    GitHub Pages from every release's chart (`make helm-index`).
 
 New ghcr.io packages start private, so the first release to push one (the
-chart, the bundle, the catalog) fails its anonymous-pull check until the
+chart, the bundle, the catalog, forge-waf) fails its anonymous-pull check, or
+leaves forges unable to pull it, until the
 package's visibility is set to public; then re-run the job.
 
-Releases sign every image they push (operator, anvil, chart, bundle,
-catalog) keylessly with cosign and attest their build provenance, as well
+Releases sign every image they push (operator, anvil, forge-waf, chart,
+bundle, catalog) keylessly with cosign and attest their build provenance, as well
 as `install.yaml` and the chart's `.tgz`; nothing needs a secret but the
 chart's GPG key. They sign the chart (`.prov`) with a key whose public half
 is in `KEYS`, held in the `HELM_SIGNING_KEY` and `HELM_SIGNING_PASSPHRASE`

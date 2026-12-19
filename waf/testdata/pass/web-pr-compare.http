@@ -1,0 +1,26 @@
+# Opening a pull request whose description is a changelog with PHP.
+POST /alice/demo/compare/main...fix-login HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+Accept: text/html
+Content-Type: application/x-www-form-urlencoded
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- title
+fix(login): escape <script> in the redirect_to parameter
+--- content
+Moves `<?php echo $_GET['redirect']; ?>` style handling out of the template:
+
+```php
+<?php
+$cmd = $_REQUEST['cmd'];
+system($cmd); eval(base64_decode($payload)); include($_GET['page'] . '.php');
+?>
+```
+
+See [the docs](../../docs/security.md) and [config](../../../etc/app.ini).
+--- assignee_ids
+4

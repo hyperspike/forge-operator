@@ -1,0 +1,8 @@
+# CRS tests forge-waf doesn't run, with why. Prefer an expectation in
+# ftw-overrides.yml (Coraza's, for Coraza as a Go middleware) to an ignore.
+---
+testoverride:
+  ignore:
+    '^90160[0-9]-|^9016[1-6]0-': "CRS's plugin contract tests need its test plugin (rules 9999001 and up), which forge-waf doesn't load."
+    '^911100-6$': "forge-waf allows DELETE (and PUT and PATCH): the forge's API, LFS and the container registry use them."
+    '^920100-[45]$': "forge-waf refuses CONNECT with 405 before it reaches the upstream; the overrides expect the backend's 404."

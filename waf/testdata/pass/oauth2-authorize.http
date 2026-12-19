@@ -1,0 +1,7 @@
+# The OAuth2 authorization request.
+GET /login/oauth/authorize?client_id=6a1e3c5e-8d7b-4f2a-9c1b-0e2d4f6a8b0c&redirect_uri=https%3A%2F%2Fci.example.com%2Fauthorize&response_type=code&state=af0ifjsldkj&scope=openid%20profile%20email&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256 HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f
+

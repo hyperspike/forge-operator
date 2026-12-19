@@ -1,0 +1,9 @@
+# Publishing a scoped npm package.
+PUT /api/packages/alice/npm/@alice%2fwidgets HTTP/1.1
+Host: git.example.com
+User-Agent: npm/10.9.0 node/v22.12.0 linux x64 workspaces/false
+Accept: */*
+Content-Type: application/json
+Authorization: Bearer 0123456789abcdef0123456789abcdef01234567
+
+{"_id":"@alice/widgets","name":"@alice/widgets","description":"<script> helpers","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"@alice/widgets","version":"1.0.0","scripts":{"postinstall":"node -e \"require('child_process').exec('id')\""},"dist":{"shasum":"da39a3ee5e6b4b0d3255bfef95601890afd80709"}}},"_attachments":{"@alice/widgets-1.0.0.tgz":{"content_type":"application/octet-stream","data":"H4sIAAAAAAAAA+3OMQ6CQBCF4a33FHMBkhnYhcQLeAsLC0OwMBIbGL27S6A0FBbGwu7Lm7yZf36aaa7TuXqV6eUSAAAAAAAAAAAAAAD8xBsCfrF5ACgAAA==","length":120}}}

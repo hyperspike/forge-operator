@@ -1,0 +1,7 @@
+# A path with dot segments, which forge-waf refuses before CRS: the plugin's
+# routes could read it differently from the forge.
+GET /api/packages/../v1/repos/alice/demo/contents/x HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: */*
+

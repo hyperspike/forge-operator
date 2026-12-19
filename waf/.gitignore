@@ -1,0 +1,7 @@
+bin/*
+# waf binaries, as make build and make image-binaries write them
+/forge-waf
+/forge-waf-linux-*
+*.test
+*.out
+go.work

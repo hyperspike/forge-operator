@@ -15,6 +15,7 @@ updates:
   directories:
   - "/"
   - "/anvil"
+  - "/waf"
   schedule:
     interval: "daily"
   groups:
@@ -80,6 +81,24 @@ updates:
       - "k8s.io/*"
       - "sigs.k8s.io/*"
     anvil-minor-patch:
+      patterns:
+      - "*"
+      update-types:
+      - "minor"
+      - "patch"
+
+# forge-waf. CRS is compiled into the image, so a coraza-coreruleset bump
+# is a CRS release reaching every forge: it gets its own PR, daily.
+- package-ecosystem: "gomod"
+  directory: "/waf"
+  schedule:
+    interval: "daily"
+  groups:
+    coraza:
+      patterns:
+      - "github.com/corazawaf/*"
+      - "github.com/coreruleset/*"
+    waf-minor-patch:
       patterns:
       - "*"
       update-types:

