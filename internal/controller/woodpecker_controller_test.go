@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -296,6 +297,127 @@ var _ = Describe("Woodpecker", func() {
 		Expect(ing.Spec.TLS).To(BeEmpty())
 	})
 
+	It("rejects both ingress and gateway", func() {
+		err := k8sClient.Create(ctx, newWoodpecker(hyperspikeiov1.WoodpeckerSpec{URL: testWoodpeckerURL, Instance: instance,
+			Ingress: &hyperspikeiov1.WoodpeckerIngress{},
+			Gateway: &hyperspikeiov1.WoodpeckerGateway{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}}))
+		Expect(err).To(MatchError(ContainSubstring("at most one of ingress and gateway")))
+	})
+
+	It("routes url's host, lowercased, and an IP url to every host", func() {
+		wp := newWoodpecker(hyperspikeiov1.WoodpeckerSpec{URL: "https://CI.Example.com/",
+			Gateway: &hyperspikeiov1.WoodpeckerGateway{ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}})
+		host, https, err := woodpeckerHost(wp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(https).To(BeTrue())
+		Expect(woodpeckerHTTPRouteSpec(wp, host).Hostnames).To(ConsistOf(gwv1.Hostname("ci.example.com")))
+		wp.Spec.URL = "http://10.0.0.1:8080"
+		host, https, err = woodpeckerHost(wp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(https).To(BeFalse())
+		Expect(woodpeckerHTTPRouteSpec(wp, host).Hostnames).To(BeEmpty())
+	})
+
+	It("exposes the web UI through an HTTPRoute, and removes it when dropped", func() {
+		ns := gwv1.Namespace("gateways")
+		wp := newWoodpecker(hyperspikeiov1.WoodpeckerSpec{URL: testWoodpeckerURL, Instance: instance,
+			Gateway: &hyperspikeiov1.WoodpeckerGateway{
+				ParentRefs:  []gwv1.ParentReference{{Name: "public", Namespace: &ns, SectionName: new(gwv1.SectionName("https"))}},
+				Annotations: map[string]string{"example.com/a": "b"},
+				Certificate: &hyperspikeiov1.CertificateIssuerSpec{Issuer: "public-issuer"}}})
+		Expect(k8sClient.Create(ctx, wp)).To(Succeed())
+		git := &hyperspikeiov1.Forge{Spec: hyperspikeiov1.ForgeSpec{CertIssuer: "selfsigned"}}
+		r := reconciler()
+		certKey := types.NamespacedName{Name: key.Name + "-gateway-tls", Namespace: DEFAULT}
+		DeferCleanup(func() {
+			cleanup(ctx, &gwv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: certKey.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &gwv1.ReferenceGrant{ObjectMeta: metav1.ObjectMeta{Name: certKey.Name, Namespace: DEFAULT}})
+		})
+
+		Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+		route := &gwv1.HTTPRoute{}
+		Expect(k8sClient.Get(ctx, key, route)).To(Succeed())
+		Expect(route.Annotations).To(HaveKeyWithValue("example.com/a", "b"))
+		Expect(route.Spec.Hostnames).To(ConsistOf(gwv1.Hostname("ci.example.com")))
+		Expect(route.Spec.ParentRefs).To(ConsistOf(HaveField("Name", gwv1.ObjectName("public"))))
+		Expect(route.Spec.Rules[0].BackendRefs[0].Name).To(BeEquivalentTo(key.Name))
+		Expect(*route.Spec.Rules[0].BackendRefs[0].Port).To(BeEquivalentTo(80))
+		Expect(metav1.IsControlledBy(route, wp)).To(BeTrue())
+		cert := &certv1.Certificate{}
+		Expect(k8sClient.Get(ctx, certKey, cert)).To(Succeed())
+		Expect(cert.Spec.DNSNames).To(ConsistOf("ci.example.com"))
+		Expect(cert.Spec.IssuerRef.Name).To(Equal("public-issuer"))
+		grant := &gwv1.ReferenceGrant{}
+		Expect(k8sClient.Get(ctx, certKey, grant)).To(Succeed())
+		Expect(grant.Spec.From).To(ConsistOf(HaveField("Namespace", ns)))
+		Expect(*grant.Spec.To[0].Name).To(BeEquivalentTo(certKey.Name))
+		// The Certificate isn't issued in envtest.
+		c := meta.FindStatusCondition(wp.Status.Conditions, conditionGatewayReady)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal("CertificatePending"))
+		// Reconciling again changes nothing: the route compares equal
+		// once the API server has defaulted it.
+		rv := route.ResourceVersion
+		Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, route)).To(Succeed())
+		Expect(route.ResourceVersion).To(Equal(rv))
+
+		// An http url has no listener certificate: the Certificate and the
+		// grant go, the route stays.
+		Expect(k8sClient.Get(ctx, key, wp)).To(Succeed())
+		wp.Spec.URL = "http://ci.example.com"
+		Expect(k8sClient.Update(ctx, wp)).To(Succeed())
+		Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, &gwv1.HTTPRoute{})).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, certKey, &certv1.Certificate{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, certKey, &gwv1.ReferenceGrant{}))).To(BeTrue())
+
+		Expect(k8sClient.Get(ctx, key, wp)).To(Succeed())
+		wp.Spec.Gateway = nil
+		Expect(k8sClient.Update(ctx, wp)).To(Succeed())
+		Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &gwv1.HTTPRoute{}))).To(BeTrue())
+		Expect(meta.FindStatusCondition(wp.Status.Conditions, conditionGatewayReady)).To(BeNil())
+	})
+
+	It("says which CRD spec.gateway is missing", func() {
+		wp := newWoodpecker(hyperspikeiov1.WoodpeckerSpec{URL: testWoodpeckerURL, Instance: instance,
+			Gateway: &hyperspikeiov1.WoodpeckerGateway{ParentRefs: []gwv1.ParentReference{{Name: "gw"}},
+				Certificate: &hyperspikeiov1.CertificateIssuerSpec{}}})
+		Expect(k8sClient.Create(ctx, wp)).To(Succeed())
+		DeferCleanup(func() {
+			cleanup(ctx, &gwv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-gateway-tls", Namespace: DEFAULT}})
+		})
+		git := &hyperspikeiov1.Forge{}
+		for gk, msg := range map[schema.GroupKind]string{
+			gatewayV1.WithKind("HTTPRoute").GroupKind():       "HTTPRoute CRD",
+			certManagerV1.WithKind("Certificate").GroupKind(): "cert-manager's Certificate CRD",
+		} {
+			mapper := hidingMapper{RESTMapper: k8sClient.RESTMapper(), hidden: gk}
+			r := reconciler()
+			r.Client = mappedClient{Client: k8sClient, mapper: mapper}
+			Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+			c := meta.FindStatusCondition(wp.Status.Conditions, conditionGatewayReady)
+			Expect(c).NotTo(BeNil(), gk.String())
+			Expect(c.Status).To(Equal(metav1.ConditionFalse), gk.String())
+			Expect(c.Reason).To(Equal(reasonGatewayAPIMissing), gk.String())
+			Expect(c.Message).To(ContainSubstring(msg), gk.String())
+		}
+	})
+
+	It("requests an IP SAN, not a DNS name, for a url on an IP address", func() {
+		git := &hyperspikeiov1.Forge{}
+		spec := publicCertificateSpec(git, &hyperspikeiov1.CertificateIssuerSpec{}, "10.0.0.1", "s")
+		Expect(spec.IPAddresses).To(ConsistOf("10.0.0.1"))
+		Expect(spec.DNSNames).To(BeEmpty())
+		spec = publicCertificateSpec(git, &hyperspikeiov1.CertificateIssuerSpec{}, "ci.example.com", "s")
+		Expect(spec.DNSNames).To(ConsistOf("ci.example.com"))
+		Expect(spec.IPAddresses).To(BeEmpty())
+	})
+
 	It("rejects a grpc spec without exactly one of ingress and gateway, or on url's host", func() {
 		for grpc, msg := range map[*hyperspikeiov1.WoodpeckerGRPC]string{
 			{Host: "grpc.example.com"}: "exactly one of ingress and gateway",
@@ -320,9 +442,9 @@ var _ = Describe("Woodpecker", func() {
 		wp := &hyperspikeiov1.Woodpecker{}
 		pending := &gatewayReadiness{}
 		pending.pending("CertificatePending", "waiting for the certificate")
-		r.setGRPCCondition(wp, pending, "")
-		r.setGRPCCondition(wp, pending, "")
-		r.setGRPCCondition(wp, &gatewayReadiness{}, "the Ingress serves it")
+		r.setRouteCondition(wp, conditionGRPCReady, pending, "")
+		r.setRouteCondition(wp, conditionGRPCReady, pending, "")
+		r.setRouteCondition(wp, conditionGRPCReady, &gatewayReadiness{}, "the Ingress serves it")
 		Expect(rec.Events).To(HaveLen(2))
 		Expect(<-rec.Events).To(HavePrefix("Warning CertificatePending"))
 		Expect(<-rec.Events).To(HavePrefix("Normal " + reasonSynced))

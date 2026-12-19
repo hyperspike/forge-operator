@@ -111,13 +111,13 @@ type WoodpeckerReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=grpcroutes;referencegrants,verbs=create;delete;get;list;watch;update
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=grpcroutes;httproutes;referencegrants,verbs=create;delete;get;list;watch;update
 
 // Reconcile deploys a Woodpecker server for its Gitea: an OAuth2
 // application in the forge, a database and role on the Gitea's
 // CloudNativePG cluster, the shared agent secret, and the server's
-// Deployment, Service and Ingress, and with spec.grpc an Ingress or
-// GRPCRoute for its gRPC port. The status is built in memory and written
+// Deployment, Service and Ingress or HTTPRoute, and with spec.grpc an
+// Ingress or GRPCRoute for its gRPC port. The status is built in memory and written
 // once, at the end.
 func (r *WoodpeckerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	wp := &hyperv1.Woodpecker{}
@@ -604,7 +604,7 @@ func woodpeckerServerPod(wp *hyperv1.Woodpecker, f *woodpeckerForge, oauth woodp
 }
 
 // upsertWoodpeckerServer keeps the agent secret, the forge's CA, and the
-// server's Deployment, Service and Ingress.
+// server's Deployment, Service, and Ingress or HTTPRoute.
 func (r *WoodpeckerReconciler) upsertWoodpeckerServer(ctx context.Context, wp *hyperv1.Woodpecker,
 	f *woodpeckerForge, oauth woodpeckerOAuth) error {
 	agent := &corev1.Secret{}
@@ -671,6 +671,9 @@ func (r *WoodpeckerReconciler) upsertWoodpeckerServer(ctx context.Context, wp *h
 	wp.Status.GRPCAddress = fmt.Sprintf("%s.%s.svc:%d", wp.Name, wp.Namespace, woodpeckerGRPCPort)
 
 	if err := r.upsertWoodpeckerIngress(ctx, wp, f.git); err != nil {
+		return err
+	}
+	if err := r.upsertWoodpeckerGateway(ctx, wp, f.git); err != nil {
 		return err
 	}
 	return r.upsertWoodpeckerGRPC(ctx, wp, f.git)
@@ -835,8 +838,12 @@ func (r *WoodpeckerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&hyperv1.Forge{}, woodpeckersOnGitea(mgr.GetClient()), readinessChanged).
 		Watches(&hyperv1.Org{}, woodpeckersForOrg(mgr.GetClient()), readinessChanged)
 	mapper := mgr.GetRESTMapper()
-	// The gRPC route and certificate are watched when their CRDs were
-	// there at start, so GRPCReady follows the Gateways and cert-manager.
+	// The routes and certificates are watched when their CRDs were there
+	// at start, so GatewayReady and GRPCReady follow the Gateways and
+	// cert-manager.
+	if kindServed(mapper, gatewayV1.WithKind("HTTPRoute")) {
+		b = b.Owns(&gwv1.HTTPRoute{})
+	}
 	if kindServed(mapper, gatewayV1.WithKind("GRPCRoute")) {
 		b = b.Owns(&gwv1.GRPCRoute{})
 	}
