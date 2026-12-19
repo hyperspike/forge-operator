@@ -1,0 +1,9 @@
+# Changing several files in one commit through the API.
+POST /api/v1/repos/alice/demo/contents HTTP/1.1
+Host: git.example.com
+User-Agent: go-gitea-sdk
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"branch":"main","message":"Add the SQL schema","files":[{"operation":"create","path":"schema.sql","content":"Q1JFQVRFIFRBQkxFIHVzZXJzIChpZCBJTlQpOyBTRUxFQ1QgKiBGUk9NIHVzZXJzIFdIRVJFIDE9MTs="},{"operation":"update","path":".env.example","content":"REFUQUJBU0VfVVJMPXBvc3RncmVzOi8vLi4u","sha":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}]}

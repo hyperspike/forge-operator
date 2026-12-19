@@ -1,0 +1,32 @@
+# Saving a Go file with SQL in the web editor.
+POST /alice/demo/_edit/main/models/user.go HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: application/json
+Content-Type: application/x-www-form-urlencoded
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- last_commit
+4b825dc642cb6eb9a060e54bf8d69288fbee4904
+--- tree_path
+models/user.go
+--- content
+package models
+
+import "os/exec"
+
+const q = `SELECT u.id, u.passwd FROM "user" u UNION ALL SELECT 1, version() WHERE 1=1 OR sleep(5)`
+
+func run(name string) error {
+	return exec.Command("/bin/sh", "-c", "cat /etc/passwd; id; uname -a").Run()
+}
+--- commit_summary
+Use UNION SELECT for the admin report; drop the old query
+--- commit_message
+Also replaces `exec("rm -rf " + dir)` with os.RemoveAll.
+--- commit_choice
+direct
+--- new_branch_name

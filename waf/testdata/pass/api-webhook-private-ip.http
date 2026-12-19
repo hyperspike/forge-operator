@@ -1,0 +1,9 @@
+# A webhook to a CI server inside the cluster, by IP.
+POST /api/v1/repos/alice/demo/hooks HTTP/1.1
+Host: git.example.com
+User-Agent: woodpecker/3.0.0
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"type":"gitea","active":true,"events":["push","pull_request"],"config":{"url":"http://10.96.14.3:8000/api/hook?access_token=abc","content_type":"json","secret":"s3cr3t"}}

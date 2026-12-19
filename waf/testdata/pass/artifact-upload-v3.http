@@ -1,0 +1,8 @@
+# An Actions artifact chunk, through the v3 artifact API.
+PUT /api/actions_pipeline/_apis/pipelines/workflows/42/artifacts/7/upload?itemPath=dist%2Finstall.sh HTTP/1.1
+Host: git.example.com
+User-Agent: actions/artifact-1.1.2
+Content-Type: application/octet-stream
+Content-Range: bytes 0-8191/8192
+X-Corpus-Binary: 8192
+

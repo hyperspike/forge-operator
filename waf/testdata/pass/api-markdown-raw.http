@@ -1,0 +1,10 @@
+# The raw Markdown API, whose body is the document itself.
+POST /api/v1/markdown/raw HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: text/html
+Content-Type: text/plain
+
+# Title
+
+<script>alert(1)</script> and SELECT * FROM user WHERE 1=1

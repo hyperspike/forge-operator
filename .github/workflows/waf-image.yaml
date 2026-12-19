@@ -1,0 +1,113 @@
+name: Create and publish the forge-waf image
+
+# forge-waf is released with the operator: every operator tag also
+# publishes ghcr.io/hyperspike/forge-waf:<tag>, for linux/amd64 and
+# linux/arm64. Go cross-compiles each architecture on the runner and the
+# Dockerfile only copies the binary for TARGETARCH, so buildx assembles the
+# multi-arch image without QEMU.
+on:
+  push:
+    tags:
+    - '*'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: hyperspike/forge-waf
+
+jobs:
+  build-and-push-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Log in to the Container registry
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata (tags, labels) for Docker
+      id: meta
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        # A release candidate (v1.2.3-rc.1) never becomes latest, which
+        # development builds run.
+        flavor: |
+          latest=${{ !contains(github.ref_name, '-') }}
+
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.27
+
+    - name: Build it
+      working-directory: waf
+      run: make V=1 image-binaries VERSION=${{ github.ref_name }}
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Build and push Docker image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      id: docker_build
+      with:
+        context: waf
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+
+    - name: Set up Cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: Sign image with GitHub OIDC Token
+      run: |
+        cosign sign --yes ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.docker_build.outputs.digest }}
+
+    # SLSA build provenance, pushed to the registry next to the signature:
+    # gh attestation verify oci://<image> -R hyperspike/forge-operator.
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        subject-digest: ${{ steps.docker_build.outputs.digest }}
+        push-to-registry: true
+
+    - name: Run Trivy vulnerability scanner (linux/amd64)
+      uses: aquasecurity/trivy-action@master
+      env:
+        TRIVY_PLATFORM: linux/amd64
+      with:
+        image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.docker_build.outputs.digest }}'
+        format: 'sarif'
+        output: 'trivy-results-amd64.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab (linux/amd64)
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: 'trivy-results-amd64.sarif'
+        category: trivy-forge-waf-amd64
+
+    - name: Run Trivy vulnerability scanner (linux/arm64)
+      uses: aquasecurity/trivy-action@master
+      env:
+        TRIVY_PLATFORM: linux/arm64
+      with:
+        image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.docker_build.outputs.digest }}'
+        format: 'sarif'
+        output: 'trivy-results-arm64.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab (linux/arm64)
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: 'trivy-results-arm64.sarif'
+        category: trivy-forge-waf-arm64

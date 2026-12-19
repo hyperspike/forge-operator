@@ -1,0 +1,9 @@
+# The first request of a clone.
+GET /alice/demo.git/info/refs?service=git-upload-pack HTTP/1.1
+Host: git.example.com
+User-Agent: git/2.47.1
+Accept: */*
+Accept-Encoding: deflate, gzip, br, zstd
+Pragma: no-cache
+Git-Protocol: version=2
+

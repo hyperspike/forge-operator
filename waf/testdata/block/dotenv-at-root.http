@@ -1,0 +1,6 @@
+# A secrets file at the server's root, outside any repository.
+GET /.env HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0
+Accept: */*
+

@@ -1,0 +1,6 @@
+# A known scanner.
+GET /alice/demo HTTP/1.1
+Host: git.example.com
+User-Agent: sqlmap/1.8.11#stable (https://sqlmap.org)
+Accept: */*
+

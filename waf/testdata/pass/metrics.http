@@ -1,0 +1,7 @@
+# A Prometheus scrape.
+GET /metrics HTTP/1.1
+Host: 10.244.1.17:3000
+User-Agent: Prometheus/3.1.0
+Accept: application/openmetrics-text;version=1.0.0;q=0.5,text/plain;version=0.0.4;q=0.4
+Authorization: Bearer 0123456789abcdef0123456789abcdef01234567
+

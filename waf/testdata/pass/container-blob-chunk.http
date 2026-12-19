@@ -1,0 +1,9 @@
+# A chunk of a container image layer.
+PATCH /v2/alice/app/blobs/uploads/5d2a7a0e-6d22-4b8f-9d5e-2c2fd2a9b5d1 HTTP/1.1
+Host: git.example.com
+User-Agent: docker/27.4.0 go/go1.22.10 git-commit/92a8393 kernel/6.8.0 os/linux arch/amd64 UpstreamClient(Docker-Client/27.4.0 \(linux\))
+Content-Type: application/octet-stream
+Content-Range: 0-1048575
+Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl
+X-Corpus-Binary: 1048576
+

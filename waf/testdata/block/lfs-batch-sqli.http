@@ -1,0 +1,8 @@
+# The LFS batch API is JSON and stays inspected.
+POST /alice/demo.git/info/lfs/objects/batch HTTP/1.1
+Host: git.example.com
+User-Agent: git-lfs/3.6.0
+Accept: application/vnd.git-lfs+json
+Content-Type: application/vnd.git-lfs+json
+
+{"operation":"download","objects":[{"oid":"' UNION SELECT passwd FROM \"user\"--","size":1}]}

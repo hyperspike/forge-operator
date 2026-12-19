@@ -1,0 +1,7 @@
+# A config file through the raw API.
+GET /api/v1/repos/alice/demo/raw/deploy/nginx.conf?ref=main HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: */*
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+

@@ -1,0 +1,6 @@
+# Downloading a release asset.
+GET /alice/demo/releases/download/v1.4.0/install.sh HTTP/1.1
+Host: git.example.com
+User-Agent: curl/8.11.0
+Accept: */*
+

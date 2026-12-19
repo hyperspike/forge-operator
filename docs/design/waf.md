@@ -1,6 +1,6 @@
 # Design: a Coraza web application firewall for the forge
 
-Status: proposed ([#912](https://github.com/hyperspike/forge-operator/issues/912), [#913](https://github.com/hyperspike/forge-operator/issues/913), [#914](https://github.com/hyperspike/forge-operator/issues/914))
+Status: phase 1 implemented in [`waf/`](../../waf/README.md) ([#912](https://github.com/hyperspike/forge-operator/issues/912)); phases 2 and 3 proposed ([#913](https://github.com/hyperspike/forge-operator/issues/913), [#914](https://github.com/hyperspike/forge-operator/issues/914))
 
 ## Summary
 
@@ -23,7 +23,7 @@ spec:
 
 ## Background
 
-- **Coraza** v3 is a pure-Go, ModSecurity-compatible (SecLang) engine, and an OWASP project. `github.com/corazawaf/coraza-coreruleset/v4` embeds CRS 4 with `go:embed`. A proxy built from both is a single `CGO_ENABLED=0` binary, which fits the image rules in `CLAUDE.md`: Go cross-compiles amd64 and arm64, and the Dockerfile only `COPY`s the binary.
+- **Coraza** v3 is a pure-Go, ModSecurity-compatible (SecLang) engine, and an OWASP project. `github.com/corazawaf/coraza-coreruleset/crs/v4` embeds CRS 4 with `go:embed`, and its `crs/tests/v4` embeds CRS's regression tests. A proxy built from both is a single `CGO_ENABLED=0` binary, which fits the image rules in `CLAUDE.md`: Go cross-compiles amd64 and arm64, and the Dockerfile only `COPY`s the binary.
 - **No gateway-level alternative fits.** ingress-nginx, the usual ModSecurity host, was retired in March 2026. Coraza's proxy-wasm build for Envoy and Istio is barely maintained and slow. Cilium's Envoy has no WAF, and Gateway API has no WAF policy. A proxy the operator deploys works with any Ingress or Gateway.
 - **Anvil already proxies.** `anvil/internal/tlsproxy` terminates TLS in front of a loopback-only server in the same pod (gitea-mcp), reloading the certificate when cert-manager renews it. The WAF reuses the pattern, though not the package: the WAF is its own module and image, so anvil's attack surface and release cadence stay separate.
 - **CRS false positives are severe on a code forge** if it isn't tuned. Code pasted in an issue or comment reads as SQL injection, XSS or shell injection to CRS. Git smart HTTP and LFS bodies are binary and can be gigabytes. The runner protocol is connect-rpc over protobuf. CRS has application exclusion plugins for WordPress, Nextcloud and others, and none for Gitea or Forgejo.
@@ -49,13 +49,14 @@ spec:
 
 ### The image: `forge-waf`
 
-A separate Go module at `waf/` with its own Makefile, `go.mod`, Dockerfile and `anvil-image.yaml`-style workflow. It depends on the root module through `replace`, as anvil does, only if it needs shared types. It should need none.
+A separate Go module at `waf/` with its own Makefile, `go.mod`, Dockerfile and workflows (`waf.yaml`, `waf-image.yaml`). It needs nothing from the root module. The dependency runs the other way: `waf/rules` assembles and compiles the rule set, and the operator imports it to validate rules (see Rules ConfigMap and validation), so the two can never disagree about what compiles.
 
 - **Proxy:** `net/http/httputil.ReverseProxy` to one upstream (`--upstream`). It listens on `--listen`, with TLS from `--tls-cert`/`--tls-key` (watched and reloaded), and on `--admin-listen` for `/healthz`, `/readyz` and `/metrics`.
 - **Engine:** one Coraza WAF per rule set, held in an `atomic.Pointer`. Rules are files in `--rules-dir`, a mounted ConfigMap. When the directory changes, the proxy compiles a new WAF. If it compiles, it's swapped in. If not, the old one stays, the error is logged, and `forge_waf_rules_reload_errors_total` goes up. A bad edit never leaves the proxy without rules or down.
-- **Streaming bypass.** Before Coraza sees a request, the proxy matches the path against the forge's streaming routes (below). Those requests get Coraza's phase 1 (headers and URI only): request-body access is off and the body streams through unbuffered. Other bodies are buffered up to `SecRequestBodyLimit` (default 13 MiB, CRS's default) and refused with 413 beyond it. The forge's own limits for attachments are set lower, or are the ones that apply to the excluded routes.
-- **Audit log:** one JSON line per matched transaction on stdout, with the rule IDs, messages, matched variable names (not values, which can hold secrets), client IP, method and path. Tokens in `Authorization` and `?token=` are redacted before Coraza logs anything.
-- **Metrics:** `forge_waf_requests_total{action="pass|detect|block"}`, `forge_waf_rule_matches_total{rule_id}` (bounded by the rule set), `forge_waf_inspection_duration_seconds`, `forge_waf_rules_loaded_timestamp`.
+- **Streaming bypass.** The forge plugin matches the forge's streaming routes (below) in phase 1 and turns request-body access off for them (`ctl:requestBodyAccess=Off`), so they get headers and URI inspection only, and the body streams through unbuffered. Doing it in SecLang rather than in Go keeps the route table in one place, visible and overridable as rules. Other bodies are buffered up to `SecRequestBodyLimit` (13 MiB, CRS's default) and refused with 413 beyond it. Attachments are among the streaming routes, so the forge's own attachment limits are the ones that apply.
+- **What the proxy refuses itself.** `CONNECT` (405), and paths with `.` or `..` segments after decoding (400), before Coraza sees them. No forge client sends either, and a dot segment could make the plugin's route patterns and the forge's router read one path two ways (`/api/packages/../v1/...`).
+- **Audit log:** one JSON line per matched transaction on stdout, with the rule IDs, messages, matched variable names (not values, which can hold secrets), client IP, method and path. Coraza's own audit and debug logs are off, and the line has no headers and no query string, so tokens in `Authorization` or `?token=` never reach it.
+- **Metrics:** `forge_waf_requests_total{action="pass|detect|block"}` (`detect` is a request that matched a denying rule, such as CRS's anomaly evaluation, while the engine only detects), `forge_waf_rule_matches_total{rule_id}` (bounded by the rule set), `forge_waf_inspection_duration_seconds`, `forge_waf_rules_loaded{hash,crs_version}`, `forge_waf_rules_loaded_timestamp`, `forge_waf_rules_reload_errors_total`.
 - **Image size:** distroless static, the binary, nothing else. CRS is inside the binary, so a CRS update is a `forge-waf` release. Dependabot watches `coraza-coreruleset`, so CRS security releases go out promptly.
 
 ### Rule layers
@@ -64,28 +65,49 @@ Loaded in order, following CRS's plugin layout:
 
 1. `crs-setup.conf`, generated from the spec: paranoia level, inbound anomaly threshold, allowed methods (CRS's defaults plus `PUT`, `PATCH` and `DELETE`, which the API and LFS use), allowed content types (adding `application/x-git-upload-pack-request`, `application/x-git-receive-pack-request`, `application/vnd.git-lfs+json`, `application/proto`, `application/connect+proto`), and `SecRuleEngine` from `mode`.
 2. **The forge exclusion plugin** (`forge-rule-exclusions-before.conf`), shipped in the image. It's written as a CRS plugin so that it could be contributed upstream to the CRS plugin registry.
-3. The user's `rulesFrom` with `stage: BeforeCRS`, for exclusions by rule ID or tag.
-4. CRS.
+3. The user's `rulesFrom` with `stage: BeforeCRS`, for exclusions by rule ID or tag. They load between the plugin's configuration and its rules, so they can turn the plugin off (`tx.forge-rule-exclusions-plugin_enabled=0`).
+4. CRS's request rules (the response rules aren't loaded).
 5. The user's `rulesFrom` with `stage: AfterCRS`, for extra rules such as CVE patches.
 
-**Exclusions the plugin makes:**
+In the rules directory these are `crs-setup.conf`, `before-<name>.conf` and `after-<name>.conf`, each stage in name order.
+
+**Exclusions the plugin makes** (rule IDs 9526000-9526999; each rule is commented in [`forge-rule-exclusions-before.conf`](../../waf/rules/plugin/forge-rule-exclusions-before.conf)):
 
 | Traffic | Paths | Exclusion |
 |---|---|---|
-| Git smart HTTP | `/{owner}/{repo}(.git)?/(info/refs\|git-upload-pack\|git-receive-pack)` | body not read (streaming bypass) |
-| LFS | `/{owner}/{repo}(.git)?/info/lfs/**` | batch JSON inspected, object `PUT`/`GET` bypassed |
-| Packages and container registry | `/api/packages/**`, `/v2/**` | uploads bypassed, the rest inspected |
-| Actions runners | `/api/actions/**` (connect-rpc), `/api/actions_pipeline/**`, artifact upload and download routes, `/twirp/**` | body not read |
-| Code and prose | issue, PR, comment, review, wiki, release and commit-message fields (`content`, `body`, `message`, `title`, `content_text`) in the web forms and `/api/v1/repos/**` | `ruleRemoveTargetByTag` for `attack-sqli`, `attack-xss`, `attack-rce`, `attack-php`, `attack-injection-generic` on those fields only |
-| File contents | `/api/v1/repos/*/*/contents/**`, web editor `/_edit/`, `/_new/`, `/_upload/`, diff patch apply | the same tags, on the content field |
-| Markdown preview | `/markup`, `/api/v1/markdown`, `/api/v1/markup` | the same tags on `text` |
+| Git smart HTTP | `/{owner}/{repo}(.git)?/(info/refs\|git-upload-pack\|git-receive-pack)` | streaming: body not read |
+| LFS | `/{owner}/{repo}(.git)?/info/lfs/objects/{oid}` | streaming; the batch, verify and locks JSON is inspected |
+| Packages and container registry | `/api/packages/**`, `/v2/**` | streaming |
+| Actions runners | `/api/actions/**` (connect-rpc), `/api/actions_pipeline/**`, `/twirp/**` | streaming |
+| Attachments | issue, comment and release attachments, editor uploads, and their API routes | streaming |
+| Repository files | `/{owner}/{repo}.git/**`, and `src`, `raw`, `media`, `blame`, `commits`, the editor and the `raw`, `media` and `contents` APIs | restricted extensions (920440) and restricted files (930130: `.git/`, `.env`, `.gitignore`) off; the RCE and LFI rules off `REQUEST_FILENAME`; 932239 off the User-Agent |
+| Code and prose | issues, PRs, comments, reviews, compare, wiki, releases, milestones, the editor, the Markdown preview (`/-/markup`, Forgejo's `/{owner}/{repo}/markup`), and `/api/v1/repos/*/*/(issues\|pulls\|releases\|wiki\|contents\|diffpatch\|tags\|git)`, `/api/v1/markdown`, `/api/v1/markup` | every CRS rule off the fields `title`, `content`, `content_base64`, `content_text`, `body`, `message`, `text`, `commit_summary`, `commit_message` (and their JSON forms, `json.comments.N.body`, `json.files.N.content`), and off `REQUEST_BODY` |
+| Raw Markdown | `/api/v1/markdown/raw` | body not read (it is the document) |
+| URLs the forge connects to | any route | RFI and SSRF rules off `clone_addr`, `mirror_address`, `push_mirror_address`, `remote_address`, `payload_url`, `config.url`, `redirect_uris` |
+| OAuth2 | `/login/oauth/(authorize\|access_token\|grant)` | RFI and SSRF rules off `redirect_uri` |
 | Forge sign-in | `/user/login`, `/user/oauth2/*/callback` | none; inspected in full |
 | Anubis challenge | `/.within.website/**`, only reaching the WAF in Deployment placement with Anubis on (see With Anubis) | none; inspected in full, and the false-positive corpus solves a challenge through the WAF |
-| Health and metrics | `/api/healthz`, `/metrics` | rules skipped (probes, Prometheus; `/metrics` still needs the forge's bearer token) |
+| Health and metrics | `GET /api/healthz`, `GET /metrics` | rules skipped (probes, Prometheus; `/metrics` still needs the forge's bearer token) |
+
+Streaming routes also drop the content type check (920420: `application/octet-stream`, OCI manifests, protobuf), the restricted file and extension checks, the RCE and LFI rules on the path, and `Content-Encoding`, `Content-Range` and `Expect` from the restricted headers (git gzips fetch negotiation and sends `Expect: 100-continue`; chunked uploads send `Content-Range`).
+
+**What phase 1 learned about the tuning.** The proposal excluded five attack tags (`attack-sqli`, `attack-xss`, `attack-rce`, `attack-php`, `attack-injection-generic`) from the prose fields. The corpus showed that isn't enough:
+
+- Relative Markdown links (`../docs/`) trip the LFI rules.
+- Java and template snippets trip the Java and SSTI rules.
+- URLs to private addresses trip RFI and SSRF.
+- A literal `%00` or a pasted HTTP dump trips the protocol rules.
+- The Java rules also read the raw `REQUEST_BODY`, which a field exclusion doesn't reach.
+
+The fields are free text that the forge stores and sanitizes itself, so the plugin removes every CRS rule from them, and from the raw body on those routes, while the rest of the request is inspected as usual. Your own rules and virtual patches still see the fields. The corpus also found three gaps the proposal didn't list:
+
+- `.git/` is a restricted file to CRS, so without the repository-files exclusion every clone is blocked at PL1.
+- `.sh`, `.sql`, `.conf` and `.pem` are restricted extensions, which blocks browsing those files in a repository.
+- At PL2, OAuth2 redirect URIs, git-lfs's User-Agent and `/pipelines/` in artifact paths trip the RFI and RCE rules.
 
 The exclusion is by field and rule tag, not by path, wherever the request also has fields that should still be checked. A `POST` to create an issue still has its `title` checked for protocol attacks and its query string checked by every rule.
 
-The plugin has tests of its own (see Testing). Gitea and Forgejo routes differ in a few places (Forgejo's `/api/forgejo/v1`, quota routes), so the plugin covers both, and a route table test runs against both forges' route listings.
+The plugin has tests of its own (see Testing). Gitea and Forgejo routes differ in a few places (Forgejo's per-repository Markdown preview, `/api/forgejo/v1`, quota routes), so the plugin covers both, and the integration test drives both forges.
 
 ### Spec
 
@@ -166,7 +188,7 @@ Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf
 
 - **Why the WAF first.** Cloudflare runs its custom and managed WAF rules before Super Bot Fight Mode ([interoperability](https://developers.cloudflare.com/waf/feature-interoperability/)), and AWS's [recommended web ACL order](https://aws.github.io/aws-security-services-best-practices/guides/waf/recommended-waf-rule-order/docs/) puts Bot Control last. A request the WAF blocks is never served a challenge, and Anubis, which parses cookies, tokens and challenge answers, sits behind the virtual patches as the forge does.
 - **What it doesn't change.** Anubis isn't an attack filter. It lets through, unchallenged, anything matching no rule, plus the API, git, LFS and the registries. A targeted attack reaches the WAF in either order, so the order decides cost, logs and Anubis's own exposure, not what is blocked.
-- **The cost.** In `Detect`, the WAF's metrics and audit log include crawler traffic that Anubis then denies. CRS on a crawler's bodiless `GET` matches only the URI and headers, which should be small next to the forge rendering the page. Phase 1 measures `forge_waf_inspection_duration_seconds` under a crawl to confirm it.
+- **The cost.** In `Detect`, the WAF's metrics and audit log include crawler traffic that Anubis then denies. CRS on a crawler's bodiless `GET` matches only the URI and headers. Phase 1 measured it (`BenchmarkCrawlerGET`): about 0.45 ms per request through the whole proxy, including a loopback hop to the upstream, against the tens of milliseconds a forge takes to render the page.
 - **Anubis's upstream never changes.** It stays the forge Service, so turning the WAF on or off, or switching its placement, never rolls Anubis. Only the WAF's `--upstream` follows Anubis being turned on or off, which rolls the WAF Deployment under its PodDisruptionBudget.
 - **The outermost component owns the route.** The Ingress or HTTPRoute (and a BackendTLSPolicy) points at the first enabled hop, and only that hop admits `ingressFrom`. Each later hop admits only the one before it. While a hop is added or removed, the hops on both sides admit the old and the new predecessor, as Anubis's switch-over does, so a reconcile that stops partway doesn't cut the forge off.
 - **Sidecar placement puts Anubis first.** The sidecar is in the forge pod, behind the forge Service that Anubis forwards to. That fits the sidecar's purpose, which is to cover in-cluster clients (runners, the MCP server, Woodpecker, the operator) that never pass through Anubis. The guide says it plainly: choose Deployment to have the WAF in front of Anubis.
@@ -190,7 +212,7 @@ There are no per-request events. The audit log and metrics carry those. The Serv
 
 ## Testing
 
-- **The image:** unit tests for the proxy (streaming bypass, reload swap, redaction), and CRS's own regression suite through [go-ftw](https://github.com/coreruleset/go-ftw), which Coraza itself uses, so the embedded CRS isn't broken by the plugin.
+- **The image:** unit tests for the proxy (streaming bypass, reload swap, the audit line, client IP, TLS in and out), and CRS's own regression suite through [go-ftw](https://github.com/coreruleset/go-ftw), which Coraza itself uses, run through forge-waf with the plugin loaded, so neither the plugin nor the proxy breaks CRS. About 5,160 tests run; the ones forge-waf fails on purpose (it allows `DELETE`, refuses `CONNECT`, and doesn't load CRS's test plugin) are listed with why.
 - **False-positive corpus:** a test drives real forge traffic through the proxy in `Block` mode, at paranoia levels 1 and 2, against Gitea and Forgejo containers (`test/integration`). The traffic:
   - clone, push (including a 500 MB pack) and fetch over HTTP;
   - LFS push and pull;
@@ -201,8 +223,8 @@ There are no per-request events. The audit log and metrics carry those. The Serv
   - a migration;
   - an OAuth2 sign-in.
 
-  Any 403 fails the test. The corpus lives in `waf/testdata/` and grows with every false-positive report.
-- **Attack corpus:** the CRS test payloads for each excluded field's *other* fields, plus a handful of Gitea CVE request shapes, must still be blocked, so that the exclusions can't widen silently.
+  Any request the WAF blocks fails the test, with its audit line. Alongside it, a corpus of raw HTTP requests in `waf/testdata/pass/` runs in every `make test`, at PL1 and PL2 in `Block` mode; it grows with every false-positive report, which is a request copied from a browser or `curl -v`.
+- **Attack corpus:** `waf/testdata/block/`, attacks in the *other* fields of excluded routes, the query string of excluded routes, the headers of streaming routes, plus a handful of Gitea CVE request shapes (CVE-2018-18926's session path, CVE-2024-6886's description XSS, command injection through a clone address), must still be blocked, so that the exclusions can't widen silently.
 - **Controller:** envtest specs for both placements: the objects, Ingress and HTTPRoute repointing, the NetworkPolicy, invalid rules keeping the old ConfigMap, and a placement switch. With Anubis on: the chain in each placement, the WAF's upstream following Anubis, and the NetworkPolicies while a hop is added or removed.
 - **e2e:** both placements on minikube with Cilium, a push and a blocked request through the ingress. One run with Anubis on in Deployment placement solves a challenge through both.
 
@@ -215,7 +237,6 @@ There are no per-request events. The audit log and metrics carry those. The Serv
 
 ## Open questions
 
-- **Project name.** `forge-waf` is plain. Anvil set a precedent for a name with character, if wanted.
 - **Moving the forge's port in Sidecar placement.** Moving the forge to 3001 is invisible to URLs, but `[server] HTTP_PORT` appears in some users' `config`, which the operator already reserves. Confirm no Forgejo or Gitea feature derives a URL from it when `ROOT_URL` is set.
 - **Exclusions upstream.** Offering the forge plugin to the CRS plugin registry gets it reviewed by people who tune CRS for a living, and gets it used beyond this operator. It also adds a second place to release it. Worth doing once it has survived a few months in `Detect` on real instances.
 - **The Coraza dependency in the operator.** If its size or CVE surface proves a burden, validation could move to a short-lived Job running the `forge-waf` image with `--check`, at the cost of slower feedback.

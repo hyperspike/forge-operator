@@ -1,0 +1,7 @@
+# An Actions artifact block, through the v4 (twirp) artifact API.
+PUT /twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=c2lnbmF0dXJl&expires=2026-12-20&artifactName=dist&taskID=42&comp=block&blockid=AAAA HTTP/1.1
+Host: git.example.com
+User-Agent: actions/artifact-2.1.11
+Content-Type: application/octet-stream
+X-Corpus-Binary: 262144
+

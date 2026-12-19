@@ -1,0 +1,22 @@
+# A release whose notes have code.
+POST /alice/demo/releases/new HTTP/1.1
+Host: git.example.com
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0
+Accept: text/html
+Content-Type: application/x-www-form-urlencoded
+Cookie: i_like_gitea=6f0f6c1b2a3d4e5f; _csrf=Zm9yZ2Utd2FmLXRlc3Q
+X-Corpus-Form: 1
+
+--- _csrf
+Zm9yZ2Utd2FmLXRlc3Q
+--- tag_name
+v1.4.0
+--- tag_target
+main
+--- title
+v1.4.0: fixes the <script> injection in labels
+--- content
+Security: escapes `"><script>alert(document.domain)</script>` in label names, and stops
+`/api/v1/repos/search?q=' OR '1'='1` from erroring.
+
+Install: `curl -L https://git.example.com/alice/demo/releases/download/v1.4.0/demo.sh | bash`
