@@ -302,7 +302,7 @@ the `cosign verify`, `gh attestation verify` and `helm --verify` commands:
 
 ```sh
 cosign verify ghcr.io/hyperspike/forge-operator:$LATEST \
-  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|publish)\.yaml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/hyperspike/forge-operator/\.github/workflows/(image|anvil-image|waf-image|publish)\.yaml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
