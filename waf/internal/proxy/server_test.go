@@ -262,7 +262,12 @@ func TestTLSInAndOut(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
 
 	pem, _ := os.ReadFile(caFile)
 	pool := x509.NewCertPool()
@@ -278,6 +283,11 @@ func TestTLSInAndOut(t *testing.T) {
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	done2 := make(chan error, 1)
 	go func() { done2 <- Run(ctx2, bad) }()
-	defer func() { cancel2(); <-done2 }()
+	defer func() {
+		cancel2()
+		if err := <-done2; err != nil {
+			t.Error(err)
+		}
+	}()
 	eventually(t, "a refused upstream", func() bool { code, _ := get(c, "https://"+bad.Listen+"/"); return code == http.StatusBadGateway })
 }
