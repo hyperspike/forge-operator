@@ -352,7 +352,20 @@ func (r *ForgeReconciler) wafForwardsToAnubis(ctx context.Context, gitea *hyperv
 			}
 		}
 	}
-	return !deploymentRolledOut(dep), nil
+	if deploymentRolledOut(dep) {
+		return false, nil
+	}
+	// An unfinished rollout matters only while there is an Anubis its old
+	// pods may reach; without one, a WAF that never fronted Anubis would
+	// bring Anubis's policies back on every rollout.
+	err = r.Get(ctx, types.NamespacedName{Name: anubisName(gitea), Namespace: gitea.Namespace}, &appsv1.Deployment{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("anubis: deployment: %w", err)
+	}
+	return true, nil
 }
 
 // deploymentRolledOut reports whether every pod of dep runs its current

@@ -455,6 +455,20 @@ var _ = Describe("Forge WAF", func() {
 				Expect(r.upsertWAFDeployment(ctx, g)).To(Succeed())
 				forwards, err = r.wafForwardsToAnubis(ctx, g)
 				Expect(err).NotTo(HaveOccurred())
+				Expect(forwards).To(BeFalse(), "a rollout doesn't count without an Anubis to reach")
+
+				sel := &metav1.LabelSelector{MatchLabels: anubisSelector(g)}
+				anubis := &appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: anubisName(g), Namespace: DEFAULT},
+					Spec: appsv1.DeploymentSpec{Selector: sel, Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{Labels: anubisSelector(g)},
+						Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "anubis", Image: "anubis"}}},
+					}},
+				}
+				Expect(k8sClient.Create(ctx, anubis)).To(Succeed())
+				DeferCleanup(func() { cleanup(ctx, anubis) })
+				forwards, err = r.wafForwardsToAnubis(ctx, g)
+				Expect(err).NotTo(HaveOccurred())
 				Expect(forwards).To(BeTrue(), "until the Deployment has rolled to the forge")
 				available()
 				forwards, err = r.wafForwardsToAnubis(ctx, g)
