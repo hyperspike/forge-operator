@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package tlsproxy terminates TLS in front of a server in the same pod that
-// can only serve plain HTTP, such as gitea-mcp. The server listens on
-// loopback, so only the proxy can reach it.
+// can only serve plain HTTP, such as gitea-mcp or Anubis. The server listens
+// on loopback, so only the proxy can reach it.
 package tlsproxy
 
 import (
@@ -54,6 +54,9 @@ type Config struct {
 	// CertFile and KeyFile are the PEM certificate and key, as cert-manager
 	// writes them into a mounted Secret.
 	CertFile, KeyFile string
+	// Passthrough forwards requests as they arrive, with PassthroughHandler,
+	// in place of Handler's MCP checks.
+	Passthrough bool
 }
 
 // certLoader serves the certificate in its files, loading them again when
@@ -142,6 +145,28 @@ func Handler(upstream *url.URL) http.Handler {
 	})
 }
 
+// PassthroughHandler forwards requests to upstream unchanged: their Host,
+// Origin and forwarding headers (X-Real-IP, X-Forwarded-*) are the ones the
+// ingress controller or Gateway sent, which Anubis judges the client by and
+// passes on to the forge. The proxy is a hop inside the pod, so it adds no
+// forwarding headers of its own.
+func PassthroughHandler(upstream *url.URL) http.Handler {
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(upstream)
+			pr.Out.Host = pr.In.Host
+			// Rewrite drops these from the outbound request; restore the
+			// ones the client sent.
+			for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+				if v, ok := pr.In.Header[h]; ok {
+					pr.Out.Header[h] = v
+				}
+			}
+		},
+		FlushInterval: -1,
+	}
+}
+
 // Run serves the proxy until ctx is done, then lets in-flight requests
 // finish. It fails at once when the certificate can't be loaded.
 func Run(ctx context.Context, cfg Config) error {
@@ -156,8 +181,12 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	handler := Handler(cfg.Upstream)
+	if cfg.Passthrough {
+		handler = PassthroughHandler(cfg.Upstream)
+	}
 	srv := &http.Server{
-		Handler:           Handler(cfg.Upstream),
+		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,

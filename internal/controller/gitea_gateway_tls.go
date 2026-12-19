@@ -54,10 +54,11 @@ func gatewayCAName(gitea *hyperv1.Forge) string {
 	return gitea.Name + "-gateway-ca"
 }
 
-// backendTLSHostname is the name the Gateway verifies Gitea's certificate
-// against: the certificate's common name, also one of its DNS names.
+// backendTLSHostname is the name the Gateway verifies the certificate of
+// the Service it sends HTTP to against (the forge's, or Anubis's while it
+// serves): the certificate's common name, also one of its DNS names.
 func backendTLSHostname(gitea *hyperv1.Forge) string {
-	return gitea.Name + "." + gitea.Namespace + ".svc"
+	return frontendService(gitea) + "." + gitea.Namespace + ".svc"
 }
 
 // giteaGatewayCertificateSpec is the desired spec of the listener's
@@ -124,14 +125,14 @@ func secretReferenceGrantSpec(parentRefs []gwv1.ParentReference, namespace, secr
 }
 
 // giteaBackendTLSPolicySpec is the desired spec of the BackendTLSPolicy that
-// makes the Gateway speak TLS to Gitea's http port and verify its
-// certificate.
+// makes the Gateway speak TLS to the http port of the forge, or of Anubis
+// while it serves, and verify its certificate.
 func giteaBackendTLSPolicySpec(gitea *hyperv1.Forge) gwv1.BackendTLSPolicySpec {
 	section := gwv1.SectionName("http")
 	return gwv1.BackendTLSPolicySpec{
 		TargetRefs: []gwv1.LocalPolicyTargetReferenceWithSectionName{{
 			LocalPolicyTargetReference: gwv1.LocalPolicyTargetReference{
-				Group: "", Kind: "Service", Name: gwv1.ObjectName(gitea.Name),
+				Group: "", Kind: "Service", Name: gwv1.ObjectName(frontendService(gitea)),
 			},
 			SectionName: &section,
 		}},

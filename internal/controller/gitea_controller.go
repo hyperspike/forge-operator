@@ -260,10 +260,22 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	gitea.Status.Host = statusHost(gitea)
+	// Before the policies, Ingress and routes, which send traffic through
+	// Anubis once it is available.
+	if err := r.observeAnubis(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	// The policies depend only on the spec and the Forge's clients, so
 	// they go first: a new Runner's namespace is admitted even while a
 	// later step, such as object storage, keeps failing or requeueing.
-	if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+	fronted, err := r.anubisFronted(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// Until the Ingress or HTTPRoute moves to or from Anubis, below, the
+	// policies admit the ingress controller to both.
+	switching := switchingFrontends(gitea, fronted)
+	if err := r.upsertNetworkPoliciesFor(ctx, gitea, switching); err != nil {
 		return ctrl.Result{}, err
 	}
 	if r.missingDependency(gitea) {
@@ -509,6 +521,16 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if err := r.upsertMCP(ctx, gitea); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.upsertAnubis(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
+	if switching != wantedFrontends(gitea) {
+		// The Ingress or HTTPRoute has moved: admit the ingress controller
+		// only where it now sends traffic.
+		if err := r.upsertNetworkPolicies(ctx, gitea); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	up, err := r.instanceUp(ctx, gitea)
 	if err != nil {
@@ -553,7 +575,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 
 func labels(name string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      Gitea,
+		appNameLabel:                  Gitea,
 		"app.kubernetes.io/instance":  name,
 		"app.kubernetes.io/component": "deployment",
 		"app.kubernetes.io/part-of":   Gitea,
@@ -2600,7 +2622,7 @@ func giteaIngress(gitea *hyperv1.Forge) *netv1.Ingress {
 									PathType: &prefix,
 									Backend: netv1.IngressBackend{
 										Service: &netv1.IngressServiceBackend{
-											Name: gitea.Name,
+											Name: frontendService(gitea),
 											Port: netv1.ServiceBackendPort{
 												Name: "http",
 											},
@@ -2758,6 +2780,9 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	b, err := watchSecretRefs(mgr, b, &hyperv1.Forge{}, &hyperv1.ForgeList{}, giteaSecretRefs)
 	if err != nil {
+		return err
+	}
+	if b, err = watchConfigMapRefs(mgr, b, &hyperv1.Forge{}, &hyperv1.ForgeList{}, giteaConfigMapRefs); err != nil {
 		return err
 	}
 	// The Gateway API watches need its CRDs; without them the operator still

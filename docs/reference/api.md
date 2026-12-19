@@ -170,6 +170,55 @@ _Appears in:_
 | `value` _string_ | value of the variable. The forge doesn't accept an empty one. |  | MaxLength: 65536 <br />MinLength: 1 <br />Required: \{\} <br /> |
 
 
+#### AnubisPolicySource
+
+
+
+AnubisPolicySource selects the ConfigMap key holding an Anubis policy.
+
+
+
+_Appears in:_
+- [AnubisSpec](#anubisspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the ConfigMap. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `key` _string_ | key holding the policy, in YAML or JSON. Defaults to botPolicy.yaml. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+
+
+#### AnubisSpec
+
+
+
+AnubisSpec runs Anubis as its own Deployment, Service and
+NetworkPolicy, named <name>-anubis. Once its pods are available, the
+Ingress or HTTPRoute sends the forge's HTTP traffic to Anubis, which
+forwards what passes to the forge's Service. Runners, Woodpecker, the MCP
+server and the operator keep reaching the forge directly. With
+spec.networkPolicy, the forge's HTTP port then admits Anubis in place of
+the ingress controller or Gateway. Its signing key, in the Secret
+<name>-anubis-key, is generated once and kept, so a passed challenge
+stays valid across pod restarts. With spec.tls, anvil's TLS proxy serves
+Anubis's port with a certificate from spec.certIssuer, and Anubis
+verifies the forge's certificate. Changing it rolls Anubis, not the
+forge.
+
+
+
+_Appears in:_
+- [BotProtectionSpec](#botprotectionspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | enabled runs Anubis; disabling it sends traffic back to the forge<br />and deletes Anubis's objects. |  | Required: \{\} <br /> |
+| `image` _string_ | image is the Anubis image. Defaults to the release this operator<br />version is tested with. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of Anubis pods. Anubis keeps the challenges it<br />issued in its store, which in the default policy is the pod's<br />memory, so a challenge answered at another pod fails. More than one<br />replica needs policyFrom with a store the pods share. Defaults to 1. |  | Maximum: 10 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the Anubis container. |  | Optional: \{\} <br /> |
+| `policyFrom` _[AnubisPolicySource](#anubispolicysource)_ | policyFrom is a ConfigMap in this namespace holding an Anubis bot<br />policy, which replaces the operator's. The operator's policy lets<br />the forge's git, API, LFS, registry, feed, go-get and OAuth2 routes<br />through, then applies Anubis's default rules. Those routes are in<br />/etc/anubis/policy/forge.yaml, so a policy that starts its bots with<br />"- import: /etc/anubis/policy/forge.yaml" keeps them. Editing the<br />ConfigMap rolls Anubis. |  | Optional: \{\} <br /> |
+| `serveRobotsTxt` _boolean_ | serveRobotsTxt has Anubis answer /robots.txt with its own, which<br />disallows every crawler, search engines included. Unset, /robots.txt<br />is the forge's: its default, or custom/public/robots.txt mounted<br />with extraVolumes and extraVolumeMounts. |  | Optional: \{\} <br /> |
+
+
 #### Auth
 
 
@@ -367,6 +416,22 @@ _Appears in:_
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | startedAt is when anvil started writing the backup. |  | Optional: \{\} <br /> |
 | `completedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | completedAt is when the backup completed or failed. |  | Optional: \{\} <br /> |
 | `size` _integer_ | size is the total size of the backup's files, in bytes, compressed. |  | Optional: \{\} <br /> |
+
+
+#### BotProtectionSpec
+
+
+
+BotProtectionSpec chooses how a forge is protected from scrapers.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `anubis` _[AnubisSpec](#anubisspec)_ | anubis runs Anubis (https://anubis.techaro.lol), a proof-of-work<br />challenge proxy, in front of the forge. |  | Optional: \{\} <br /> |
 
 
 #### BranchProtection
@@ -611,6 +676,7 @@ _Appears in:_
 | `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs or azure. |  | Optional: \{\} <br /> |
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
 | `mcp` _[ForgeMCPSpec](#forgemcpspec)_ | mcp runs an MCP server next to the forge, so AI agents reach its<br />issues, pull requests and repositories through tools rather than raw<br />API calls. The server holds no credentials: each request carries the<br />caller's own forge token, whose scopes and repository limits the forge<br />enforces. Changing it rolls the MCP server, not the forge. |  | Optional: \{\} <br /> |
+| `botProtection` _[BotProtectionSpec](#botprotectionspec)_ | botProtection puts a challenge proxy between the Ingress or Gateway<br />and the forge's web UI, so AI and other scrapers crawling every<br />commit, blame and diff page don't drive up the forge's load. Git,<br />the API, the registries, Actions runners and OAuth2 clients pass<br />without a challenge. |  | Optional: \{\} <br /> |
 
 
 #### ForgeStatus

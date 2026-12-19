@@ -220,13 +220,57 @@ func forgeIsNew(gitea *hyperv1.Forge) bool {
 		st.Image == "" && st.Version == "" && st.Host == ""
 }
 
-// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports.
+// frontends says what the ingress controller or Gateway may reach: the
+// forge's HTTP port, Anubis, or, while the Ingress or HTTPRoute moves
+// between them, both.
+type frontends struct {
+	// forge admits ingressFrom to the forge's HTTP port.
+	forge bool
+	// anubis admits ingressFrom to Anubis, and Anubis to the forge's HTTP
+	// port.
+	anubis bool
+}
+
+// wantedFrontends are the frontends once the Ingress or HTTPRoute sends
+// traffic where the spec and AnubisReady say: through Anubis while it
+// serves, to the forge otherwise.
+func wantedFrontends(gitea *hyperv1.Forge) frontends {
+	return frontends{forge: !anubisServing(gitea), anubis: anubisEnabled(gitea)}
+}
+
+// switchingFrontends widens wantedFrontends with where the Ingress or
+// HTTPRoute sends traffic now, fronted saying whether that is Anubis. The
+// policies go before the Ingress and routes, and a later step may fail
+// before those move, so until they have, the ingress controller keeps
+// reaching what it is sent to.
+func switchingFrontends(gitea *hyperv1.Forge, fronted bool) frontends {
+	f := wantedFrontends(gitea)
+	f.forge = f.forge || !fronted
+	f.anubis = f.anubis || fronted
+	return f
+}
+
+// giteaNetworkPolicy admits the clients of Gitea's HTTP and SSH ports. While
+// Anubis serves, the ingress controller or Gateway reaches the HTTP port
+// only through it.
 func giteaNetworkPolicy(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) *netv1.NetworkPolicy {
+	return giteaNetworkPolicyFor(gitea, operatorNamespace, clients, wantedFrontends(gitea))
+}
+
+func giteaNetworkPolicyFor(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients, front frontends) *netv1.NetworkPolicy {
 	np := gitea.Spec.NetworkPolicy
 	runners := forgeClientPeer(gitea, roleRunner, clients.runners)
 	ingress, _ := ingressPeers(gitea)
 
-	httpFrom := append([]netv1.NetworkPolicyPeer{}, ingress...)
+	var httpFrom []netv1.NetworkPolicyPeer
+	if front.forge {
+		httpFrom = append(httpFrom, ingress...)
+	}
+	if front.anubis {
+		httpFrom = append(httpFrom, netv1.NetworkPolicyPeer{
+			PodSelector: &metav1.LabelSelector{MatchLabels: anubisSelector(gitea)},
+		})
+	}
 	httpFrom = append(httpFrom, runners...)
 	httpFrom = append(httpFrom, forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...)
 	if operatorNamespace != "" {
@@ -311,6 +355,11 @@ func databasePods(gitea *hyperv1.Forge) (map[string]string, string) {
 // With spec.networkPolicy disabled it returns only the MCP server's, which
 // spec.mcp always has.
 func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients) map[string]*netv1.NetworkPolicy {
+	return desiredNetworkPoliciesFor(gitea, operatorNamespace, clients, wantedFrontends(gitea))
+}
+
+func desiredNetworkPoliciesFor(gitea *hyperv1.Forge, operatorNamespace string, clients forgeClients,
+	front frontends) map[string]*netv1.NetworkPolicy {
 	out := map[string]*netv1.NetworkPolicy{}
 	add := func(p *netv1.NetworkPolicy) { out[p.Name] = p }
 	if mcpEnabled(gitea) {
@@ -319,13 +368,16 @@ func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clie
 	if gitea.Spec.NetworkPolicy == nil || !gitea.Spec.NetworkPolicy.Enabled {
 		return out
 	}
-	add(giteaNetworkPolicy(gitea, operatorNamespace, clients))
+	add(giteaNetworkPolicyFor(gitea, operatorNamespace, clients, front))
+	if front.anubis {
+		add(anubisNetworkPolicy(gitea))
+	}
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
 		forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...))
 	if gitea.Spec.Valkey {
 		add(backendNetworkPolicy(gitea, gitea.Name+"-valkey", map[string]string{
-			"app.kubernetes.io/name":     "valkey",
+			appNameLabel:                 "valkey",
 			"app.kubernetes.io/instance": gitea.Name + "-valkey",
 		}, valkeyOperatorNamespace, valkeyMetricsPort))
 	}
@@ -335,12 +387,16 @@ func desiredNetworkPolicies(gitea *hyperv1.Forge, operatorNamespace string, clie
 // networkPolicyNames are every policy the operator may create for an
 // instance, so disabled ones can be deleted.
 func networkPolicyNames(gitea *hyperv1.Forge) []string {
-	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea)}
+	return []string{gitea.Name, gitea.Name + "-db", gitea.Name + "-valkey", mcpName(gitea), anubisName(gitea)}
 }
 
 // upsertNetworkPolicies creates or updates the instance's NetworkPolicies and
 // deletes the ones it no longer wants (all of them when disabled).
 func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hyperv1.Forge) error {
+	return r.upsertNetworkPoliciesFor(ctx, gitea, wantedFrontends(gitea))
+}
+
+func (r *ForgeReconciler) upsertNetworkPoliciesFor(ctx context.Context, gitea *hyperv1.Forge, front frontends) error {
 	logger := log.FromContext(ctx)
 	var clients forgeClients
 	np := gitea.Spec.NetworkPolicy
@@ -350,7 +406,7 @@ func (r *ForgeReconciler) upsertNetworkPolicies(ctx context.Context, gitea *hype
 			return err
 		}
 	}
-	want := desiredNetworkPolicies(gitea, r.OperatorNamespace, clients)
+	want := desiredNetworkPoliciesFor(gitea, r.OperatorNamespace, clients, front)
 	if np := gitea.Spec.NetworkPolicy; np != nil && np.Enabled {
 		if _, ok := ingressPeers(gitea); !ok {
 			if gitea.Spec.Gateway != nil {

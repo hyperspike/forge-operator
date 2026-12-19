@@ -504,7 +504,7 @@ func (r *WoodpeckerReconciler) deleteOAuthByName(h *hclient.Client, name string)
 // labels(name), so a Woodpecker named like a Gitea isn't taken for it.
 func woodpeckerLabels(name string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":       "woodpecker",
+		appNameLabel:                   "woodpecker",
 		"app.kubernetes.io/instance":   name,
 		"app.kubernetes.io/managed-by": "forge-operator",
 	}

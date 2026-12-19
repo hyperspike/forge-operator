@@ -28,6 +28,7 @@ Kubernetes resources.
 | [Forge settings](gitea/configuration.md) | `app.ini` passthrough, settings from Secrets, mail, search indexers |
 | [Pods and scheduling](gitea/pods.md) | Resources, node placement, image pull secrets, ServiceAccount annotations |
 | [Security](gitea/security.md) | Rootless pods, NetworkPolicies, credentials and their rotation |
+| [Bot protection](gitea/bot-protection.md) | `spec.botProtection.anubis`: a proof-of-work challenge in front of the web UI, for AI scrapers |
 | [Object storage](object-storage/README.md) | S3, GCS and Azure buckets, and the cloud permissions the operator needs |
 | [Backup and restore](gitea/backup-restore.md) | Scheduled and on-demand backups, restoring into a new instance |
 | [Monitoring](gitea/monitoring.md) | ServiceMonitors for Gitea, anvil, Postgres and Valkey, the operator's own metrics, Grafana dashboards and alerts |

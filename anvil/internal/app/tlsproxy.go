@@ -29,8 +29,8 @@ import (
 )
 
 // tlsProxyCommand terminates TLS for a plain-HTTP server in the same pod:
-// the operator runs it in front of gitea-mcp on a Forge with spec.tls. It
-// needs no backend, database or Kubernetes access.
+// the operator runs it in front of gitea-mcp and Anubis on a Forge with
+// spec.tls. It needs no backend, database or Kubernetes access.
 const tlsProxyCommand = "tls-proxy"
 
 // runTLSProxy parses the subcommand's flags, serves until SIGTERM, and
@@ -41,6 +41,8 @@ func runTLSProxy(args []string) int {
 	upstream := fs.String("upstream", "http://127.0.0.1:8080", "The plain-HTTP server to forward to.")
 	cert := fs.String("cert", "/etc/tls/tls.crt", "The PEM certificate, reloaded when it changes.")
 	key := fs.String("key", "/etc/tls/tls.key", "The PEM key, reloaded when it changes.")
+	passthrough := fs.Bool("passthrough", false,
+		"Forward requests unchanged, keeping their Host, Origin and forwarding headers, without the MCP cross-origin check.")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -51,7 +53,7 @@ func runTLSProxy(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := tlsproxy.Run(ctx, tlsproxy.Config{Listen: *listen, Upstream: u, CertFile: *cert, KeyFile: *key}); err != nil {
+	if err := tlsproxy.Run(ctx, tlsproxy.Config{Listen: *listen, Upstream: u, CertFile: *cert, KeyFile: *key, Passthrough: *passthrough}); err != nil {
 		slog.Error("tls-proxy failed", slog.String("error", err.Error()))
 		return 1
 	}
