@@ -40,9 +40,9 @@ spec:
 ## Non-goals
 
 - SSH. It isn't HTTP. `prohibit_login`, keys and NetworkPolicy remain its controls.
-- Rate limiting and bot or crawler defence. Coraza v3 has no persistent collections, so it can't count requests per client across requests. AI crawlers are the real load problem for public forges, and a proof-of-work challenge (Anubis-style) is the right tool for them. That's a separate design, which could be a second filter in the same proxy.
+- Rate limiting and bot or crawler defence. Coraza v3 has no persistent collections, so it can't count requests per client across requests. AI crawlers are the real load problem for public forges, and a proof-of-work challenge is the right tool for them. That's [Anubis](https://github.com/hyperspike/forge-operator/issues/799) (`spec.botProtection.anubis`), its own Deployment in front of the forge.
 - Response inspection. CRS's response rules (data leakage) cost a body buffer on every page and add little for a forge, so they're off.
-- Fronting the MCP server, metrics or other Services. Only the forge's HTTP port is covered.
+- Fronting the MCP server, anvil's metrics or other Services. Only the forge's HTTP port is covered. The forge's own `/metrics` is on that port, so in Sidecar placement Prometheus's scrapes pass through the WAF, and the plugin skips rules for it as for health checks.
 - A WAF that isn't tied to a `Forge`. Placement `Deployment` is still one per forge.
 
 ## Design
@@ -80,7 +80,7 @@ Loaded in order, following CRS's plugin layout:
 | File contents | `/api/v1/repos/*/*/contents/**`, web editor `/_edit/`, `/_new/`, `/_upload/`, diff patch apply | the same tags, on the content field |
 | Markdown preview | `/markup`, `/api/v1/markdown`, `/api/v1/markup` | the same tags on `text` |
 | Forge sign-in | `/user/login`, `/user/oauth2/*/callback` | none; inspected in full |
-| Health | `/api/healthz` | rules skipped (probes) |
+| Health and metrics | `/api/healthz`, `/metrics` | rules skipped (probes, Prometheus; `/metrics` still needs the forge's bearer token) |
 
 The exclusion is by field and rule tag, not by path, wherever the request also has fields that should still be checked. A `POST` to create an issue still has its `title` checked for protocol attacks and its query string checked by every rule.
 
@@ -110,6 +110,10 @@ type WAFSpec struct {
     Resources *corev1.ResourceRequirements
     // replicas applies to Deployment placement. Default 2.
     Replicas *int32
+    // podCIDR is the cluster's pod CIDR, which the forge trusts for
+    // X-Forwarded-For. Required with Deployment placement (see Client IP);
+    // without it WAFReady is False with PodCIDRRequired.
+    PodCIDR string
 }
 ```
 
@@ -128,7 +132,7 @@ The operator validates before it writes: it compiles the whole rule set with Cor
 ### Placement: Sidecar
 
 - The forge's `[server] HTTP_ADDR` becomes `127.0.0.1`, so nothing outside the pod can reach the forge except through the WAF.
-- The forge moves to `127.0.0.1:3001`. The `forge-waf` container takes port 3000 and the `http` port name, so the Services, Ingress, HTTPRoute and NetworkPolicy need no change, and its upstream is `http://127.0.0.1:3001`. `ROOT_URL` and clone URLs don't contain `HTTP_PORT`, so they stay the same. Anvil's sign-in check moves to `localhost:3001` with it.
+- The forge moves to `127.0.0.1:3001`. The `forge-waf` container takes port 3000 and the `http` port name, so the Services, Ingress, HTTPRoute and NetworkPolicy need no change, and its upstream is `http://127.0.0.1:3001`. `ROOT_URL` and clone URLs don't contain `HTTP_PORT`, so they stay the same. Anvil's sign-in check moves to `localhost:3001` with it, over plain HTTP even with `spec.tls` (`GITEA_TLS` off), or every check fails and anvil resets the admin on each pass.
 - **With `spec.tls`**, the WAF terminates TLS with the forge's certificate, mounted as it is for the forge today, and the forge serves plain HTTP on loopback. That's the gitea-mcp arrangement.
 - Probes move to the WAF's admin port: `/readyz` is ready when rules are loaded and the upstream's `/api/healthz` answers. The forge's own probe logic doesn't change.
 - Turning the sidecar on or off, or changing its image or resources, rolls the forge pod (config hash). Rules and `mode` don't.
@@ -189,10 +193,11 @@ There are no per-request events. The audit log and metrics carry those. The Serv
 1. The `forge-waf` image: proxy, embedded CRS, exclusion plugin, go-ftw and the false-positive corpus. This phase has no operator changes, so it can be tried by hand.
 2. `spec.waf` with Sidecar placement, the rules ConfigMap, validation and docs.
 3. Deployment placement and placement switching.
-4. Later: a challenge filter for crawlers in the same proxy. Also curated CVE rule packs shipped in the image and turned on by name (`spec.waf.ruleSets: [gitea-cves]`).
+4. Later: curated CVE rule packs shipped in the image and turned on by name (`spec.waf.ruleSets: [gitea-cves]`).
 
 ## Open questions
 
+- **Anubis and the WAF together.** Anubis ([#799](https://github.com/hyperspike/forge-operator/issues/799)) also repoints the Ingress or HTTPRoute at its own Service and takes `ingressFrom`'s place in the forge's policy. With both on, the chain must be set: Ingress → Anubis → WAF (Deployment) → forge, or the WAF first so challenges aren't served to blocked requests. In Sidecar placement Anubis's upstream is the forge Service, so it is in front of the WAF either way.
 - **Project name.** `forge-waf` is plain. Anvil set a precedent for a name with character, if wanted.
 - **Moving the forge's port in Sidecar placement.** Moving the forge to 3001 is invisible to URLs, but `[server] HTTP_PORT` appears in some users' `config`, which the operator already reserves. Confirm no Forgejo or Gitea feature derives a URL from it when `ROOT_URL` is set.
 - **Exclusions upstream.** Offering the forge plugin to the CRS plugin registry gets it reviewed by people who tune CRS for a living, and gets it used beyond this operator. It also adds a second place to release it. Worth doing once it has survived a few months in `Detect` on real instances.

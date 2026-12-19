@@ -105,13 +105,13 @@ type AuthentikProvider struct {
 - **Keycloak:** a confidential client with *Service accounts roles* only, and from `realm-management`: `manage-clients` (to create and update its clients), `view-users` and `query-groups` (for sync). It doesn't get `manage-users`: anvil disables people in the forge, not in Keycloak. `manage-clients` covers every client in the realm, which is Keycloak's granularity. Fine-grained admin permissions (Keycloak 26.2+) can narrow it to clients the service account created; the guide shows both.
 - **authentik:** a service account with RBAC permissions to add, change and delete OAuth2 providers and applications, plus view users and groups. Object permissions can narrow change and delete to the objects it created.
 
-A Secret change triggers a reconcile through `secret_refs.go`, like every other reference.
+A Secret change triggers a reconcile through `secret_refs.go`, like every other reference. As a new CRD, `IdentityProvider` goes in `internal/crds/apply.go`'s `resourceNames` and in `owned` in the CSV base.
 
 ### `Auth` with a provider reference
 
 New fields:
 
-- `identityProviderRef` (`LocalObjectReference`). With it set, `clientID`, `clientSecret`, `autoDiscoveryURL` and `customURLs` must be unset (CEL), and `clientID` and `clientSecret` become optional.
+- `identityProviderRef` (`LocalObjectReference`). With it set, `clientID`, `clientSecret`, `autoDiscoveryURL`, `customURLs` and `externalIDClaim` must be unset (CEL), and `clientID` and `clientSecret` become optional. `externalIDClaim` is excluded because the sync looks users up by `external_id`, which must then be the `sub` the operator configured at the provider.
 - `access.groups` (optional) limits who may sign in **at the provider**: a Keycloak client policy, or an authentik policy binding on the application. Unlike `requiredClaimValue` it stops the user before they reach the forge, and the provider shows the denial.
 - `lifecycle` (see [Sync](#sync-deprovisioning-and-groups)).
 
@@ -138,6 +138,7 @@ lifecycle:
   interval: 15m           # 5m to 24h
   maxDisablePerSync: 10   # or a percentage, "5%"
   revokeOwned: false      # also delete deploy keys, webhooks and push mirrors on the user's own repositories
+  exclude: [breakglass]   # usernames the sync never touches
 ```
 
 Defaults: `deprovision: Report` and `syncGroups: false` when `identityProviderRef` is set. Nothing changes in the forge until someone asks for it, but the report shows what would.
