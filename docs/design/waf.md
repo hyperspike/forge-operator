@@ -80,6 +80,7 @@ Loaded in order, following CRS's plugin layout:
 | File contents | `/api/v1/repos/*/*/contents/**`, web editor `/_edit/`, `/_new/`, `/_upload/`, diff patch apply | the same tags, on the content field |
 | Markdown preview | `/markup`, `/api/v1/markdown`, `/api/v1/markup` | the same tags on `text` |
 | Forge sign-in | `/user/login`, `/user/oauth2/*/callback` | none; inspected in full |
+| Anubis challenge | `/.within.website/**`, only reaching the WAF in Deployment placement with Anubis on (see With Anubis) | none; inspected in full, and the false-positive corpus solves a challenge through the WAF |
 | Health and metrics | `/api/healthz`, `/metrics` | rules skipped (probes, Prometheus; `/metrics` still needs the forge's bearer token) |
 
 The exclusion is by field and rule tag, not by path, wherever the request also has fields that should still be checked. A `POST` to create an issue still has its `title` checked for protocol attacks and its query string checked by every rule.
@@ -142,17 +143,34 @@ The operator validates before it writes: it compiles the whole rule set with Cor
 
 - A Deployment `<forge>-waf` (`replicas`, default 2, a PodDisruptionBudget with `maxUnavailable: 1`, spread across nodes) and a Service `<forge>-waf`, owned by the Forge. Pods are labelled with `roleLabel: waf` and the forge labels (`forgeLabels`).
 - The Ingress backend or HTTPRoute `backendRefs` point at `<forge>-waf` instead of `<forge>`. The SSH TCPRoute is unchanged.
-- The upstream is the forge Service, over HTTPS when `spec.tls` is set. The WAF verifies the forge's certificate with the CA from `trustCertIssuer`, or the cert-manager Secret's `ca.crt`, as the Gateway's BackendTLSPolicy does.
+- The upstream is the next hop: Anubis's Service when `spec.botProtection.anubis` is on (see With Anubis), otherwise the forge Service, over HTTPS when `spec.tls` is set. The WAF verifies the upstream's certificate with the CA from `trustCertIssuer`, or the cert-manager Secret's `ca.crt`, as the Gateway's BackendTLSPolicy does.
 - The WAF serves TLS itself only if `spec.tls` is set, with a certificate for the `<forge>-waf` Service from the same issuer, so the ingress-to-WAF hop is encrypted as the ingress-to-forge hop is today.
 - **NetworkPolicy:**
-  - The WAF pods' ingress comes from `ingressPeers` (the ingress controller or Gateway).
-  - Their egress goes only to the forge pods.
-  - In the forge's own policy, the WAF pods replace `ingressPeers` on the HTTP port. If they didn't, the ingress could still go around the WAF.
+  - The WAF pods' ingress comes from `ingressFrom` (the ingress controller or Gateway).
+  - Their egress goes only to the next hop's pods: Anubis's, or the forge's.
+  - In the next hop's policy, the WAF pods replace `ingressFrom` on the HTTP port. If they didn't, the ingress could still go around the WAF.
   - In-cluster clients (runners, MCP, Woodpecker, the operator) keep their existing rules and reach the forge directly. The guide says so plainly: Deployment covers external traffic only.
 - **Client IP.** The forge sees the WAF pods' IPs. It reads `REVERSE_PROXY_TRUSTED_PROXIES` only at start, and pod IPs change, so listing the WAF pods isn't possible. Instead, with `placement: Deployment` the forge trusts the cluster's pod CIDR, from `spec.waf.podCIDR`. That field is required for this placement, because the operator can't discover the CIDR portably. The cost: in-cluster clients that reach the forge directly, such as a runner's job pods, could set `X-Forwarded-For` and spoof the IP the forge logs for them. They can't bypass anything with it, and the guide says so. Today an ingress controller is in the same position, and the forge trusts its `X-Forwarded-For` only if the user configures that.
 - **Why choose it:** the WAF's memory for body buffering doesn't share the forge pod's limits, it scales with traffic, a WAF image upgrade doesn't restart the forge, and a forge with `replicas > 1` gets one shared WAF tier instead of one per pod.
 
 **Switching placement** on a running forge: the operator creates the new placement, then repoints the Ingress or HTTPRoute, then removes the old. Moving from Sidecar to Deployment rolls the forge pod once, to drop the sidecar and restore `HTTP_ADDR`. Expect a short window where requests take either path.
+
+### With Anubis
+
+With `spec.botProtection.anubis` on as well ([#799](https://github.com/hyperspike/forge-operator/issues/799)), the WAF comes first wherever the operator has the choice:
+
+```text
+Deployment:  Ingress / HTTPRoute ─▶ <forge>-waf ─▶ <forge>-anubis ─▶ <forge>
+Sidecar:     Ingress / HTTPRoute ─▶ <forge>-anubis ─▶ <forge> (forge-waf ─▶ forge)
+```
+
+- **Why the WAF first.** Cloudflare runs its custom and managed WAF rules before Super Bot Fight Mode ([interoperability](https://developers.cloudflare.com/waf/feature-interoperability/)), and AWS's [recommended web ACL order](https://aws.github.io/aws-security-services-best-practices/guides/waf/recommended-waf-rule-order/docs/) puts Bot Control last. A request the WAF blocks is never served a challenge, and Anubis, which parses cookies, tokens and challenge answers, sits behind the virtual patches as the forge does.
+- **What it doesn't change.** Anubis isn't an attack filter. It lets through, unchallenged, anything matching no rule, plus the API, git, LFS and the registries. A targeted attack reaches the WAF in either order, so the order decides cost, logs and Anubis's own exposure, not what is blocked.
+- **The cost.** In `Detect`, the WAF's metrics and audit log include crawler traffic that Anubis then denies. CRS on a crawler's bodiless `GET` matches only the URI and headers, which should be small next to the forge rendering the page. Phase 1 measures `forge_waf_inspection_duration_seconds` under a crawl to confirm it.
+- **Anubis's upstream never changes.** It stays the forge Service, so turning the WAF on or off, or switching its placement, never rolls Anubis. Only the WAF's `--upstream` follows Anubis being turned on or off, which rolls the WAF Deployment under its PodDisruptionBudget.
+- **The outermost component owns the route.** The Ingress or HTTPRoute (and a BackendTLSPolicy) points at the first enabled hop, and only that hop admits `ingressFrom`. Each later hop admits only the one before it. While a hop is added or removed, the hops on both sides admit the old and the new predecessor, as Anubis's switch-over does, so a reconcile that stops partway doesn't cut the forge off.
+- **Sidecar placement puts Anubis first.** The sidecar is in the forge pod, behind the forge Service that Anubis forwards to. That fits the sidecar's purpose, which is to cover in-cluster clients (runners, the MCP server, Woodpecker, the operator) that never pass through Anubis. The guide says it plainly: choose Deployment to have the WAF in front of Anubis.
+- **Client IP.** Anubis reads `X-Real-IP` or else `X-Forwarded-For`, and drops private addresses from the right of `X-Forwarded-For`, so the WAF hop is skipped as the ingress controller's is. The WAF keeps the ingress controller's `X-Real-IP` and appends to `X-Forwarded-For`. The forge already trusts the pod CIDR in Deployment placement, so it reads the same client IP through either chain.
 
 ### Status
 
@@ -185,19 +203,18 @@ There are no per-request events. The audit log and metrics carry those. The Serv
 
   Any 403 fails the test. The corpus lives in `waf/testdata/` and grows with every false-positive report.
 - **Attack corpus:** the CRS test payloads for each excluded field's *other* fields, plus a handful of Gitea CVE request shapes, must still be blocked, so that the exclusions can't widen silently.
-- **Controller:** envtest specs for both placements: the objects, Ingress and HTTPRoute repointing, the NetworkPolicy, invalid rules keeping the old ConfigMap, and a placement switch.
-- **e2e:** both placements on minikube with Cilium, a push and a blocked request through the ingress.
+- **Controller:** envtest specs for both placements: the objects, Ingress and HTTPRoute repointing, the NetworkPolicy, invalid rules keeping the old ConfigMap, and a placement switch. With Anubis on: the chain in each placement, the WAF's upstream following Anubis, and the NetworkPolicies while a hop is added or removed.
+- **e2e:** both placements on minikube with Cilium, a push and a blocked request through the ingress. One run with Anubis on in Deployment placement solves a challenge through both.
 
 ## Phases
 
 1. The `forge-waf` image: proxy, embedded CRS, exclusion plugin, go-ftw and the false-positive corpus. This phase has no operator changes, so it can be tried by hand.
 2. `spec.waf` with Sidecar placement, the rules ConfigMap, validation and docs.
-3. Deployment placement and placement switching.
+3. Deployment placement, placement switching, and the chain with Anubis.
 4. Later: curated CVE rule packs shipped in the image and turned on by name (`spec.waf.ruleSets: [gitea-cves]`).
 
 ## Open questions
 
-- **Anubis and the WAF together.** Anubis ([#799](https://github.com/hyperspike/forge-operator/issues/799)) also repoints the Ingress or HTTPRoute at its own Service and takes `ingressFrom`'s place in the forge's policy. With both on, the chain must be set: Ingress → Anubis → WAF (Deployment) → forge, or the WAF first so challenges aren't served to blocked requests. In Sidecar placement Anubis's upstream is the forge Service, so it is in front of the WAF either way.
 - **Project name.** `forge-waf` is plain. Anvil set a precedent for a name with character, if wanted.
 - **Moving the forge's port in Sidecar placement.** Moving the forge to 3001 is invisible to URLs, but `[server] HTTP_PORT` appears in some users' `config`, which the operator already reserves. Confirm no Forgejo or Gitea feature derives a URL from it when `ROOT_URL` is set.
 - **Exclusions upstream.** Offering the forge plugin to the CRS plugin registry gets it reviewed by people who tune CRS for a living, and gets it used beyond this operator. It also adds a second place to release it. Worth doing once it has survived a few months in `Detect` on real instances.
