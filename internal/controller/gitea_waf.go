@@ -355,9 +355,12 @@ func wafServerConfig() string {
 
 // addWAFSidecar puts the WAF in front of the forge in its pod. The forge
 // gives up its http port to the WAF and listens on loopback, which the
-// kubelet can't probe, so its liveness probe asks the WAF's
-// /upstream/healthz, which checks the forge alone. anvil checks the admin
-// password at the forge directly.
+// kubelet can't reach, so its liveness probe runs curl, which both the
+// Gitea and the Forgejo images ship, against the loopback port inside the
+// forge's container. Probing through the WAF would restart the forge, and
+// cut its SSH sessions, whenever the WAF is down: a bad image, a crash
+// loop, rules that don't compile. anvil checks the admin password at the
+// forge directly.
 func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 	forge := &pod.Containers[0]
 	ports := forge.Ports[:0]
@@ -367,11 +370,13 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 		}
 	}
 	forge.Ports = ports
-	// By number: the kubelet resolves a probe's named port among the
-	// probed container's own ports, and the admin port is the WAF's.
-	forge.LivenessProbe.HTTPGet = &corev1.HTTPGetAction{
-		Path: "/upstream/healthz", Port: intstr.FromInt32(wafAdminPort), Scheme: corev1.URISchemeHTTP,
-	}
+	forge.LivenessProbe.HTTPGet = nil
+	forge.LivenessProbe.Exec = &corev1.ExecAction{Command: []string{
+		"curl", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--max-time", "2",
+		fmt.Sprintf("http://%s:%d/api/healthz", loopback, wafForgePort),
+	}}
+	// curl starts within the probe's time, not only its request.
+	forge.LivenessProbe.TimeoutSeconds = 3
 	anvil := containerNamed(pod.Containers, anvilContainer)
 	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_LOOPBACK_PORT", Value: strconv.Itoa(wafForgePort)})
 

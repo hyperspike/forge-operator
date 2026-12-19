@@ -37,9 +37,10 @@ docker run --rm -p 8080:8080 -p 9090:9090 ghcr.io/hyperspike/forge-waf:latest \
 
 `/readyz` answers 200 with the loaded rule set's hash once rules are loaded
 and the health check passes on the upstream requests go to now: the
-fallback while it is in use. `/upstream/healthz` checks the
-upstream alone: a sidecar's forge listens on loopback, which the kubelet
-can't probe, so its liveness probe asks this instead. `/rules` answers the
+fallback while it is in use. `/upstream/healthz` checks that upstream
+alone, for a probe of the forge that a broken rule set shouldn't fail.
+(The operator doesn't probe a sidecar's forge through it, so a WAF that's
+down can't restart the forge.) `/rules` answers the
 loaded rule set's hash whatever the upstream's state, for the operator's
 `status.waf.loadedRulesHash`.
 
