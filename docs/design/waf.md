@@ -161,7 +161,7 @@ The operator validates before it writes: it compiles the whole rule set with Cor
 - **With `spec.tls`**, the WAF terminates TLS with the forge's certificate, mounted as it is for the forge today, and the forge serves plain HTTP on loopback. That's the gitea-mcp arrangement.
 - Probes move to the WAF's admin port: `/readyz` is ready when rules are loaded and the upstream's `/api/healthz` answers. The kubelet can't reach loopback, so the forge container's liveness probe runs `curl` (in both the Gitea and Forgejo images) against `http://127.0.0.1:3001/api/healthz` inside the container. It doesn't go through the WAF's `/upstream/healthz`, since a WAF problem (a bad image, a crash loop, rules that don't compile) mustn't restart the forge.
 - The forge's git hooks call `LOCAL_ROOT_URL`, which Gitea and Forgejo derive from `PROTOCOL`, `HTTP_ADDR` and `HTTP_PORT` (`http://127.0.0.1:3001/`), so internal API calls go to the forge directly. `ROOT_URL` is set explicitly, so no URL a user sees names 3001. That answers the open question below.
-- Turning the sidecar on or off, or changing its image or resources, rolls the forge pod (config hash). Rules and `mode` don't.
+- Turning the sidecar on or off, or changing its image, resources or trusted proxies, rolls the forge pod (config hash). Rules and `mode` don't.
 - Everything in the cluster goes through it: runners, the MCP server, the operator's API client, Woodpecker. The exclusion table covers their traffic. The operator's API client is one more reason to get the API exclusions right.
 
 ### Placement: Deployment

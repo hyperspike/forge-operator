@@ -68,8 +68,8 @@ const (
 // the MCP server and the operator. SSH isn't covered. The rule set is the
 // ConfigMap <name>-waf-rules, which the operator compiles before writing,
 // so an invalid rule never replaces working ones; the WAF reloads it
-// without restarting. Turning the WAF on or off, or changing its image or
-// resources, rolls the forge's pod; mode, paranoiaLevel,
+// without restarting. Turning the WAF on or off, or changing its image,
+// resources or trustedProxies, rolls the forge's pod; mode, paranoiaLevel,
 // inboundAnomalyThreshold and rulesFrom don't.
 type WAFSpec struct {
 	// enabled runs the WAF; disabling it removes it and gives the forge its

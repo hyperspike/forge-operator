@@ -62,11 +62,12 @@ runners, MCP server, Woodpecker, operator ──────▶ forge-waf :3000 
   server, Woodpecker and the operator's own API calls.
 - SSH isn't HTTP and doesn't go through it.
 - The pod is ready once the WAF has loaded its rules and the forge answers
-  `/api/healthz` through it. The forge container's liveness probe asks the
-  WAF's admin port (`9090`), which checks the forge alone.
+  `/api/healthz` through it. The forge container's liveness probe runs
+  `curl` against the forge on loopback, so a WAF that's down makes the pod
+  unready but doesn't restart the forge or cut SSH.
 
-Turning the WAF on or off, or changing `image` or `resources`, rolls the
-forge's pod. `mode`, `paranoiaLevel`, `inboundAnomalyThreshold` and
+Turning the WAF on or off, or changing `image`, `resources` or
+`trustedProxies`, rolls the forge's pod. `mode`, `paranoiaLevel`, `inboundAnomalyThreshold` and
 `rulesFrom` don't: they're in the rules ConfigMap, which the WAF reloads in
 place.
 
