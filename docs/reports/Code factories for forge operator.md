@@ -323,7 +323,7 @@ Several load-bearing claims rest on secondary sources or were flagged by the res
 | Forgejo access log identifies the user for API-token requests | Default template has `{{.Identity}}`; token requests not tested |
 | kagent 1.0 API version | Unconfirmed (Agent Substrate's licence has since been confirmed as Apache-2.0) |
 | Kubernetes Pod Certificates GA in 1.37 | Secondary blogs only |
-| Forgejo Authorized Integrations accept a SPIRE OIDC or Agent Substrate issuer | Fits on paper; untested |
+| Forgejo Authorized Integrations accept a SPIRE OIDC or Agent Substrate issuer | SPIRE: confirmed on Forgejo 17.0.4 with SPIRE 1.16.1, 19 Dec 2026 ([result](../design/software-factory-workload-identity.md#result-spire-pass)). Agent Substrate: untested |
 | Which CA signs Agent Substrate actor SVIDs; actor SPIFFE ID format | Not found in its docs |
 | OpenHands Forgejo provider works with Gitea | Unconfirmed |
 | Agent CLIs send `x-claude-code-session-id`, `x-session-affinity`, `session-id` | From llm-d's `agent-identity` README, not the agents' own source |
