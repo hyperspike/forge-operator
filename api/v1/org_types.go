@@ -114,7 +114,9 @@ type OrgStatus struct {
 	// the org exists and matches the spec; "TeamsSynced" is True once every
 	// team and its members are applied. A team member that doesn't exist in
 	// Gitea leaves TeamsSynced False with reason MemberNotFound until the
-	// user is created.
+	// user is created, and one Forgejo invited rather than added, under
+	// [service] ADD_MEMBERS_BY_INVITATIONS, with reason MembersInvited until
+	// they accept.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

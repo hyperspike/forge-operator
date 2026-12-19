@@ -37,6 +37,7 @@ var _ = Describe("Team member policy and units", func() {
 		search    = "GET /api/v1/orgs/acme/teams/search"
 		listMem   = "GET /api/v1/teams/7/members"
 		addAlice  = "PUT /api/v1/teams/7/members/alice"
+		isAlice   = "GET /api/v1/teams/7/members/alice"
 		dropBob   = "DELETE /api/v1/teams/7/members/bob"
 		editTeam  = "PATCH /api/v1/teams/7"
 		createTm  = "POST /api/v1/orgs/acme/teams"
@@ -75,7 +76,7 @@ var _ = Describe("Team member policy and units", func() {
 
 	It("Additive adds listed members and keeps the rest", func() {
 		f := newFakeGitea(map[string]fakeResponse{
-			search: teams(inGitea), listMem: users("bob"), addAlice: {http.StatusNoContent, nil},
+			search: teams(inGitea), listMem: users("bob"), addAlice: {http.StatusNoContent, nil}, isAlice: {http.StatusOK, g.User{UserName: alice}},
 		})
 		defer f.Close()
 		team := hyperspikeiov1.Team{Name: devs, Permission: teamWrite, Members: []string{alice}, MemberPolicy: hyperspikeiov1.TeamMembersAdditive}
@@ -97,7 +98,7 @@ var _ = Describe("Team member policy and units", func() {
 
 	It("Exact, the default, removes members not listed", func() {
 		f := newFakeGitea(map[string]fakeResponse{
-			search: teams(inGitea), listMem: users("bob"), addAlice: {http.StatusNoContent, nil}, dropBob: {http.StatusNoContent, nil},
+			search: teams(inGitea), listMem: users("bob"), addAlice: {http.StatusNoContent, nil}, isAlice: {http.StatusOK, g.User{UserName: alice}}, dropBob: {http.StatusNoContent, nil},
 		})
 		defer f.Close()
 		team := hyperspikeiov1.Team{Name: devs, Permission: teamWrite, Members: []string{alice}}

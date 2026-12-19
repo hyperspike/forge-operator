@@ -70,6 +70,16 @@ someone who hasn't signed in through SSO) leaves `TeamsSynced` False with
 reason `MemberNotFound`; the team is applied once they exist. An unknown
 unit in `unitsMap` leaves the team unchanged with reason `UnknownUnit`.
 
+On Forgejo with `[service] ADD_MEMBERS_BY_INVITATIONS` set (in
+[`spec.config`](../gitea/configuration.md)), adding someone who isn't in
+the org yet sends them an invitation instead. The operator records a
+`MembersInvited` event, and `TeamsSynced` stays False with reason
+`MembersInvited` until they accept; the operator checks again every
+minute. People already in the org are added directly. Forgejo has no API
+to list or withdraw invitations, so one sent to someone later dropped from
+`members` stays open until they accept or decline it, or it expires; if
+they accept, an `Exact` team removes them again.
+
 ## Webhooks
 
 Org webhooks receive the events of every repository in the org. They behave

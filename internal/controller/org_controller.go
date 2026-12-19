@@ -175,6 +175,14 @@ func (r *OrgReconciler) reconcileOrg(ctx context.Context, org *hyperv1.Org) (ctr
 	return res, err
 }
 
+// teamsSyncedFalseWith reports whether TeamsSynced is already False for
+// reason, so a warning is recorded once per state, including on a move
+// between two False states such as MembersInvited to MemberNotFound.
+func teamsSyncedFalseWith(org *hyperv1.Org, reason string) bool {
+	c := meta.FindStatusCondition(org.Status.Conditions, conditionTeamsSynced)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == reason
+}
+
 // syncTeams brings the org's teams in line with the spec, reporting how in
 // the TeamsSynced condition.
 func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.Org) (ctrl.Result, error) {
@@ -182,7 +190,7 @@ func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	problems, err := s.reconcileTeams(ctx, org, mapped)
+	report, err := s.reconcileTeams(ctx, org, mapped)
 	if err != nil {
 		r.warn(org, "TeamSyncFailed", "Sync", err.Error())
 		r.setCondition(org, conditionTeamsSynced, metav1.ConditionFalse, reasonSyncFailed, err.Error())
@@ -191,21 +199,29 @@ func (r *OrgReconciler) syncTeams(ctx context.Context, s *orgSync, org *hyperv1.
 	// A unit the forge doesn't know is a spec error, not something to wait
 	// for; report it ahead of members that don't exist yet.
 	if unknown := unknownUnits(org); len(unknown) > 0 {
-		msg := strings.Join(append(unknown, problems...), "; ")
-		if !meta.IsStatusConditionPresentAndEqual(org.Status.Conditions, conditionTeamsSynced, metav1.ConditionFalse) {
+		msg := strings.Join(slices.Concat(unknown, report.missing, report.invited), "; ")
+		if !teamsSyncedFalseWith(org, "UnknownUnit") {
 			r.warn(org, "UnknownUnit", "Sync", msg)
 		}
 		r.setCondition(org, conditionTeamsSynced, metav1.ConditionFalse, "UnknownUnit", msg)
 		return ctrl.Result{}, nil
 	}
-	if len(problems) > 0 {
-		msg := strings.Join(problems, "; ")
-		if !meta.IsStatusConditionPresentAndEqual(org.Status.Conditions, conditionTeamsSynced, metav1.ConditionFalse) {
+	if len(report.missing) > 0 {
+		msg := strings.Join(slices.Concat(report.missing, report.invited), "; ")
+		if !teamsSyncedFalseWith(org, "MemberNotFound") {
 			r.warn(org, "MemberNotFound", "Sync", msg)
 		}
 		// Users aren't watched, so poll until the missing ones exist.
 		r.setCondition(org, conditionTeamsSynced, metav1.ConditionFalse, "MemberNotFound", msg)
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	if len(report.invited) > 0 {
+		// Not a warning: the forge is set to have people consent to joining
+		// an org, and reconcileMembers has recorded the invitations. Nothing
+		// can be watched for an acceptance, so poll for it.
+		r.setCondition(org, conditionTeamsSynced, metav1.ConditionFalse, "MembersInvited",
+			strings.Join(report.invited, "; "))
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	r.setCondition(org, conditionTeamsSynced, metav1.ConditionTrue, reasonSynced,
 		fmt.Sprintf("%d team(s) in sync", len(org.Spec.Teams)))
@@ -412,20 +428,20 @@ func (r *orgSync) listTeams(orgName string) ([]*g.Team, error) {
 // which were never in the spec, are left alone. status.teams records the
 // declared teams, so a team that already existed when the spec declared it
 // is managed from then on.
-// It returns a description of each problem that needs a change outside the
-// org to resolve (such as a member that doesn't exist yet); err is reserved
-// for failures worth retrying.
-func (r *orgSync) reconcileTeams(ctx context.Context, org *hyperv1.Org, mapped groupMappedTeams) ([]string, error) {
+// It reports what is waiting on something outside the org (a member that
+// doesn't exist yet, or one who hasn't accepted an invitation); err is
+// reserved for failures worth retrying.
+func (r *orgSync) reconcileTeams(ctx context.Context, org *hyperv1.Org, mapped groupMappedTeams) (teamReport, error) {
+	var report teamReport
 	teams, err := r.listTeams(org.GiteaName())
 	if err != nil {
-		return nil, err
+		return report, err
 	}
 	existing := make(map[string]*g.Team, len(teams))
 	for _, t := range teams {
 		existing[t.Name] = t
 	}
 
-	var problems []string
 	for i := range org.Spec.Teams {
 		team := &org.Spec.Teams[i]
 		if hasUnknownUnit(team) {
@@ -433,10 +449,10 @@ func (r *orgSync) reconcileTeams(ctx context.Context, org *hyperv1.Org, mapped g
 			continue
 		}
 		p, err := r.upsertTeam(ctx, org, team, existing[team.Name], effectiveMemberPolicy(team, mapped))
+		report.add(p)
 		if err != nil {
-			return problems, fmt.Errorf("team %q: %w", team.Name, err)
+			return report, fmt.Errorf("team %q: %w", team.Name, err)
 		}
-		problems = append(problems, p...)
 	}
 
 	declared := make(map[string]bool, len(org.Spec.Teams))
@@ -470,10 +486,7 @@ func (r *orgSync) reconcileTeams(ctx context.Context, org *hyperv1.Org, mapped g
 	}
 	slices.Sort(managed)
 	org.Status.Teams = managed
-	if deleteErr != nil {
-		return problems, deleteErr
-	}
-	return problems, nil
+	return report, deleteErr
 }
 
 func teamPermission(p string) g.AccessMode {
@@ -507,7 +520,7 @@ var teamUnits = []g.RepoUnitType{
 // upsertTeam creates or updates one team (existing is nil when it doesn't
 // exist yet) and reconciles its members.
 func (r *orgSync) upsertTeam(ctx context.Context, org *hyperv1.Org, team *hyperv1.Team, existing *g.Team,
-	policy hyperv1.TeamMemberPolicy) ([]string, error) {
+	policy hyperv1.TeamMemberPolicy) (teamReport, error) {
 	perm := teamPermission(team.Permission)
 	var id int64
 	switch {
@@ -522,7 +535,7 @@ func (r *orgSync) upsertTeam(ctx context.Context, org *hyperv1.Org, team *hyperv
 			UnitsMap:                unitsMapOption(team),
 		})
 		if err != nil {
-			return nil, err
+			return teamReport{}, err
 		}
 		id = t.ID
 		r.Recorder.Eventf(org, nil, corev1.EventTypeNormal, "TeamCreated", "Create", "created team %s", team.Name)
@@ -537,7 +550,7 @@ func (r *orgSync) upsertTeam(ctx context.Context, org *hyperv1.Org, team *hyperv
 			Units:                   teamUnits,
 			UnitsMap:                unitsMapOption(team),
 		}); err != nil {
-			return nil, err
+			return teamReport{}, err
 		}
 		r.Recorder.Eventf(org, nil, corev1.EventTypeNormal, "TeamUpdated", "Update", "updated team %s", team.Name)
 	default:
@@ -563,19 +576,42 @@ func (r *orgSync) listMembers(id int64) ([]*g.User, error) {
 	}
 }
 
+// teamReport is what applying the teams left undone, which the next
+// reconciles wait on rather than fail over.
+type teamReport struct {
+	// missing describes members that don't exist in the forge.
+	missing []string
+	// invited describes members the forge sent an invitation to instead of
+	// adding them, who join once they accept it.
+	invited []string
+}
+
+func (t *teamReport) add(o teamReport) {
+	t.missing = append(t.missing, o.missing...)
+	t.invited = append(t.invited, o.invited...)
+}
+
 // reconcileMembers applies the team's effective member policy: Exact makes
 // the members match the spec, Additive only adds, and Ignore leaves them
-// alone. Members
-// that don't exist in Gitea are returned as problems rather than errors.
+// alone. Members that don't exist in Gitea, and members Forgejo invited
+// rather than added, are reported rather than returned as errors.
+//
+// Forgejo's [service] ADD_MEMBERS_BY_INVITATIONS makes adding someone who
+// isn't yet in the org send them an invitation: the API answers 204 all
+// the same, and 409 while the invitation is pending. Each 204 is checked
+// against the team's members to tell the two apart. Forgejo has no API to
+// list or withdraw invitations, so one stays pending if the member is
+// dropped from the spec before accepting it.
 func (r *orgSync) reconcileMembers(ctx context.Context, org *hyperv1.Org, team *hyperv1.Team, id int64,
-	policy hyperv1.TeamMemberPolicy) ([]string, error) {
+	policy hyperv1.TeamMemberPolicy) (teamReport, error) {
 	logger := log.FromContext(ctx)
+	var report teamReport
 	if policy == hyperv1.TeamMembersIgnore {
-		return nil, nil
+		return report, nil
 	}
 	users, err := r.listMembers(id)
 	if err != nil {
-		return nil, err
+		return report, err
 	}
 	current := make(map[string]bool, len(users))
 	for _, u := range users {
@@ -586,27 +622,42 @@ func (r *orgSync) reconcileMembers(ctx context.Context, org *hyperv1.Org, team *
 		want[u] = true
 	}
 
-	var problems, added, removed []string
+	var added, removed, invited []string
+	pending := func(u string) {
+		report.invited = append(report.invited, fmt.Sprintf("team %q: user %q is invited and joins once they accept", team.Name, u))
+	}
 	for _, u := range team.Members {
 		if current[u] {
 			continue
 		}
 		resp, err := r.h.AddTeamMember(id, u)
-		if err != nil {
-			if resp != nil && resp.StatusCode == http.StatusNotFound {
-				problems = append(problems, fmt.Sprintf("team %q: user %q does not exist in Gitea", team.Name, u))
+		switch {
+		case err == nil:
+			member, err := r.isTeamMember(id, u)
+			if err != nil {
+				return report, fmt.Errorf("checking %q joined: %w", u, err)
+			}
+			if !member {
+				invited = append(invited, u)
+				pending(u)
 				continue
 			}
-			return problems, fmt.Errorf("adding %q: %w", u, err)
+			added = append(added, u)
+		case resp != nil && resp.StatusCode == http.StatusNotFound:
+			report.missing = append(report.missing, fmt.Sprintf("team %q: user %q does not exist in Gitea", team.Name, u))
+		case resp != nil && resp.StatusCode == http.StatusConflict:
+			// Forgejo's answer while an invitation is pending.
+			pending(u)
+		default:
+			return report, fmt.Errorf("adding %q: %w", u, err)
 		}
-		added = append(added, u)
 	}
 	for _, u := range users {
 		if want[u.UserName] || policy == hyperv1.TeamMembersAdditive {
 			continue
 		}
 		if _, err := r.h.RemoveTeamMember(id, u.UserName); err != nil {
-			return problems, fmt.Errorf("removing %q: %w", u.UserName, err)
+			return report, fmt.Errorf("removing %q: %w", u.UserName, err)
 		}
 		removed = append(removed, u.UserName)
 	}
@@ -615,7 +666,24 @@ func (r *orgSync) reconcileMembers(ctx context.Context, org *hyperv1.Org, team *
 		r.Recorder.Eventf(org, nil, corev1.EventTypeNormal, "MembersUpdated", "Update",
 			"team %s: added [%s], removed [%s]", team.Name, strings.Join(added, ", "), strings.Join(removed, ", "))
 	}
-	return problems, nil
+	if len(invited) > 0 {
+		logger.Info("invited team members", "team", team.Name, "invited", invited)
+		r.Recorder.Eventf(org, nil, corev1.EventTypeNormal, "MembersInvited", "Update",
+			"team %s: invited [%s], who join once they accept", team.Name, strings.Join(invited, ", "))
+	}
+	return report, nil
+}
+
+// isTeamMember reports whether user is a member of the team.
+func (r *orgSync) isTeamMember(id int64, user string) (bool, error) {
+	_, resp, err := r.h.GetTeamMember(id, user)
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // deleteOrg deletes the org from Gitea, treating an already-missing org as
