@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/events"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
@@ -121,7 +122,7 @@ var _ = Describe("Forge WAF", func() {
 		Expect(pod.Containers).To(HaveLen(3))
 		Expect(portNames(&pod.Containers[0])).To(Equal([]string{"ssh"}))
 		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Path).To(Equal("/upstream/healthz"))
-		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Port.String()).To(Equal(wafAdminPortName))
+		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Port).To(Equal(intstr.FromInt32(wafAdminPort)), "the admin port is the WAF container's, not the forge's")
 		Expect(pod.Containers[0].LivenessProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTP))
 		Expect(env(&pod.Containers[1])).To(HaveKeyWithValue("GITEA_URL", "http://localhost:3001"))
 

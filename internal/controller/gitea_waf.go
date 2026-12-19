@@ -366,8 +366,10 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 		}
 	}
 	forge.Ports = ports
+	// By number: the kubelet resolves a probe's named port among the
+	// probed container's own ports, and the admin port is the WAF's.
 	forge.LivenessProbe.HTTPGet = &corev1.HTTPGetAction{
-		Path: "/upstream/healthz", Port: intstr.FromString(wafAdminPortName), Scheme: corev1.URISchemeHTTP,
+		Path: "/upstream/healthz", Port: intstr.FromInt32(wafAdminPort), Scheme: corev1.URISchemeHTTP,
 	}
 	anvil := containerNamed(pod.Containers, anvilContainer)
 	anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_URL", Value: fmt.Sprintf("http://localhost:%d", wafForgePort)})
