@@ -333,6 +333,19 @@ func hasUnknownUnit(team *hyperv1.Team) bool {
 	return false
 }
 
+// unitsOption returns the units a team's request lists: every unit, at
+// the team's permission, unless the team has a unitsMap or is an admin or
+// owner team. Gitea 28 refuses a request with both units and units_map, and
+// turns units into per-unit access even for an admin team, which then loses
+// its team-wide admin access. Gitea 1.27 and Forgejo ignore units for admin
+// teams, and need units or units_map for the rest.
+func unitsOption(team *hyperv1.Team, perm g.AccessMode) []g.RepoUnitType {
+	if len(team.UnitsMap) > 0 || perm == g.AccessModeAdmin || perm == g.AccessModeOwner {
+		return nil
+	}
+	return teamUnits
+}
+
 // unitsMapOption converts a team's unitsMap to the form the API takes.
 func unitsMapOption(team *hyperv1.Team) map[string]string {
 	if len(team.UnitsMap) == 0 {
@@ -518,7 +531,7 @@ func (r *orgSync) upsertTeam(ctx context.Context, org *hyperv1.Org, team *hyperv
 			CanCreateOrgRepo:        team.CreateOrgRepo,
 			IncludesAllRepositories: team.IncludeAllRepos,
 			Permission:              perm,
-			Units:                   teamUnits,
+			Units:                   unitsOption(team, perm),
 			UnitsMap:                unitsMapOption(team),
 		})
 		if err != nil {
@@ -534,7 +547,7 @@ func (r *orgSync) upsertTeam(ctx context.Context, org *hyperv1.Org, team *hyperv
 			CanCreateOrgRepo:        &team.CreateOrgRepo,
 			IncludesAllRepositories: &team.IncludeAllRepos,
 			Permission:              perm,
-			Units:                   teamUnits,
+			Units:                   unitsOption(team, perm),
 			UnitsMap:                unitsMapOption(team),
 		}); err != nil {
 			return nil, err

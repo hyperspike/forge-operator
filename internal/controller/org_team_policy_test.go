@@ -120,6 +120,16 @@ var _ = Describe("Team member policy and units", func() {
 		w := f.writes()
 		Expect(w[0].route).To(Equal(createTm))
 		Expect(w[0].body).To(HaveKeyWithValue("units_map", map[string]any{unitCode: teamWrite, unitWiki: teamRead}))
+		// Gitea 28 refuses units alongside units_map.
+		Expect(w[0].body["units"]).To(BeNil())
+	})
+
+	It("lists units only for a team without unitsMap that isn't admin", func() {
+		Expect(unitsOption(&hyperspikeiov1.Team{}, g.AccessModeWrite)).To(Equal(teamUnits))
+		Expect(unitsOption(&hyperspikeiov1.Team{UnitsMap: map[string]hyperspikeiov1.TeamUnitAccess{unitCode: teamRead}}, g.AccessModeWrite)).To(BeEmpty())
+		// Gitea 28 would make an admin team with units a per-unit one.
+		Expect(unitsOption(&hyperspikeiov1.Team{}, g.AccessModeAdmin)).To(BeEmpty())
+		Expect(unitsOption(&hyperspikeiov1.Team{}, g.AccessModeOwner)).To(BeEmpty())
 	})
 
 	It("edits a team whose per-unit access drifted, and leaves a matching one alone", func() {
