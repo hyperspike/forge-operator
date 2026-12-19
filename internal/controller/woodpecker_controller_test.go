@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -379,6 +380,42 @@ var _ = Describe("Woodpecker", func() {
 		Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &gwv1.HTTPRoute{}))).To(BeTrue())
 		Expect(meta.FindStatusCondition(wp.Status.Conditions, conditionGatewayReady)).To(BeNil())
+	})
+
+	It("says which CRD spec.gateway is missing", func() {
+		wp := newWoodpecker(hyperspikeiov1.WoodpeckerSpec{URL: testWoodpeckerURL, Instance: instance,
+			Gateway: &hyperspikeiov1.WoodpeckerGateway{ParentRefs: []gwv1.ParentReference{{Name: "gw"}},
+				Certificate: &hyperspikeiov1.CertificateIssuerSpec{}}})
+		Expect(k8sClient.Create(ctx, wp)).To(Succeed())
+		DeferCleanup(func() {
+			cleanup(ctx, &gwv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+			cleanup(ctx, &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-gateway-tls", Namespace: DEFAULT}})
+		})
+		git := &hyperspikeiov1.Forge{}
+		for gk, msg := range map[schema.GroupKind]string{
+			gatewayV1.WithKind("HTTPRoute").GroupKind():       "HTTPRoute CRD",
+			certManagerV1.WithKind("Certificate").GroupKind(): "cert-manager's Certificate CRD",
+		} {
+			mapper := hidingMapper{RESTMapper: k8sClient.RESTMapper(), hidden: gk}
+			r := reconciler()
+			r.Client = mappedClient{Client: k8sClient, mapper: mapper}
+			Expect(r.upsertWoodpeckerGateway(ctx, wp, git)).To(Succeed())
+			c := meta.FindStatusCondition(wp.Status.Conditions, conditionGatewayReady)
+			Expect(c).NotTo(BeNil(), gk.String())
+			Expect(c.Status).To(Equal(metav1.ConditionFalse), gk.String())
+			Expect(c.Reason).To(Equal(reasonGatewayAPIMissing), gk.String())
+			Expect(c.Message).To(ContainSubstring(msg), gk.String())
+		}
+	})
+
+	It("requests an IP SAN, not a DNS name, for a url on an IP address", func() {
+		git := &hyperspikeiov1.Forge{}
+		spec := publicCertificateSpec(git, &hyperspikeiov1.CertificateIssuerSpec{}, "10.0.0.1", "s")
+		Expect(spec.IPAddresses).To(ConsistOf("10.0.0.1"))
+		Expect(spec.DNSNames).To(BeEmpty())
+		spec = publicCertificateSpec(git, &hyperspikeiov1.CertificateIssuerSpec{}, "ci.example.com", "s")
+		Expect(spec.DNSNames).To(ConsistOf("ci.example.com"))
+		Expect(spec.IPAddresses).To(BeEmpty())
 	})
 
 	It("rejects a grpc spec without exactly one of ingress and gateway, or on url's host", func() {

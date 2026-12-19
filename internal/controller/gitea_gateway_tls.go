@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -65,8 +66,9 @@ func giteaGatewayCertificateSpec(gitea *hyperv1.Forge) certv1.CertificateSpec {
 	return publicCertificateSpec(gitea, gitea.Spec.Gateway.Certificate, gitea.Spec.Gateway.Host, gatewayCertName(gitea))
 }
 
-// publicCertificateSpec is the spec of a Certificate for host from the
-// issuer c names, defaulting to spec.certIssuer, written to secret.
+// publicCertificateSpec is the spec of a Certificate for host, a DNS name
+// or an IP address, from the issuer c names, defaulting to
+// spec.certIssuer, written to secret.
 func publicCertificateSpec(gitea *hyperv1.Forge, c *hyperv1.CertificateIssuerSpec, host, secret string) certv1.CertificateSpec {
 	issuer, kind := c.Issuer, c.IssuerKind
 	if issuer == "" {
@@ -78,11 +80,18 @@ func publicCertificateSpec(gitea *hyperv1.Forge, c *hyperv1.CertificateIssuerSpe
 	if kind == "" {
 		kind = "ClusterIssuer"
 	}
-	return certv1.CertificateSpec{
+	spec := certv1.CertificateSpec{
 		SecretName: secret,
-		DNSNames:   []string{host},
 		IssuerRef:  cmetav1.IssuerReference{Name: issuer, Kind: kind},
 	}
+	// A client connecting to an IP address checks the certificate's IP
+	// SANs, never its DNS names.
+	if net.ParseIP(host) != nil {
+		spec.IPAddresses = []string{host}
+	} else {
+		spec.DNSNames = []string{host}
+	}
+	return spec
 }
 
 // giteaReferenceGrantSpec lets the parentRefs' Gateways outside Gitea's
