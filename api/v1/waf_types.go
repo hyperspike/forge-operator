@@ -140,8 +140,11 @@ type WAFSpec struct {
 
 	// trustedProxies are the addresses or CIDRs, such as the ingress
 	// controller's pods, whose X-Forwarded-For the WAF believes for the
-	// client's address in its rules and audit log. Defaults to none: the
-	// client is the connection's peer.
+	// client's address in its rules and audit log, and whose X-Real-IP it
+	// passes on to the forge and Anubis; from any other peer it replaces
+	// X-Real-IP with the peer. Defaults to none in Sidecar placement, so
+	// the client is the connection's peer. Deployment placement trusts
+	// podCIDR as well.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
 	// +kubebuilder:validation:items:XValidation:rule="isIP(self) || isCIDR(self)",message="must be an IP address or a CIDR"

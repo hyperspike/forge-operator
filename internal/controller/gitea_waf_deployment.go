@@ -130,7 +130,12 @@ func wafDeploymentPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.Po
 		}
 	}
 	pod := corev1.PodSpec{
-		Containers: []corev1.Container{wafContainerFor(gitea, args, mounts)},
+		// Its NetworkPolicy admits only ingressFrom, normally the ingress
+		// controller's pods: trusting the pod CIDR keeps the X-Real-IP
+		// they set, which Anubis reads, rather than replacing it with the
+		// controller's address. A host-network controller connects from
+		// a node address, which trustedProxies can add.
+		Containers: []corev1.Container{wafContainerFor(gitea, args, mounts, gitea.Spec.WAF.PodCIDR)},
 		Volumes:    vols,
 		// The WAF needs neither the Kubernetes API nor other Services'
 		// addresses.

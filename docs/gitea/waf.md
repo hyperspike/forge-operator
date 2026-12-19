@@ -186,6 +186,15 @@ and match on the real client, list the ingress controller's pods in
     trustedProxies: ["10.244.0.0/16"]
 ```
 
+The WAF also passes on `X-Real-IP`, which the forge and Anubis read before
+`X-Forwarded-For`, only from a trusted proxy. From any other peer it
+replaces `X-Real-IP` with the peer's address, so a client can't name its
+own. In Sidecar placement, list the ingress controller (and Anubis's pods,
+with bot protection) in `trustedProxies` for the forge to log the client.
+Deployment placement trusts `podCIDR` already, where the ingress
+controller's pods connect from. A controller on the host network connects
+from a node's address; add the node CIDR to `trustedProxies` then.
+
 ## Writing an exclusion
 
 Rules come from ConfigMap keys listed in `rulesFrom`. A `BeforeCRS` entry
@@ -309,6 +318,6 @@ it, and with `spec.prometheus` also `metricsFrom`.
 | `paranoiaLevel` | `1` | CRS's paranoia level, 1 to 4. The plugin is tested at 1 and 2 |
 | `inboundAnomalyThreshold` | `5` | The score that blocks; one critical match scores 5 |
 | `rulesFrom` | | Up to 16 `{name, key, stage}`; `stage` is `BeforeCRS` or `AfterCRS` |
-| `trustedProxies` | none | CIDRs whose `X-Forwarded-For` names the client |
+| `trustedProxies` | none; `podCIDR` in Deployment placement | Addresses or CIDRs whose `X-Forwarded-For` and `X-Real-IP` name the client |
 | `image` | `ghcr.io/hyperspike/forge-waf:<operator version>` | |
 | `resources` | | Each WAF container's requests and limits. Bodies up to 128 KiB are buffered in memory, larger ones up to 13 MiB in `/tmp` |
