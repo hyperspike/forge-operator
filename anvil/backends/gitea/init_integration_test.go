@@ -31,7 +31,7 @@ import (
 
 // defaultImage is the rootless variant of the Gitea CRD's default image.
 // GITEA_IMAGE overrides it.
-const defaultImage = "gitea/gitea:1.27.3-rootless"
+const defaultImage = "gitea/gitea:28.5.0-rootless"
 
 // TestEnsureAdmin runs the configure init container's work against a
 // database the forge image migrated: it creates the admin, then on a later
