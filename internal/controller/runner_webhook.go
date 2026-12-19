@@ -33,6 +33,7 @@ import (
 
 	g "code.gitea.io/sdk/gitea"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -290,20 +291,53 @@ func WebhookHost(url string) (string, error) {
 	return host, nil
 }
 
-// WebhookAddrs resolves host to the addresses the forges dial for the
-// runner webhook. Gitea 28 admits a webhook to a private address, such as
-// the webhook Service's ClusterIP, only through an IP entry in its allow
-// list: the host name alone isn't enough. A host that is already an IP is
-// returned as it is.
-func WebhookAddrs(ctx context.Context, host string) ([]string, error) {
+// WebhookService returns the Service a runner webhook host names, in the
+// form <name>.<namespace>.svc, with or without the cluster domain after it.
+func WebhookService(host string) (types.NamespacedName, bool) {
+	parts := strings.Split(strings.TrimSuffix(host, "."), ".")
+	if len(parts) < 3 || parts[2] != "svc" || parts[0] == "" || parts[1] == "" {
+		return types.NamespacedName{}, false
+	}
+	return types.NamespacedName{Name: parts[0], Namespace: parts[1]}, true
+}
+
+// webhookAddrs returns the addresses the forges dial for the runner
+// webhook. Gitea 28 admits a webhook to a private address, such as the
+// webhook Service's ClusterIP, only through an IP entry in its allow list:
+// the host name alone isn't enough. A host that is an IP is that address.
+// A host naming a Service gives the Service's ClusterIPs, read on each
+// reconcile from the cache and watched (see SetupWithManager), so a
+// recreated Service's new address reaches the forges without a restart.
+// Any other host is taken to be public, which needs no IP entry. A missing
+// or headless Service gives none: Gitea 28 then refuses deliveries, and
+// Ephemeral Runners fall back to polling the queue.
+func (r *ForgeReconciler) webhookAddrs(ctx context.Context) ([]string, error) {
+	host := r.WebhookAllowedHost
 	if ip := net.ParseIP(host); ip != nil {
 		return []string{ip.String()}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("unable to resolve the runner webhook host %s: %w", host, err)
+	key, ok := WebhookService(host)
+	if !ok {
+		return nil, nil
+	}
+	svc := &corev1.Service{}
+	if err := r.Get(ctx, key, svc); err != nil {
+		if apierrors.IsNotFound(err) {
+			log.FromContext(ctx).Info("the runner webhook Service doesn't exist; Gitea 28 and later will refuse deliveries to it",
+				"service", key.String())
+			return nil, nil
+		}
+		return nil, err
+	}
+	ips := svc.Spec.ClusterIPs
+	if len(ips) == 0 && svc.Spec.ClusterIP != "" {
+		ips = []string{svc.Spec.ClusterIP}
+	}
+	var addrs []string
+	for _, ip := range ips {
+		if net.ParseIP(ip) != nil {
+			addrs = append(addrs, ip)
+		}
 	}
 	slices.Sort(addrs)
 	return addrs, nil
@@ -314,6 +348,9 @@ func WebhookAddrs(ctx context.Context, host string) ([]string, error) {
 // [security], and requires an IP entry for private targets.
 var minGiteaEgressPolicy = forgeVersion{28, 0, 0}
 
+// securitySection is app.ini's [security].
+const securitySection = "security"
+
 // webhookAllowConfig returns the app.ini section and its lines that admit
 // the runner webhook. Forgejo and Gitea before 28 keep "external" and the
 // host in [webhook]. Gitea 28 and later get the host and its addresses in
@@ -321,19 +358,20 @@ var minGiteaEgressPolicy = forgeVersion{28, 0, 0}
 // names no release (latest) gets [webhook] with both the host and its
 // addresses, which either kind of Gitea accepts: the choice goes by the tag
 // alone, so the config doesn't change when the forge's API later reports
-// its version, and the pod doesn't roll for it.
-func webhookAllowConfig(gitea *hyperv1.Forge, host string, addrs []string) (section, lines string) {
+// its version, and the pod doesn't roll for it. addrs is called only when
+// the addresses are written.
+func webhookAllowConfig(gitea *hyperv1.Forge, host string, addrs func() ([]string, error)) (section, lines string, err error) {
 	img := forgeImage(gitea)
-	if isForgejo(img) {
-		return "webhook", "ALLOWED_HOST_LIST=external," + host
-	}
 	v, ok := imageVersion(img)
-	switch {
-	case ok && v.less(minGiteaEgressPolicy):
-		return "webhook", "ALLOWED_HOST_LIST=external," + host
-	case ok:
-		return "security", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{host}, addrs...), ",") + "\nEGRESS_MODE=lax"
-	default:
-		return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external", host}, addrs...), ",")
+	if isForgejo(img) || ok && v.less(minGiteaEgressPolicy) {
+		return "webhook", "ALLOWED_HOST_LIST=external," + host, nil
 	}
+	ips, err := addrs()
+	if err != nil {
+		return "", "", err
+	}
+	if ok {
+		return securitySection, "ALLOWED_HOST_LIST=" + strings.Join(append([]string{host}, ips...), ",") + "\nEGRESS_MODE=lax", nil
+	}
+	return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external", host}, ips...), ","), nil
 }

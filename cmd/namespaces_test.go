@@ -38,3 +38,29 @@ func TestCacheNamespaces(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerWebhookHost(t *testing.T) {
+	const svcURL = "http://forge-operator-runner-webhook.forge-operator-system.svc:9444"
+	ns := cacheNamespaces("git")
+	host, err := runnerWebhookHost(svcURL, ns)
+	if err != nil || host != "forge-operator-runner-webhook.forge-operator-system.svc" {
+		t.Fatalf("got %q, %v", host, err)
+	}
+	if _, ok := ns["forge-operator-system"]; !ok {
+		t.Fatalf("the webhook Service's namespace isn't cached: %v", ns)
+	}
+	// Watching every namespace already covers it.
+	if _, err := runnerWebhookHost(svcURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	ns = cacheNamespaces("git")
+	if _, err := runnerWebhookHost("https://hooks.example.com", ns); err != nil || len(ns) != 2 {
+		t.Fatalf("a public host changed the cache: %v, %v", ns, err)
+	}
+	if host, err := runnerWebhookHost("", ns); host != "" || err != nil {
+		t.Fatalf("got %q, %v without a URL", host, err)
+	}
+	if _, err := runnerWebhookHost("hooks.example.com", ns); err == nil {
+		t.Fatal("a URL without a scheme was accepted")
+	}
+}

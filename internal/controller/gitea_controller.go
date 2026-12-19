@@ -50,8 +50,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hclient "hyperspike.io/forge-operator/internal/client"
 
@@ -137,9 +139,6 @@ type ForgeReconciler struct {
 	// Gitea's webhook allowlist ("external" by default) has to admit for
 	// in-cluster deliveries. Empty when the webhook is disabled.
 	WebhookAllowedHost string
-	// WebhookAllowedAddrs are the addresses WebhookAllowedHost resolves
-	// to: Gitea 28 admits a private target only through an IP entry.
-	WebhookAllowedAddrs []string
 	// Clock tells the time for key rotation. Nil means the real clock.
 	Clock clock.PassiveClock
 	// APIReader reads what mustn't come from a stale cache: the
@@ -427,7 +426,12 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		inlineConfig[signingSection] = signingSvc(gitea, signing)
 	}
 	if r.WebhookAllowedHost != "" {
-		section, lines := webhookAllowConfig(gitea, r.WebhookAllowedHost, r.WebhookAllowedAddrs)
+		section, lines, err := webhookAllowConfig(gitea, r.WebhookAllowedHost, func() ([]string, error) {
+			return r.webhookAddrs(ctx)
+		})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		if existing := inlineConfig[section]; existing != "" {
 			lines = existing + "\n" + lines
 		}
@@ -2793,6 +2797,14 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// the BackendTLSPolicy uses, and the Gateway listener's.
 		b = b.Owns(&certv1.Certificate{})
 	}
+	// Gitea 28 admits the runner webhook by its Service's ClusterIP, so a
+	// change to that Service re-renders every forge's config.
+	if key, ok := WebhookService(r.WebhookAllowedHost); ok {
+		b = b.Watches(&corev1.Service{}, r.allForges(),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+				return o.GetName() == key.Name && o.GetNamespace() == key.Namespace
+			})))
+	}
 	return b.Owns(&appsv1.StatefulSet{}).
 		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
@@ -2801,4 +2813,20 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&hyperv1.Gitea{}, sameName(), builder.WithPredicates(giteaCreatedOrDeleted)).
 		For(&hyperv1.Forge{}).
 		Complete(r)
+}
+
+// allForges enqueues every Forge.
+func (r *ForgeReconciler) allForges() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		forges := &hyperv1.ForgeList{}
+		if err := r.List(ctx, forges); err != nil {
+			log.FromContext(ctx).Error(err, "unable to list Forges for the runner webhook Service")
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(forges.Items))
+		for i := range forges.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&forges.Items[i])})
+		}
+		return reqs
+	})
 }
