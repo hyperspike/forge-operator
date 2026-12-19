@@ -548,16 +548,18 @@ func addWAFSidecar(gitea *hyperv1.Forge, pod *corev1.PodSpec) {
 }
 
 // wafContainerFor is the WAF's container, serving the http port in front
-// of the upstream args name, with the rule set and /tmp mounted.
-func wafContainerFor(gitea *hyperv1.Forge, args []string, mounts []corev1.VolumeMount) corev1.Container {
+// of the upstream args name, with the rule set and /tmp mounted. It trusts
+// X-Forwarded-For and X-Real-IP from trusted, ahead of
+// spec.waf.trustedProxies.
+func wafContainerFor(gitea *hyperv1.Forge, args []string, mounts []corev1.VolumeMount, trusted ...string) corev1.Container {
 	spec := gitea.Spec.WAF
 	args = append([]string{
 		fmt.Sprintf("--listen=:%d", wafPort),
 		fmt.Sprintf("--admin-listen=:%d", wafAdminPort),
 		"--rules-dir=" + wafRulesDir,
 	}, args...)
-	if len(spec.TrustedProxies) > 0 {
-		args = append(args, "--trusted-proxies="+strings.Join(spec.TrustedProxies, ","))
+	if trusted = append(trusted, spec.TrustedProxies...); len(trusted) > 0 {
+		args = append(args, "--trusted-proxies="+strings.Join(trusted, ","))
 	}
 	mounts = append([]corev1.VolumeMount{
 		{Name: wafRulesVolume, MountPath: wafRulesDir, ReadOnly: true},

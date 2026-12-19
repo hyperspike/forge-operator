@@ -242,6 +242,7 @@ var _ = Describe("Forge WAF", func() {
 			Expect(pod.Spec.Containers).To(HaveLen(1))
 			w := pod.Spec.Containers[0]
 			Expect(w.Args).To(ContainElement("--upstream=http://waf-dep-pod.default.svc"))
+			Expect(w.Args).To(ContainElement("--trusted-proxies=10.244.0.0/16"), "keeps the ingress controller's X-Real-IP")
 			Expect(*pod.Spec.AutomountServiceAccountToken).To(BeFalse())
 			Expect(pod.Spec.TopologySpreadConstraints).To(HaveLen(1))
 
