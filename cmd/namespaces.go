@@ -50,3 +50,16 @@ func runnerWebhookHost(url string, namespaces map[string]cache.Config) (string, 
 	}
 	return host, nil
 }
+
+// watchedNamespaces are the names in a restricted cache's namespaces, or
+// nil for a cache that watches every namespace.
+func watchedNamespaces(namespaces map[string]cache.Config) map[string]bool {
+	if namespaces == nil {
+		return nil
+	}
+	out := make(map[string]bool, len(namespaces))
+	for ns := range namespaces {
+		out[ns] = true
+	}
+	return out
+}

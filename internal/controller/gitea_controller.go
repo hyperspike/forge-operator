@@ -139,6 +139,9 @@ type ForgeReconciler struct {
 	// Gitea's webhook allowlist ("external" by default) has to admit for
 	// in-cluster deliveries. Empty when the webhook is disabled.
 	WebhookAllowedHost string
+	// CacheNamespaces are the namespaces the manager's cache watches, nil
+	// when it watches every one: a webhook Service elsewhere can't be read.
+	CacheNamespaces map[string]bool
 	// Clock tells the time for key rotation. Nil means the real clock.
 	Clock clock.PassiveClock
 	// APIReader reads what mustn't come from a stale cache: the
@@ -445,9 +448,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if signing != nil {
 		inlineConfig[signingSection] = signingSvc(gitea, signing)
 	}
-	if r.WebhookAllowedHost != "" {
-		section, lines, err := webhookAllowConfig(gitea, r.WebhookAllowedHost, func() ([]string, error) {
-			return r.webhookAddrs(ctx)
+	if hosts := r.webhookHosts(gitea); len(hosts) > 0 {
+		section, lines, err := webhookAllowConfig(gitea, hosts, func(host string) ([]string, error) {
+			return r.webhookAddrs(ctx, host)
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -2870,14 +2873,15 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// the BackendTLSPolicy uses, and the Gateway listener's.
 		b = b.Owns(&certv1.Certificate{})
 	}
-	// Gitea 28 admits the runner webhook by its Service's ClusterIP, so a
-	// change to that Service re-renders every forge's config.
-	if key, ok := WebhookService(r.WebhookAllowedHost); ok {
-		b = b.Watches(&corev1.Service{}, r.allForges(),
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
-				return o.GetName() == key.Name && o.GetNamespace() == key.Namespace
-			})))
+	// Gitea 28 admits a webhook by its Service's ClusterIP, so a change to
+	// the runner webhook's Service re-renders every forge's config, and a
+	// change to one a spec.webhookHosts names, the config of the Forges
+	// that name it.
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &hyperv1.Forge{}, webhookServicesField,
+		webhookServices); err != nil {
+		return err
 	}
+	b = b.Watches(&corev1.Service{}, r.webhookServiceForges())
 	return b.Owns(&appsv1.StatefulSet{}).
 		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
@@ -2888,12 +2892,23 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// allForges enqueues every Forge.
-func (r *ForgeReconciler) allForges() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+// webhookServicesField indexes Forges by the Services their
+// spec.webhookHosts name, as <namespace>/<name>.
+const webhookServicesField = ".spec.webhookHosts.services"
+
+// webhookServiceForges enqueues every Forge for a change to the runner
+// webhook's Service, and the Forges whose spec.webhookHosts name any other
+// Service that changes.
+func (r *ForgeReconciler) webhookServiceForges() handler.EventHandler {
+	runner, isRunner := WebhookService(r.WebhookAllowedHost)
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, svc client.Object) []reconcile.Request {
+		key := client.ObjectKeyFromObject(svc)
+		if isRunner && key == runner {
+			return r.forgeRequests(ctx)
+		}
 		forges := &hyperv1.ForgeList{}
-		if err := r.List(ctx, forges); err != nil {
-			log.FromContext(ctx).Error(err, "unable to list Forges for the runner webhook Service")
+		if err := r.List(ctx, forges, client.MatchingFields{webhookServicesField: key.String()}); err != nil {
+			log.FromContext(ctx).Error(err, "unable to list the Forges whose webhooks reach a Service", "service", key.String())
 			return nil
 		}
 		reqs := make([]reconcile.Request, 0, len(forges.Items))
@@ -2902,4 +2917,18 @@ func (r *ForgeReconciler) allForges() handler.EventHandler {
 		}
 		return reqs
 	})
+}
+
+// forgeRequests are requests for every Forge.
+func (r *ForgeReconciler) forgeRequests(ctx context.Context) []reconcile.Request {
+	forges := &hyperv1.ForgeList{}
+	if err := r.List(ctx, forges); err != nil {
+		log.FromContext(ctx).Error(err, "unable to list Forges")
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(forges.Items))
+	for i := range forges.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&forges.Items[i])})
+	}
+	return reqs
 }

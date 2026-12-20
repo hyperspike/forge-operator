@@ -115,32 +115,49 @@ var _ = Describe("Runner webhook", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, svc) })
 		Expect(svc.Spec.ClusterIP).NotTo(BeEmpty())
 
-		r := &ForgeReconciler{Client: k8sClient, WebhookAllowedHost: "runner-hook." + DEFAULT + ".svc"}
-		Expect(r.webhookAddrs(ctx)).To(Equal([]string{svc.Spec.ClusterIP}))
+		host := "runner-hook." + DEFAULT + ".svc"
+		r := &ForgeReconciler{Client: k8sClient}
+		Expect(r.webhookAddrs(ctx, host)).To(Equal([]string{svc.Spec.ClusterIP}))
+
+		// A namespace the operator doesn't watch can't be read.
+		r.CacheNamespaces = map[string]bool{"elsewhere": true}
+		Expect(r.webhookAddrs(ctx, host)).To(BeEmpty())
+		r.CacheNamespaces = map[string]bool{DEFAULT: true}
+		Expect(r.webhookAddrs(ctx, host)).To(Equal([]string{svc.Spec.ClusterIP}))
 
 		// A recreated Service's new address is picked up without a restart.
 		Expect(k8sClient.Delete(ctx, svc)).To(Succeed())
-		Expect(r.webhookAddrs(ctx)).To(BeEmpty())
+		Expect(r.webhookAddrs(ctx, host)).To(BeEmpty())
 
-		r.WebhookAllowedHost = "10.96.12.4"
-		Expect(r.webhookAddrs(ctx)).To(Equal([]string{"10.96.12.4"}))
-		r.WebhookAllowedHost = "hooks.example.com"
-		Expect(r.webhookAddrs(ctx)).To(BeEmpty())
+		Expect(r.webhookAddrs(ctx, "10.96.12.4")).To(Equal([]string{"10.96.12.4"}))
+		Expect(r.webhookAddrs(ctx, "hooks.example.com")).To(BeEmpty())
+	})
+
+	It("allows the runner webhook's host and spec.webhookHosts, once each", func() {
+		const argo, hook, public = "argocd-server.argocd.svc", "hook.ops.svc", "hooks.example.com"
+		gitea := &hyperspikeiov1.Forge{Spec: hyperspikeiov1.ForgeSpec{WebhookHosts: []string{argo, hook, public}}}
+		r := &ForgeReconciler{WebhookAllowedHost: hook}
+		Expect(r.webhookHosts(gitea)).To(Equal([]string{hook, argo, public}))
+		Expect((&ForgeReconciler{}).webhookHosts(&hyperspikeiov1.Forge{})).To(BeEmpty())
+		Expect(webhookServices(gitea)).To(Equal([]string{"argocd/argocd-server", "ops/hook"}))
 	})
 
 	It("admits the webhook the way each forge release reads its allow list", func() {
-		const host = "hook.ops.svc"
+		const hook, argo = "hook.ops.svc", "argocd-server.argocd.svc"
+		hosts := []string{hook, argo, "hooks.example.com"}
+		ips := map[string][]string{hook: {"10.96.12.4"}, argo: {"10.96.0.20"}}
+		all := strings.Join(hosts, ",")
 		for img, want := range map[string][2]string{
-			"gitea/gitea:1.27.3":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
-			"gitea/gitea:28.5.0":                  {securitySection, "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
-			"gitea/gitea:28":                      {securitySection, "ALLOWED_HOST_LIST=hook.ops.svc,10.96.12.4\nEGRESS_MODE=lax"},
-			"gitea/gitea:latest":                  {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc,10.96.12.4"},
-			"codeberg.org/forgejo/forgejo:17.0.4": {"webhook", "ALLOWED_HOST_LIST=external,hook.ops.svc"},
+			"gitea/gitea:1.27.3":                  {"webhook", "ALLOWED_HOST_LIST=external," + all},
+			"gitea/gitea:28.5.0":                  {securitySection, "ALLOWED_HOST_LIST=" + all + ",10.96.12.4,10.96.0.20\nEGRESS_MODE=lax"},
+			"gitea/gitea:28":                      {securitySection, "ALLOWED_HOST_LIST=" + all + ",10.96.12.4,10.96.0.20\nEGRESS_MODE=lax"},
+			"gitea/gitea:latest":                  {"webhook", "ALLOWED_HOST_LIST=external," + all + ",10.96.12.4,10.96.0.20"},
+			"codeberg.org/forgejo/forgejo:17.0.4": {"webhook", "ALLOWED_HOST_LIST=external," + all},
 		} {
 			looked := false
-			addrs := func() ([]string, error) { looked = true; return []string{"10.96.12.4"}, nil }
+			addrs := func(h string) ([]string, error) { looked = true; return ips[h], nil }
 			gitea := &hyperspikeiov1.Forge{Spec: hyperspikeiov1.ForgeSpec{Image: img}}
-			section, lines, err := webhookAllowConfig(gitea, host, addrs)
+			section, lines, err := webhookAllowConfig(gitea, hosts, addrs)
 			Expect(err).NotTo(HaveOccurred())
 			Expect([2]string{section, lines}).To(Equal(want), img)
 			// Forges that take a host name alone don't need the Service read.

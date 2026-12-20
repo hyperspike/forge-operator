@@ -301,18 +301,18 @@ func WebhookService(host string) (types.NamespacedName, bool) {
 	return types.NamespacedName{Name: parts[0], Namespace: parts[1]}, true
 }
 
-// webhookAddrs returns the addresses the forges dial for the runner
-// webhook. Gitea 28 admits a webhook to a private address, such as the
-// webhook Service's ClusterIP, only through an IP entry in its allow list:
-// the host name alone isn't enough. A host that is an IP is that address.
-// A host naming a Service gives the Service's ClusterIPs, read on each
-// reconcile from the cache and watched (see SetupWithManager), so a
-// recreated Service's new address reaches the forges without a restart.
-// Any other host is taken to be public, which needs no IP entry. A missing
-// or headless Service gives none: Gitea 28 then refuses deliveries, and
-// Ephemeral Runners fall back to polling the queue.
-func (r *ForgeReconciler) webhookAddrs(ctx context.Context) ([]string, error) {
-	host := r.WebhookAllowedHost
+// webhookAddrs returns the addresses a forge dials for a webhook to host.
+// Gitea 28 admits a webhook to a private address, such as a Service's
+// ClusterIP, only through an IP entry in its allow list: the host name
+// alone isn't enough. A host that is an IP is that address. A host naming
+// a Service gives the Service's ClusterIPs, read on each reconcile from the
+// cache and watched (see SetupWithManager), so a recreated Service's new
+// address reaches the forges without a restart. Any other host is taken to
+// be public, which needs no IP entry. A missing or headless Service, or
+// one in a namespace the operator doesn't watch, gives none: Gitea 28 then
+// refuses deliveries to it, and Ephemeral Runners fall back to polling the
+// queue.
+func (r *ForgeReconciler) webhookAddrs(ctx context.Context, host string) ([]string, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		return []string{ip.String()}, nil
 	}
@@ -320,10 +320,15 @@ func (r *ForgeReconciler) webhookAddrs(ctx context.Context) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
+	if r.CacheNamespaces != nil && !r.CacheNamespaces[key.Namespace] {
+		log.FromContext(ctx).Info("the webhook Service is in a namespace the operator doesn't watch; Gitea 28 and later will refuse deliveries to it",
+			"service", key.String())
+		return nil, nil
+	}
 	svc := &corev1.Service{}
 	if err := r.Get(ctx, key, svc); err != nil {
 		if apierrors.IsNotFound(err) {
-			log.FromContext(ctx).Info("the runner webhook Service doesn't exist; Gitea 28 and later will refuse deliveries to it",
+			log.FromContext(ctx).Info("the webhook Service doesn't exist; Gitea 28 and later will refuse deliveries to it",
 				"service", key.String())
 			return nil, nil
 		}
@@ -351,27 +356,67 @@ var minGiteaEgressPolicy = forgeVersion{28, 0, 0}
 // securitySection is app.ini's [security].
 const securitySection = "security"
 
+// webhookHosts are the hosts gitea's webhooks must be allowed to deliver
+// to: the operator's runner webhook host, then spec.webhookHosts, without
+// repeats.
+func (r *ForgeReconciler) webhookHosts(gitea *hyperv1.Forge) []string {
+	var hosts []string
+	if r.WebhookAllowedHost != "" {
+		hosts = append(hosts, r.WebhookAllowedHost)
+	}
+	for _, h := range gitea.Spec.WebhookHosts {
+		if !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+// webhookServices are the Services gitea's spec.webhookHosts name, as
+// <namespace>/<name>, for the index the Service watch looks Forges up by.
+func webhookServices(obj client.Object) []string {
+	gitea, ok := obj.(*hyperv1.Forge)
+	if !ok {
+		return nil
+	}
+	var keys []string
+	for _, h := range gitea.Spec.WebhookHosts {
+		if key, ok := WebhookService(h); ok {
+			keys = append(keys, key.String())
+		}
+	}
+	return keys
+}
+
 // webhookAllowConfig returns the app.ini section and its lines that admit
-// the runner webhook. Forgejo and Gitea before 28 keep "external" and the
-// host in [webhook]. Gitea 28 and later get the host and its addresses in
-// [security], in lax mode, which already allows public hosts. A tag that
-// names no release (latest) gets [webhook] with both the host and its
+// webhooks to hosts. Forgejo and Gitea before 28 keep "external" and the
+// hosts in [webhook]. Gitea 28 and later get the hosts and their addresses
+// in [security], in lax mode, which already allows public hosts. A tag that
+// names no release (latest) gets [webhook] with both the hosts and their
 // addresses, which either kind of Gitea accepts: the choice goes by the tag
 // alone, so the config doesn't change when the forge's API later reports
-// its version, and the pod doesn't roll for it. addrs is called only when
-// the addresses are written.
-func webhookAllowConfig(gitea *hyperv1.Forge, host string, addrs func() ([]string, error)) (section, lines string, err error) {
+// its version, and the pod doesn't roll for it. addrs is called, for each
+// host, only when the addresses are written.
+func webhookAllowConfig(gitea *hyperv1.Forge, hosts []string, addrs func(host string) ([]string, error)) (section, lines string, err error) {
 	img := forgeImage(gitea)
 	v, ok := imageVersion(img)
 	if isForgejo(img) || ok && v.less(minGiteaEgressPolicy) {
-		return "webhook", "ALLOWED_HOST_LIST=external," + host, nil
+		return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external"}, hosts...), ","), nil
 	}
-	ips, err := addrs()
-	if err != nil {
-		return "", "", err
+	list := slices.Clone(hosts)
+	for _, h := range hosts {
+		ips, err := addrs(h)
+		if err != nil {
+			return "", "", err
+		}
+		for _, ip := range ips {
+			if !slices.Contains(list, ip) {
+				list = append(list, ip)
+			}
+		}
 	}
 	if ok {
-		return securitySection, "ALLOWED_HOST_LIST=" + strings.Join(append([]string{host}, ips...), ",") + "\nEGRESS_MODE=lax", nil
+		return securitySection, "ALLOWED_HOST_LIST=" + strings.Join(list, ",") + "\nEGRESS_MODE=lax", nil
 	}
-	return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external", host}, ips...), ","), nil
+	return "webhook", "ALLOWED_HOST_LIST=" + strings.Join(append([]string{"external"}, list...), ","), nil
 }

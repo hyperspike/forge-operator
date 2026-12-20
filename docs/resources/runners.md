@@ -233,7 +233,9 @@ with a new ClusterIP, the Gitea 28 forges roll onto it. While the Service
 is missing, Gitea 28 refuses deliveries and Ephemeral Runners poll the
 queue. A host that isn't a Service name is taken to be public, or used
 as given if it's an IP. A `Forge` whose tag names no release (`latest`)
-gets both forms in `[webhook]`. Your own
+gets both forms in `[webhook]`. Other hosts a forge's webhooks deliver to
+go in its `spec.webhookHosts`, which the operator writes to the same list
+(see [Trusting the issuer for outbound HTTPS](../gitea/exposing.md#trusting-the-issuer-for-outbound-https)). Your own
 `ALLOWED_HOST_LIST` in `spec.config` replaces the operator's, so include
 its entries. A forge outside the cluster needs the operator reachable from
 it, and its own allowlist set. A failure to create the webhook is a `WebhookFailed` event, and the
