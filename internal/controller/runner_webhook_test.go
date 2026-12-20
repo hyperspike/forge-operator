@@ -142,6 +142,23 @@ var _ = Describe("Runner webhook", func() {
 		Expect(webhookServices(gitea)).To(Equal([]string{"argocd/argocd-server", "ops/hook"}))
 	})
 
+	DescribeTable("spec.webhookHosts validation",
+		func(hosts []string, want string) {
+			g := &hyperspikeiov1.Forge{ObjectMeta: metav1.ObjectMeta{Name: "webhook-hosts-cel", Namespace: DEFAULT},
+				Spec: hyperspikeiov1.ForgeSpec{WebhookHosts: hosts}}
+			err := k8sClient.Create(ctx, g)
+			if want == "" {
+				Expect(err).NotTo(HaveOccurred())
+				cleanup(ctx, g)
+				return
+			}
+			Expect(err).To(MatchError(ContainSubstring(want)))
+		},
+		Entry("a Service and the private alias", []string{"argocd-server.argocd.svc", "private"}, ""),
+		Entry("external", []string{"external", "argocd-server.argocd.svc"}, "webhookHosts must not name external"),
+		Entry("External", []string{"External"}, "webhookHosts must not name external"),
+	)
+
 	It("admits the webhook the way each forge release reads its allow list", func() {
 		const hook, argo = "hook.ops.svc", "argocd-server.argocd.svc"
 		hosts := []string{hook, argo, "hooks.example.com"}

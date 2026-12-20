@@ -186,11 +186,13 @@ type ForgeSpec struct {
 	// form <service>.<namespace>.svc, with or without the cluster domain,
 	// is also admitted by that Service's ClusterIPs. The operator watches
 	// the Service, and a recreated Service's new address rolls the pod. The
-	// Service's namespace must be one the operator watches. Changing it
-	// rolls the pod.
+	// Service's namespace must be one the operator watches. "external" is
+	// refused, in any case: the operator already admits public hosts, and
+	// Gitea 28 drops the entry. Changing it rolls the pod.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(h, h.lowerAscii() != 'external')",message="webhookHosts must not name external: public hosts are already allowed"
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9:]([A-Za-z0-9.:-]*[A-Za-z0-9])?$`

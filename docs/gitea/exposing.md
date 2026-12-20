@@ -97,7 +97,9 @@ forge rolls onto it. While a Service is missing, or is in a namespace the
 operator doesn't watch, Gitea 28 refuses deliveries to it. A host that
 isn't a Service name is taken as given. The operator's
 [runner webhook](../resources/runners.md#starting-pods-on-job-events)
-host is added too. Changing the list rolls the pod.
+host is added too. Changing the list rolls the pod. The list can't name
+`external`: public hosts are already allowed, and Gitea 28 drops the
+entry.
 
 An `ALLOWED_HOST_LIST` of your own in `spec.config`, such as the
 cluster's Service range (`10.96.0.0/12`), replaces the operator's, so
