@@ -883,6 +883,11 @@ func (in *ForgeSpec) DeepCopyInto(out *ForgeSpec) {
 		*out = new(ProxySpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.WebhookHosts != nil {
+		in, out := &in.WebhookHosts, &out.WebhookHosts
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.ExtraVolumes != nil {
 		in, out := &in.ExtraVolumes, &out.ExtraVolumes
 		*out = make([]corev1.Volume, len(*in))

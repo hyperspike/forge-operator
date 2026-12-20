@@ -273,6 +273,7 @@ func main() {
 		EKSClusterRegion:   eksClusterRegion,
 		OIDCIssuer:         issuer,
 		WebhookAllowedHost: webhookHost,
+		CacheNamespaces:    watchedNamespaces(defaultNamespaces),
 	}
 	if err = forgeReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Forge")

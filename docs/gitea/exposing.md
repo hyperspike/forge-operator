@@ -75,34 +75,35 @@ forge reads the CAs when it starts, so after a CA rotation it trusts the
 new one once the pod restarts. It needs `tls`. Changing it rolls the pod.
 Anvil and your `extraContainers` don't get it.
 
-Webhooks to in-cluster hosts also need the host allowed. Forgejo and
-Gitea before 28 read `[webhook] ALLOWED_HOST_LIST`, which defaults to
-`external`:
+Webhooks to in-cluster hosts also need the host allowed. Name them in
+`spec.webhookHosts`, and the operator writes the allow list each release
+reads:
 
 ```yaml
 spec:
-  config:
-  - section: webhook
-    settings:
-      ALLOWED_HOST_LIST: external,argocd-server.argocd.svc
+  webhookHosts:
+  - argocd-server.argocd.svc
 ```
 
-Gitea 28 reads `[security] ALLOWED_HOST_LIST` instead, rejects `external`,
-and admits a private address only through an IP or CIDR entry, not a host
-name. Allow the Service's ClusterIP, or the cluster's Service range:
+Forgejo and Gitea before 28 get `[webhook] ALLOWED_HOST_LIST` with
+`external` and the hosts. Gitea 28 reads `[security] ALLOWED_HOST_LIST`
+instead, rejects `external`, and admits a private address only through an
+IP or CIDR entry, not a host name. So for Gitea 28 and later the operator
+writes the hosts, with `EGRESS_MODE` `lax` (which still allows public
+hosts), and adds the ClusterIPs of each Service a host names in the form
+`<service>.<namespace>.svc`, with or without the cluster domain. It
+watches those Services: if one is recreated with a new ClusterIP, the
+forge rolls onto it. While a Service is missing, or is in a namespace the
+operator doesn't watch, Gitea 28 refuses deliveries to it. A host that
+isn't a Service name is taken as given. The operator's
+[runner webhook](../resources/runners.md#starting-pods-on-job-events)
+host is added too. Changing the list rolls the pod. The list can't name
+`external`: public hosts are already allowed, and Gitea 28 drops the
+entry.
 
-```yaml
-spec:
-  config:
-  - section: security
-    settings:
-      EGRESS_MODE: lax
-      ALLOWED_HOST_LIST: 10.96.0.0/12
-```
-
-`lax`, the default, still allows public hosts. With the operator's
-[runner webhook](../resources/runners.md#starting-pods-on-job-events) on,
-include its entries too: your setting replaces the operator's.
+An `ALLOWED_HOST_LIST` of your own in `spec.config`, such as the
+cluster's Service range (`10.96.0.0/12`), replaces the operator's, so
+include the entries it would write.
 
 ## Gateway API
 

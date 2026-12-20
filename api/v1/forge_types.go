@@ -176,6 +176,28 @@ type ForgeSpec struct {
 	// +optional
 	Proxy *ProxySpec `json:"proxy,omitempty"`
 
+	// webhookHosts are hosts the forge's webhooks may deliver to besides
+	// public ones, such as an in-cluster Argo CD. The operator adds them,
+	// with the runner webhook's host, to the forge's webhook allow list in
+	// the form its release reads: [webhook] ALLOWED_HOST_LIST, after
+	// "external", for Forgejo and Gitea before 28, and [security]
+	// ALLOWED_HOST_LIST with EGRESS_MODE lax for Gitea 28 and later. Gitea
+	// 28 admits a private address only by an IP entry, so a host of the
+	// form <service>.<namespace>.svc, with or without the cluster domain,
+	// is also admitted by that Service's ClusterIPs. The operator watches
+	// the Service, and a recreated Service's new address rolls the pod. The
+	// Service's namespace must be one the operator watches. "external" is
+	// refused, in any case: the operator already admits public hosts, and
+	// Gitea 28 drops the entry. Changing it rolls the pod.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(h, h.lowerAscii() != 'external')",message="webhookHosts must not name external: public hosts are already allowed"
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9:]([A-Za-z0-9.:-]*[A-Za-z0-9])?$`
+	WebhookHosts []string `json:"webhookHosts,omitempty"`
+
 	// extraVolumes are added to the Gitea pod, for extraVolumeMounts,
 	// extraInitContainers and extraContainers. A name the operator uses for
 	// its own volumes is refused, and Ready is False with PodSpecInvalid.
