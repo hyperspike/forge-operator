@@ -630,7 +630,10 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 			Labels:    l,
 		},
 		Spec: cnpgv1.ClusterSpec{
-			Instances: 2,
+			Instances: int(postgresInstances(gitea)),
+			// A single instance's PodDisruptionBudget would keep its node
+			// from draining, since there is no replica to promote.
+			EnablePDB: new(postgresInstances(gitea) > 1),
 			ImageName: defaultImage(cnpgImage),
 			StorageConfiguration: cnpgv1.StorageConfiguration{
 				Size: sizeString(databaseSize(gitea)),
@@ -666,6 +669,15 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 	// expansion.
 	if size, grow := growSize(r.Recorder, gitea, "database", existing.Spec.StorageConfiguration.Size, databaseSize(gitea)); grow {
 		existing.Spec.StorageConfiguration.Size = size
+		changed = true
+	}
+	// CNPG scales online, adding or removing replicas.
+	if existing.Spec.Instances != cnpg.Spec.Instances {
+		existing.Spec.Instances = cnpg.Spec.Instances
+		changed = true
+	}
+	if existing.Spec.EnablePDB == nil || *existing.Spec.EnablePDB != *cnpg.Spec.EnablePDB {
+		existing.Spec.EnablePDB = cnpg.Spec.EnablePDB
 		changed = true
 	}
 	// CNPG rolls the instances onto new resources, replicas first.
@@ -711,7 +723,7 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 			Volume: zalandov1.Volume{
 				Size: sizeString(databaseSize(gitea)),
 			},
-			NumberOfInstances: int32(2),
+			NumberOfInstances: postgresInstances(gitea),
 			Resources:         zalandoResources(postgresResources(gitea)),
 			Users: map[string]zalandov1.UserFlags{
 				gitea.Name: {
@@ -801,6 +813,11 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 	// StorageClass allows expansion.
 	if size, grow := growSize(r.Recorder, gitea, "database", existing.Spec.Size, databaseSize(gitea)); grow {
 		existing.Spec.Size = size
+		changed = true
+	}
+	// The Zalando operator scales the StatefulSet online.
+	if existing.Spec.NumberOfInstances != pg.Spec.NumberOfInstances {
+		existing.Spec.NumberOfInstances = pg.Spec.NumberOfInstances
 		changed = true
 	}
 	// The Zalando operator rolls the instances onto new resources.

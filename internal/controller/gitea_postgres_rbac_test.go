@@ -27,6 +27,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 
@@ -127,6 +128,41 @@ var _ = Describe("Postgres pod RBAC", func() {
 		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
 		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
 		Expect(pg.ResourceVersion).To(Equal(rv), "a second reconcile should not update")
+	})
+
+	It("runs 2 instances until spec.postgres.instances is set, then scales", func() {
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		pg := &zalandov1.Postgresql{}
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.Spec.NumberOfInstances).To(Equal(int32(2)))
+
+		gitea.Spec.Postgres.Instances = 1
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.Spec.NumberOfInstances).To(Equal(int32(1)))
+		rv := pg.ResourceVersion
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.ResourceVersion).To(Equal(rv), "a second reconcile should not update")
+	})
+
+	It("defaults spec.postgres.instances to 2 and refuses 0", func() {
+		g := &hyperspikeiov1.Forge{
+			ObjectMeta: metav1.ObjectMeta{Name: "pg-instances", Namespace: DEFAULT},
+		}
+		Expect(k8sClient.Create(ctx, g)).To(Succeed())
+		Expect(g.Spec.Postgres.Instances).To(Equal(int32(2)))
+		cleanup(ctx, g)
+
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "hyperspike.io/v1",
+			"kind":       "Forge",
+			"spec":       map[string]any{"postgres": map[string]any{"instances": int64(0)}},
+		}}
+		u.SetName("pg-instances-zero")
+		u.SetNamespace(DEFAULT)
+		err := k8sClient.Create(ctx, u)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
 	})
 
 	It("doesn't update again when the live Postgresql drops a field", func() {

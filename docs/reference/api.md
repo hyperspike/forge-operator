@@ -1317,6 +1317,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `provider` _string_ | provider is the Postgres operator that runs the database. | zalando | Enum: [zalando cnpg] <br />Optional: \{\} <br /> |
+| `instances` _integer_ | instances is the number of Postgres instances: a primary and<br />instances-1 replicas. Defaults to 2. Changing it scales the database<br />online. With 1 instance there is no replica to fail over to; the cnpg<br />Cluster then has no PodDisruptionBudget, so node drains go through,<br />while the zalando provider's budget keeps the primary from being<br />evicted unless its operator's enable_pod_disruption_budget is off. | 2 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for each Postgres instance. Unset, an instance requests 10m<br />CPU and 128Mi memory and is limited to 1500m CPU and 1280Mi memory.<br />The zalando provider takes cpu, memory and hugepages only; a cpu or<br />memory request or limit left out there is the default above, raised<br />to the request or lowered to the limit given. Changing them rolls the<br />database's pods. |  | Optional: \{\} <br /> |
 
 
