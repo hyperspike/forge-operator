@@ -48,6 +48,15 @@ var (
 // every reconcile.
 const postgresResourcesHashKey = "hyperspike.io/resources-hash"
 
+// postgresInstances is spec.postgres.instances, or 2 when unset: the CRD
+// defaults it, but a Forge built in code may leave it zero.
+func postgresInstances(gitea *hyperv1.Forge) int32 {
+	if n := gitea.Spec.Postgres.Instances; n > 0 {
+		return n
+	}
+	return 2
+}
+
 // postgresResources is spec.postgres.resources, or the requests and limits
 // the operator has always given each Postgres instance.
 func postgresResources(gitea *hyperv1.Forge) corev1.ResourceRequirements {

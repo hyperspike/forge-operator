@@ -8045,6 +8045,18 @@ spec:
                 description: postgres configures the Postgres operator that runs the
                   database.
                 properties:
+                  instances:
+                    default: 2
+                    description: |-
+                      instances is the number of Postgres instances: a primary and
+                      instances-1 replicas. Defaults to 2. Changing it scales the database
+                      online. With 1 instance there is no replica to fail over to; the cnpg
+                      Cluster then has no PodDisruptionBudget, so node drains go through,
+                      while the zalando provider's budget keeps the primary from being
+                      evicted unless its operator's enable_pod_disruption_budget is off.
+                    format: int32
+                    minimum: 1
+                    type: integer
                   provider:
                     default: zalando
                     description: provider is the Postgres operator that runs the database.

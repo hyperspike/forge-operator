@@ -2,8 +2,8 @@
 
 ## Postgres
 
-Every `Forge` gets its own Postgres cluster of two instances (a primary and
-a replica), created through a Postgres operator you install beforehand:
+Every `Forge` gets its own Postgres cluster, by default of two instances (a
+primary and a replica), created through a Postgres operator you install beforehand:
 
 | `spec.postgres.provider` | Operator | Cluster | Postgres |
 |--------------------------|----------|---------|----------|
@@ -14,6 +14,7 @@ a replica), created through a Postgres operator you install beforehand:
 spec:
   postgres:
     provider: cnpg
+    instances: 3   # default 2
     resources:
       requests: {cpu: 250m, memory: 512Mi}
       limits:   {memory: 1Gi}
@@ -21,6 +22,16 @@ spec:
     databaseSize: 30Gi
 ```
 
+- **Instances.** `instances` is the number of Postgres instances, at least
+  1: a primary and `instances - 1` replicas. Changing it scales the cluster
+  online, through the provider. One instance suits a development cluster
+  but has nothing to fail over to, so the database is down while its pod
+  restarts or moves. With `cnpg` the operator turns off the Cluster's
+  PodDisruptionBudget (`enablePDB: false`) for a single instance, so node
+  drains go through. The Zalando operator has no per-cluster switch: its
+  budget keeps the primary from being evicted, and so blocks drains, unless
+  its own `enable_pod_disruption_budget` setting is off. Three instances keep a
+  replica up while another is rolled or drained.
 - **Resources.** Unset, each instance requests 10m CPU and 128Mi memory and
   is limited to 1500m CPU and 1280Mi memory. With `zalando`, only `cpu`,
   `memory` and hugepages are accepted, and a CPU or memory value you leave

@@ -751,6 +751,17 @@ type PostgresSpec struct {
 	// +optional
 	Provider string `json:"provider,omitempty"`
 
+	// instances is the number of Postgres instances: a primary and
+	// instances-1 replicas. Defaults to 2. Changing it scales the database
+	// online. With 1 instance there is no replica to fail over to; the cnpg
+	// Cluster then has no PodDisruptionBudget, so node drains go through,
+	// while the zalando provider's budget keeps the primary from being
+	// evicted unless its operator's enable_pod_disruption_budget is off.
+	// +kubebuilder:default:=2
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Instances int32 `json:"instances,omitempty"`
+
 	// resources for each Postgres instance. Unset, an instance requests 10m
 	// CPU and 128Mi memory and is limited to 1500m CPU and 1280Mi memory.
 	// The zalando provider takes cpu, memory and hugepages only; a cpu or

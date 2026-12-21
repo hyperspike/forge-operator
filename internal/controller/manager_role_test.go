@@ -85,8 +85,8 @@ var _ = Describe("Manager role", func() {
 		cleanup(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	})
 
-	// growAndResize grows the database volume and changes its resources,
-	// both of which update the existing database CR.
+	// growAndResize grows the database volume, changes its resources and
+	// scales it, all of which update the existing database CR.
 	growAndResize := func() {
 		size := resource.MustParse("30Gi")
 		gitea.Spec.Storage = &hyperspikeiov1.GiteaStorageSpec{DatabaseSize: &size}
@@ -94,6 +94,7 @@ var _ = Describe("Manager role", func() {
 			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
 			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 		}
+		gitea.Spec.Postgres.Instances = 3
 	}
 
 	It("creates and updates a CNPG Cluster", func() {
@@ -107,6 +108,14 @@ var _ = Describe("Manager role", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db", Namespace: DEFAULT}, cluster)).To(Succeed())
 		Expect(cluster.Spec.StorageConfiguration.Size).To(Equal("30Gi"))
 		Expect(cluster.Spec.Resources.Limits.Memory().String()).To(Equal("1Gi"))
+		Expect(cluster.Spec.Instances).To(Equal(3))
+		Expect(cluster.Spec.EnablePDB).To(HaveValue(BeTrue()))
+
+		gitea.Spec.Postgres.Instances = 1
+		Expect(r.upsertCNPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db", Namespace: DEFAULT}, cluster)).To(Succeed())
+		Expect(cluster.Spec.Instances).To(Equal(1))
+		Expect(cluster.Spec.EnablePDB).To(HaveValue(BeFalse()), "a single instance mustn't block node drains")
 	})
 
 	It("creates and updates a Zalando Postgresql", func() {
@@ -123,5 +132,6 @@ var _ = Describe("Manager role", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-" + name, Namespace: DEFAULT}, pg)).To(Succeed())
 		Expect(pg.Spec.Size).To(Equal("30Gi"))
 		Expect(pg.Spec.Resources.ResourceLimits.Memory).To(HaveValue(Equal("1Gi")))
+		Expect(pg.Spec.NumberOfInstances).To(Equal(int32(3)))
 	})
 })
