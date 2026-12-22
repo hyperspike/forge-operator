@@ -174,13 +174,20 @@ check-tidy: forgejo-src ## Check each module's go.mod and go.sum are tidy; run g
 .PHONY: forgejo-src
 forgejo-src: $(FORGEJO_STAMP) ## Fetch the pinned Forgejo source the forgejo backend builds against.
 # Codeberg sometimes answers CI with a 504, so each source is tried a few
-# times, then the mirror on Forgejo's own instance.
+# times, then the mirror on Forgejo's own instance. A clone can also exit 0
+# with a tree that has no go.mod, so the checkout counts only once go.mod is
+# there; otherwise what arrived is printed and the next attempt runs.
 $(FORGEJO_STAMP):
 	$Qfor repo in $(FORGEJO_REPO) $(FORGEJO_MIRROR); do \
 		for try in 1 2 3; do \
 			rm -rf $(FORGEJO_SRC); \
-			git -c advice.detachedHead=false clone -q --depth 1 --branch $(FORGEJO_VERSION) $$repo $(FORGEJO_SRC) && \
-				touch $@ && exit 0; \
+			if git -c advice.detachedHead=false clone -q --depth 1 --branch $(FORGEJO_VERSION) $$repo $(FORGEJO_SRC); then \
+				test -f $(FORGEJO_SRC)/go.mod && touch $@ && exit 0; \
+				echo "cloning $$repo gave no go.mod:"; \
+				git -C $(FORGEJO_SRC) log -1 --format='%H %s' || true; \
+				git -C $(FORGEJO_SRC) status --short | head -20 || true; \
+				ls -la $(FORGEJO_SRC) | head -20; \
+			fi; \
 			echo "cloning $$repo failed (attempt $$try)"; sleep $$((try * 5)); \
 		done; \
 	done; exit 1
