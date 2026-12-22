@@ -221,8 +221,12 @@ type runnerTarget struct {
 	ca     *corev1.VolumeSource
 	caHash string
 	// caPEM is the PEM of those CA certificates, which job containers
-	// trust too.
+	// trust too, and of the forge's public certificate's private CA.
 	caPEM []byte
+	// registries are the forge's hosts whose certificates a private CA
+	// signed, which the jobs' Docker daemon trusts for the forge's
+	// container registry.
+	registries []registryCA
 	// forge is the Forge the operator deploys that the runners register
 	// with, zero for any other; its pods are labeled with it so the
 	// Forge's NetworkPolicy admits them.
@@ -252,6 +256,7 @@ func managedTarget(runner *hyperv1.Runner, m *managedRunner) runnerTarget {
 		}}
 		t.caHash = shortHash(m.h.CA)
 		t.caPEM = m.h.CA
+		t.addRegistry(registryHost(t.url), m.h.CA)
 	}
 	if f := m.h.Instance; f != nil && mcpEnabled(f) {
 		t.mcpURL = mcpURL(f)
@@ -280,6 +285,7 @@ func (r *RunnerReconciler) remoteTarget(ctx context.Context, runner *hyperv1.Run
 		}}
 		t.caHash = shortHash(ca)
 		t.caPEM = ca
+		t.addRegistry(registryHost(remote.URL), ca)
 	}
 	return t, true, nil
 }

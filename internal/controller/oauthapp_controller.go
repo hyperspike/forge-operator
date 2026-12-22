@@ -421,6 +421,14 @@ func (s *oauthAppSync) forgeCA(ctx context.Context) ([]byte, error) {
 	if git == nil {
 		return s.h.CA, nil
 	}
+	return publicForgeCA(ctx, s.Client, git)
+}
+
+// publicForgeCA is the ca.crt cert-manager wrote with the public
+// Certificate the operator requested for a Forge through
+// spec.gateway.certificate or spec.ingress.certificate, nil when it
+// requested none or the issuer, such as ACME, wrote no ca.crt.
+func publicForgeCA(ctx context.Context, c client.Client, git *hyperv1.Forge) ([]byte, error) {
 	var name string
 	switch {
 	case git.Spec.Gateway != nil:
@@ -434,7 +442,7 @@ func (s *oauthAppSync) forgeCA(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	}
 	secret := &corev1.Secret{}
-	if err := s.Get(ctx, types.NamespacedName{Name: name, Namespace: git.Namespace}, secret); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: git.Namespace}, secret); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	return secret.Data[oauthKeyCA], nil

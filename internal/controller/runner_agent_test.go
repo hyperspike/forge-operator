@@ -160,7 +160,8 @@ var _ = Describe("Agent runners", func() {
 				"activeDeadlineSeconds": 3600,
 				"automountServiceAccountToken": false,
 				"enableServiceLinks": false,
-				"volumes": [{"name": "forge-ca", "configMap": {"name": "` + name + `-job-ca"}}],
+				"volumes": [{"name": "forge-ca", "configMap": {"name": "` + name + `-job-ca",
+					"items": [{"key": "ca.crt", "path": "ca.crt"}, {"key": "bundle.crt", "path": "bundle.crt"}]}}],
 				"containers": [{"name": "job",
 					"volumeMounts": [{"name": "forge-ca", "mountPath": "/etc/forge-ca", "readOnly": true}],
 					"env": [

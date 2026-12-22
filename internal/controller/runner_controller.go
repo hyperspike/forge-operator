@@ -122,6 +122,10 @@ func (r *RunnerReconciler) reconcileRunner(ctx context.Context, runner *hyperv1.
 		}
 	}
 	t := managedTarget(runner, m)
+	if err := r.addPublicCA(ctx, &t, m); err != nil {
+		markReadyCondition(runner, &runner.Status.Conditions, err, "", "", "")
+		return ctrl.Result{}, err
+	}
 	runner.Status.TLS = strings.HasPrefix(t.url, "https://")
 	runner.Status.URL = t.url
 	// An agent Runner's job egress policy is in place before its config or
@@ -435,6 +439,7 @@ const (
 const rootlessRunnerScript = `set -eu
 list() { awk -v key="$1" '$1 == key { for (i = 2; i <= NF; i++) { printf "%s\"%s\"", sep, $i; sep = "," } }' /etc/resolv.conf; }
 mkdir -p "$HOME/.config/docker"
+if [ -d ` + rootlessRegistryCADir + ` ]; then ln -sfn ` + rootlessRegistryCADir + ` "$HOME/.config/docker/certs.d"; fi
 printf '{"dns":[%s],"dns-search":[%s],"dns-opts":[%s]}\n' "$(list nameserver)" "$(list search)" "$(list options)" > "$HOME/.config/docker/daemon.json"
 exec s6-svscan /etc/s6`
 

@@ -88,9 +88,18 @@ for instances it deploys.
   | `NODE_EXTRA_CA_CERTS` | `ca.crt` | Node, on top of its own roots |
   | `FORGE_CA_CERT` | `ca.crt` | your own steps |
 
-  The public roots are as current as the operator's image. A Docker
-  daemon trusts only the public CAs itself, so pushing an image to the
-  forge's registry from a job still needs the daemon to trust the CA.
+  The public roots are as current as the operator's image. When a
+  private CA signed the forge's public certificate too (a managed forge's
+  `spec.ingress.certificate` or `spec.gateway.certificate`), jobs trust
+  that CA as well.
+- **The forge's registry.** A job's `docker login`, `pull` and `push` are
+  done by the jobs' Docker daemon, not the job container, so the daemon
+  trusts the forge's private CAs too, for the forge's hosts only: it reads
+  `certs.d/<host>/ca.crt` for the in-cluster Service's host, the public
+  host when a private CA signed its certificate, and `spec.remote`'s host.
+  They are in `<runner>-job-ca` as `registry-<host>.crt`. Pushing as
+  `<public host>/<owner>/<image>` names the image as a cluster pulls it;
+  the nodes then need to trust the CA themselves to pull it.
 
 ## Remote runners
 
