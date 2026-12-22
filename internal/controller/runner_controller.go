@@ -539,6 +539,15 @@ func dindRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},
 			},
+			{
+				// dockerd's overlay storage can't be on the container's
+				// own overlay root filesystem, which is where CRI-O puts
+				// the image's VOLUME /var/lib/docker.
+				Name: dockerDataVolume,
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
 		},
 		InitContainers: []corev1.Container{
 			{
@@ -567,6 +576,10 @@ func dindRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 					{
 						Name:      "docker-certs",
 						MountPath: "/certs",
+					},
+					{
+						Name:      dockerDataVolume,
+						MountPath: usernsDockerDir,
 					},
 				},
 			},
@@ -624,7 +637,7 @@ func rootlessRunnerPod(runner *hyperv1.Runner, common []corev1.EnvVar) corev1.Po
 			{
 				// dockerd creates and chmods its own data dir under here,
 				// which it can't do to a volume's root.
-				Name: "docker-data",
+				Name: dockerDataVolume,
 				VolumeSource: corev1.VolumeSource{
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},
@@ -645,7 +658,7 @@ func rootlessRunnerPod(runner *hyperv1.Runner, common []corev1.EnvVar) corev1.Po
 						MountPath: runnerDataDir,
 					},
 					{
-						Name:      "docker-data",
+						Name:      dockerDataVolume,
 						MountPath: "/home/rootless/.local/share",
 					},
 				},
