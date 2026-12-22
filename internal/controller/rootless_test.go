@@ -157,6 +157,8 @@ var _ = Describe("rootless", func() {
 			Expect(d.StartupProbe).NotTo(BeNil())
 			Expect(d.SecurityContext.Privileged).To(HaveValue(BeTrue()))
 			Expect(d.Env).To(ContainElement(corev1.EnvVar{Name: "DOCKER_TLS_CERTDIR", Value: "/certs"}))
+			// Not the container's overlay root, which CRI-O would use.
+			Expect(mounts(d)).To(HaveKeyWithValue("/var/lib/docker", "docker-data"))
 		})
 
 		It("runs a rootless daemon in the runner container", func() {

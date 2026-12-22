@@ -69,6 +69,28 @@ for instances it deploys.
   the CA into the ConfigMap `<runner>-ca` in the `Runner`'s namespace, and the runners
   trust it on top of the public CAs, so the `Runner` can be in any
   namespace. A new CA rolls the pods.
+- **TLS in jobs.** Job containers trust that CA too, and so do `spec.remote`
+  runners' jobs with `caSecretRef`, so `actions/checkout`, `git`, `curl` and
+  the like reach the forge. The operator writes the ConfigMap
+  `<runner>-job-ca` with the CA as `ca.crt` and, as `bundle.crt`, the public
+  roots the operator's image trusts followed by the CA, since most tools take
+  only a whole bundle, which replaces the image's own. It is mounted at
+  `/etc/forge-ca` in every job container, through the Docker daemon or, with
+  the Kubernetes backend, the job pod template, and these variables point at
+  it:
+
+  | Variable | File | Read by |
+  |----------|------|---------|
+  | `SSL_CERT_FILE` | `bundle.crt` | OpenSSL, Go, Ruby, Python's `ssl` |
+  | `GIT_SSL_CAINFO` | `bundle.crt` | git, so `actions/checkout` |
+  | `CURL_CA_BUNDLE` | `bundle.crt` | curl |
+  | `REQUESTS_CA_BUNDLE` | `bundle.crt` | Python's `requests` |
+  | `NODE_EXTRA_CA_CERTS` | `ca.crt` | Node, on top of its own roots |
+  | `FORGE_CA_CERT` | `ca.crt` | your own steps |
+
+  The public roots are as current as the operator's image. A Docker
+  daemon trusts only the public CAs itself, so pushing an image to the
+  forge's registry from a job still needs the daemon to trust the CA.
 
 ## Remote runners
 
@@ -490,10 +512,8 @@ Each job pod then gets:
   register with has `spec.mcp`. A forge reached through a connection or
   `spec.remote` has no server the operator knows of.
 - **The forge's private CA**, when its in-cluster certificate has one,
-  mounted at `/etc/forge-ca/ca.crt` and named by `FORGE_CA_CERT` and
-  `NODE_EXTRA_CA_CERTS`, so jobs can verify the forge's Services and,
-  with `spec.tls`, its MCP server. `NODE_EXTRA_CA_CERTS` adds to the
-  system roots rather than replacing them.
+  as every job gets it (see **TLS in jobs** under [Actions runners](#actions-runners)), so jobs can verify
+  the forge's Services and, with `spec.tls`, its MCP server.
 - **Default-deny egress.** The policy `<runner>-jobs` lets job pods reach
   only:
 

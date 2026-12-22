@@ -28,7 +28,11 @@ const (
 	// usernsSocketDir holds the Docker daemon's socket, shared by the
 	// daemon and runner containers of a pod with its own user namespace.
 	usernsSocketDir = "/run/docker"
+	// usernsDockerDir is the Docker daemon's data directory, a volume in
+	// every daemon container.
 	usernsDockerDir = "/var/lib/docker"
+	// dockerDataVolume holds the Docker daemon's images and containers.
+	dockerDataVolume = "docker-data"
 )
 
 // usernsDaemonScript starts a root Docker daemon as root of the pod's own
@@ -99,7 +103,7 @@ func usernsRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 			{Name: "docker-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 			// dockerd's overlay storage can't be on the container's own
 			// overlay root filesystem.
-			{Name: "docker-data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: dockerDataVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 		InitContainers: []corev1.Container{
 			{
@@ -129,7 +133,7 @@ func usernsRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 				},
 				VolumeMounts: []corev1.VolumeMount{
 					socket,
-					{Name: "docker-data", MountPath: usernsDockerDir},
+					{Name: dockerDataVolume, MountPath: usernsDockerDir},
 				},
 			},
 		},

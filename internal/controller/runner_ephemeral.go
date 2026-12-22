@@ -324,6 +324,9 @@ func (r *RunnerReconciler) upsertEphemeralObjects(ctx context.Context, runner *h
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
 		return err
 	}
+	if err := r.upsertRunnerJobCA(ctx, runner, t); err != nil {
+		return fmt.Errorf("job CA ConfigMap: %w", err)
+	}
 	if err := r.upsertRunnerConfig(ctx, runner, t, f.forgejo); err != nil {
 		return fmt.Errorf("config ConfigMap: %w", err)
 	}
@@ -725,6 +728,7 @@ func ephemeralTemplate(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (*c
 		return nil, err
 	}
 	applyRunnerCA(t, &tmpl)
+	applyJobCA(runner, t, &tmpl)
 	tmpl.Labels = ephemeralPodLabels(runner, t.forge)
 	tmpl.Spec.RestartPolicy = corev1.RestartPolicyNever
 	tmpl.Spec.Volumes = append(tmpl.Spec.Volumes, corev1.Volume{
