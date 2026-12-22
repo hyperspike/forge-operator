@@ -77,6 +77,11 @@ type runnerConfigCache struct {
 
 type runnerConfigContainers struct {
 	Network string `json:"network,omitempty"`
+	// Options are docker run options for every job container.
+	Options string `json:"options,omitempty"`
+	// ValidVolumes are the host paths and volumes job containers may
+	// mount; gitea-runner refuses any other.
+	ValidVolumes []string `json:"valid_volumes,omitempty"`
 }
 
 // runnerConfigKubernetes configures gitea-runner's Kubernetes backend.
@@ -185,12 +190,24 @@ func runnerConfigYAML(runner *hyperv1.Runner, t runnerTarget, forgejo bool) (str
 			out.Container = &runnerConfigContainers{Network: literal(cfg.Network)}
 		}
 	}
+	if opts := jobCAContainerOptions(t); opts != "" && !kubernetesBackend(runner) {
+		if out.Container == nil {
+			out.Container = &runnerConfigContainers{}
+		}
+		out.Container.Options = literal(opts)
+		out.Container.ValidVolumes = []string{daemonJobCADir}
+	}
 	// forgejo-runner has no Kubernetes backend; Forgejo's Kubernetes-backend
 	// Runners are Persistent, and run gitea-runner.
 	if kubernetesBackend(runner) && !forgejo {
 		tmpl := map[string]any{"metadata": map[string]any{"labels": runnerJobPodLabels(runner, t.forge)}}
+		spec := map[string]any{}
 		if runner.Spec.Agent != nil {
-			tmpl["spec"] = agentPodTemplate(runner, t)
+			spec = agentPodTemplate(runner, t)
+		}
+		addJobCAPodTemplate(runner, t, spec)
+		if len(spec) > 0 {
+			tmpl["spec"] = spec
 		}
 		out.Kubernetes = &runnerConfigKubernetes{PodTemplate: tmpl}
 	}

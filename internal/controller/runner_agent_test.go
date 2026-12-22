@@ -147,10 +147,9 @@ var _ = Describe("Agent runners", func() {
 		})
 
 		It("mounts the forge's private CA into job pods", func() {
+			DeferCleanup(stubSystemRoots(testRoots))
 			cfg, err := runnerConfigYAML(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), runnerTarget{
-				forge: forgeKey, mcpURL: "https://git-mcp.forges.svc/mcp",
-				ca: &corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: name + "-ca"}}},
+				forge: forgeKey, mcpURL: "https://git-mcp.forges.svc/mcp", caPEM: []byte(testCA),
 			}, false)
 			Expect(err).NotTo(HaveOccurred())
 			out := map[string]any{}
@@ -161,26 +160,19 @@ var _ = Describe("Agent runners", func() {
 				"activeDeadlineSeconds": 3600,
 				"automountServiceAccountToken": false,
 				"enableServiceLinks": false,
-				"volumes": [{"name": "forge-ca", "configMap": {"name": "` + name + `-ca"}}],
+				"volumes": [{"name": "forge-ca", "configMap": {"name": "` + name + `-job-ca"}}],
 				"containers": [{"name": "job",
 					"volumeMounts": [{"name": "forge-ca", "mountPath": "/etc/forge-ca", "readOnly": true}],
 					"env": [
 						{"name": "FORGE_MCP_URL", "value": "https://git-mcp.forges.svc/mcp"},
+						{"name": "CURL_CA_BUNDLE", "value": "/etc/forge-ca/bundle.crt"},
 						{"name": "FORGE_CA_CERT", "value": "/etc/forge-ca/ca.crt"},
-						{"name": "NODE_EXTRA_CA_CERTS", "value": "/etc/forge-ca/ca.crt"}
+						{"name": "GIT_SSL_CAINFO", "value": "/etc/forge-ca/bundle.crt"},
+						{"name": "NODE_EXTRA_CA_CERTS", "value": "/etc/forge-ca/ca.crt"},
+						{"name": "REQUESTS_CA_BUNDLE", "value": "/etc/forge-ca/bundle.crt"},
+						{"name": "SSL_CERT_FILE", "value": "/etc/forge-ca/bundle.crt"}
 					]}]
 			}`))
-		})
-
-		It("mounts a remote forge's CA Secret key into job pods", func() {
-			tmpl := agentPodTemplate(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), runnerTarget{
-				ca: &corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: "forge-ca", Items: []corev1.KeyToPath{{Key: "root.pem", Path: runnerCAKey}}}},
-			})
-			b, err := json.Marshal(tmpl["volumes"])
-			Expect(err).NotTo(HaveOccurred())
-			Expect(b).To(MatchJSON(`[{"name": "forge-ca", "secret": {"secretName": "forge-ca",
-				"items": [{"key": "root.pem", "path": "ca.crt"}]}}]`))
 		})
 
 		It("sandboxes job pods and gives them the gateway's URL", func() {

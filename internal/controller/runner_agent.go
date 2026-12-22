@@ -76,15 +76,6 @@ const (
 	// forgeMCPEnv is the variable job pods find their Forge's MCP server's
 	// URL in.
 	forgeMCPEnv = "FORGE_MCP_URL"
-	// forgeCAEnv is the file job pods find the forge's private CA in, which
-	// also issued the MCP server's certificate.
-	forgeCAEnv = "FORGE_CA_CERT"
-	// nodeExtraCAEnv adds a CA to the ones Node trusts, for agent CLIs
-	// written in Node; unlike SSL_CERT_FILE it keeps the system roots.
-	nodeExtraCAEnv = "NODE_EXTRA_CA_CERTS"
-	// jobCAVolume and jobCADir mount the forge's CA into job pods.
-	jobCAVolume = "forge-ca"
-	jobCADir    = "/etc/forge-ca"
 )
 
 // Where cluster DNS runs: CoreDNS keeps the kube-dns label.
@@ -174,30 +165,16 @@ func agentPodTemplate(runner *hyperv1.Runner, t runnerTarget) map[string]any {
 		spec["runtimeClassName"] = agent.RuntimeClassName
 	}
 	vars := [][2]string{{modelGatewayEnv, modelGatewayURL(runner)}, {forgeMCPEnv, t.mcpURL}}
-	var mounts []corev1.VolumeMount
-	if t.ca != nil {
-		file := jobCADir + "/" + runnerCAKey
-		vars = append(vars, [2]string{forgeCAEnv, file}, [2]string{nodeExtraCAEnv, file})
-		mounts = []corev1.VolumeMount{{Name: jobCAVolume, MountPath: jobCADir, ReadOnly: true}}
-		spec["volumes"] = unstructuredList([]corev1.Volume{{Name: jobCAVolume, VolumeSource: *t.ca}})
-	}
 	var env []corev1.EnvVar
 	for _, v := range vars {
 		if v[1] != "" {
 			env = append(env, corev1.EnvVar{Name: v[0], Value: v[1]})
 		}
 	}
-	if len(env) == 0 && len(mounts) == 0 {
+	if len(env) == 0 {
 		return spec
 	}
-	job := map[string]any{"name": "job"}
-	if len(env) > 0 {
-		job["env"] = unstructuredList(env)
-	}
-	if len(mounts) > 0 {
-		job["volumeMounts"] = unstructuredList(mounts)
-	}
-	spec["containers"] = []any{job}
+	spec["containers"] = []any{map[string]any{"name": "job", "env": unstructuredList(env)}}
 	return spec
 }
 

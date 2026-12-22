@@ -220,6 +220,9 @@ type runnerTarget struct {
 	// certificate needs no extra CA.
 	ca     *corev1.VolumeSource
 	caHash string
+	// caPEM is the PEM of those CA certificates, which job containers
+	// trust too.
+	caPEM []byte
 	// forge is the Forge the operator deploys that the runners register
 	// with, zero for any other; its pods are labeled with it so the
 	// Forge's NetworkPolicy admits them.
@@ -248,6 +251,7 @@ func managedTarget(runner *hyperv1.Runner, m *managedRunner) runnerTarget {
 			LocalObjectReference: corev1.LocalObjectReference{Name: runnerCAName(runner)},
 		}}
 		t.caHash = shortHash(m.h.CA)
+		t.caPEM = m.h.CA
 	}
 	if f := m.h.Instance; f != nil && mcpEnabled(f) {
 		t.mcpURL = mcpURL(f)
@@ -275,6 +279,7 @@ func (r *RunnerReconciler) remoteTarget(ctx context.Context, runner *hyperv1.Run
 			Items:      []corev1.KeyToPath{{Key: ref.Key, Path: runnerCAKey}},
 		}}
 		t.caHash = shortHash(ca)
+		t.caPEM = ca
 	}
 	return t, true, nil
 }
