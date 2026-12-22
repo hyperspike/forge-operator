@@ -19,6 +19,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -122,10 +123,16 @@ func jobCAEnv(t runnerTarget) []corev1.EnvVar {
 	return env
 }
 
-// jobCAVolumeSource is the job CA ConfigMap as a volume.
+// jobCAVolumeSource is the job CA ConfigMap as a volume of the files job
+// containers read, without the registry CAs it holds for the daemon.
 func jobCAVolumeSource(runner *hyperv1.Runner) corev1.VolumeSource {
+	items := []corev1.KeyToPath{{Key: runnerCAKey, Path: runnerCAKey}}
+	if len(systemRoots()) > 0 {
+		items = append(items, corev1.KeyToPath{Key: jobCABundleKey, Path: jobCABundleKey})
+	}
 	return corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: runnerJobCAName(runner)},
+		Items:                items,
 	}}
 }
 
@@ -146,11 +153,13 @@ func jobCAContainerOptions(t runnerTarget) string {
 }
 
 // applyJobCA mounts the job CA ConfigMap into the container that runs the
-// jobs' Docker daemon, at daemonJobCADir, for jobCAContainerOptions to
-// bind-mount. Kubernetes-backend job pods mount it themselves, through
-// gitea-runner's pod template.
+// jobs' Docker daemon: the job containers' files at daemonJobCADir, for
+// jobCAContainerOptions to bind-mount, and the registry CAs as the
+// daemon's certs.d. Kubernetes-backend job pods mount the job containers'
+// files themselves, through gitea-runner's pod template, and run no
+// daemon.
 func applyJobCA(runner *hyperv1.Runner, t runnerTarget, tmpl *corev1.PodTemplateSpec) {
-	if len(t.caPEM) == 0 || kubernetesBackend(runner) {
+	if kubernetesBackend(runner) {
 		return
 	}
 	pod := &tmpl.Spec
@@ -160,8 +169,11 @@ func applyJobCA(runner *hyperv1.Runner, t runnerTarget, tmpl *corev1.PodTemplate
 			daemon = &pod.InitContainers[i]
 		}
 	}
-	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: jobCAVolume, VolumeSource: jobCAVolumeSource(runner)})
-	daemon.VolumeMounts = append(daemon.VolumeMounts, corev1.VolumeMount{Name: jobCAVolume, MountPath: daemonJobCADir, ReadOnly: true})
+	if len(t.caPEM) > 0 {
+		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: jobCAVolume, VolumeSource: jobCAVolumeSource(runner)})
+		daemon.VolumeMounts = append(daemon.VolumeMounts, corev1.VolumeMount{Name: jobCAVolume, MountPath: daemonJobCADir, ReadOnly: true})
+	}
+	applyRegistryCA(runner, t, pod, daemon, runner.Spec.Rootless && !runner.Spec.UserNamespaces)
 }
 
 // addJobCAPodTemplate adds the job CA ConfigMap and the variables pointing
@@ -197,6 +209,12 @@ func addJobCAPodTemplate(runner *hyperv1.Runner, t runnerTarget, spec map[string
 func (r *RunnerReconciler) upsertRunnerJobCA(ctx context.Context, runner *hyperv1.Runner, t runnerTarget) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: runnerJobCAName(runner), Namespace: runner.Namespace}}
 	data := jobCAData(t.caPEM, systemRoots())
+	if reg := registryCAData(t); reg != nil {
+		if data == nil {
+			data = map[string]string{}
+		}
+		maps.Copy(data, reg)
+	}
 	if data == nil {
 		return r.pruneRunnerObject(ctx, runner, cm)
 	}

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
+	hclient "hyperspike.io/forge-operator/internal/client"
 )
 
 const (
@@ -217,6 +218,140 @@ var _ = Describe("job CA", func() {
 
 			Expect(r.upsertRunnerJobCA(ctx, rn, testTarget(url))).To(Succeed())
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &corev1.ConfigMap{}))).To(BeTrue())
+		})
+	})
+})
+
+var _ = Describe("registry CA", func() {
+	ctx := context.Background()
+	const (
+		svcHost = "gitea.default.svc"
+		pubHost = "git.example.org"
+		pubCA   = "-----BEGIN CERTIFICATE-----\npublic-issuer\n-----END CERTIFICATE-----\n"
+	)
+	runner := func(spec hyperspikeiov1.RunnerSpec) *hyperspikeiov1.Runner {
+		spec.Replicas = new(int32(1))
+		return &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "reg", Namespace: DEFAULT}, Spec: spec}
+	}
+	target := func() runnerTarget {
+		t := testTarget("https://" + svcHost)
+		t.caPEM = []byte(testCA)
+		t.addRegistry(svcHost, []byte(testCA))
+		return t
+	}
+
+	BeforeEach(func() { DeferCleanup(stubSystemRoots(testRoots)) })
+
+	It("names registries as Docker does, with a port only when the URL has one", func() {
+		Expect(registryHost("https://gitea.default.svc")).To(Equal(svcHost))
+		Expect(registryHost("https://git.example.org:8443/")).To(Equal("git.example.org:8443"))
+		Expect(registryCAKey("git.example.org:8443")).To(Equal("registry-git.example.org_8443.crt"))
+	})
+
+	It("records each host once, and each CA once", func() {
+		t := testTarget("https://" + svcHost)
+		t.addRegistry(svcHost, []byte(testCA))
+		t.addRegistry(svcHost, []byte(pubCA))
+		t.addRegistry("", []byte(testCA))
+		t.addRegistry(pubHost, nil)
+		Expect(t.registries).To(Equal([]registryCA{{host: svcHost, ca: []byte(testCA)}}))
+
+		t.caPEM = []byte(testCA)
+		t.addCA([]byte(testCA))
+		Expect(string(t.caPEM)).To(Equal(testCA))
+		t.addCA([]byte(pubCA))
+		Expect(string(t.caPEM)).To(Equal(testCA + pubCA))
+	})
+
+	It("mounts the registry CAs as a root daemon's certs.d", func() {
+		for _, spec := range []hyperspikeiov1.RunnerSpec{{}, {Rootless: true, UserNamespaces: true}} {
+			r := runner(spec)
+			tmpl := runnerStatefulSet(r, target()).Spec.Template
+			applyJobCA(r, target(), &tmpl)
+			d := tmpl.Spec.InitContainers[0]
+			Expect(d.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: registryCAVolume, MountPath: "/etc/docker/certs.d", ReadOnly: true}))
+			Expect(tmpl.Spec.Volumes).To(ContainElement(corev1.Volume{Name: registryCAVolume, VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "reg-job-ca"},
+					Items:                []corev1.KeyToPath{{Key: "registry-" + svcHost + ".crt", Path: svcHost + "/ca.crt"}},
+				}}}))
+		}
+	})
+
+	It("links a rootless daemon's certs.d to them", func() {
+		r := runner(hyperspikeiov1.RunnerSpec{Rootless: true})
+		tmpl := runnerStatefulSet(r, target()).Spec.Template
+		applyJobCA(r, target(), &tmpl)
+		c := tmpl.Spec.Containers[0]
+		Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: registryCAVolume, MountPath: "/forge-registry-ca", ReadOnly: true}))
+		Expect(c.Command[2]).To(ContainSubstring(`ln -sfn /forge-registry-ca "$HOME/.config/docker/certs.d"`))
+	})
+
+	It("keeps the registry CAs out of job containers", func() {
+		vs := jobCAVolumeSource(runner(hyperspikeiov1.RunnerSpec{}))
+		Expect(vs.ConfigMap.Items).To(ConsistOf(
+			corev1.KeyToPath{Key: runnerCAKey, Path: runnerCAKey},
+			corev1.KeyToPath{Key: jobCABundleKey, Path: jobCABundleKey}))
+		DeferCleanup(stubSystemRoots(""))
+		Expect(jobCAVolumeSource(runner(hyperspikeiov1.RunnerSpec{})).ConfigMap.Items).To(ConsistOf(
+			corev1.KeyToPath{Key: runnerCAKey, Path: runnerCAKey}))
+	})
+
+	It("mounts nothing for a forge without a private CA", func() {
+		r := runner(hyperspikeiov1.RunnerSpec{})
+		tmpl := runnerStatefulSet(r, testTarget("https://"+svcHost)).Spec.Template
+		applyJobCA(r, testTarget("https://"+svcHost), &tmpl)
+		Expect(tmpl.Spec.Volumes).NotTo(ContainElement(HaveField("Name", registryCAVolume)))
+	})
+
+	Describe("reconcile", func() {
+		var r *RunnerReconciler
+		var rn *hyperspikeiov1.Runner
+		forge := func() *hyperspikeiov1.Forge {
+			f := &hyperspikeiov1.Forge{ObjectMeta: metav1.ObjectMeta{Name: "reg-forge", Namespace: DEFAULT}}
+			f.Spec.Ingress.Host = pubHost
+			f.Spec.Ingress.Certificate = &hyperspikeiov1.CertificateIssuerSpec{}
+			return f
+		}
+
+		BeforeEach(func() {
+			r = &RunnerReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(20)}
+			rn = runner(hyperspikeiov1.RunnerSpec{Org: &hyperspikeiov1.OrgRef{Name: testOrgName}})
+			Expect(k8sClient.Create(ctx, rn)).To(Succeed())
+			DeferCleanup(func() {
+				cleanup(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "reg-job-ca", Namespace: DEFAULT}})
+				cleanup(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ingressCertName(forge()), Namespace: DEFAULT}})
+				cleanup(ctx, &hyperspikeiov1.Runner{ObjectMeta: metav1.ObjectMeta{Name: rn.Name, Namespace: DEFAULT}})
+			})
+		})
+
+		It("adds the public certificate's private CA for the public host", func() {
+			Expect(k8sClient.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: ingressCertName(forge()), Namespace: DEFAULT},
+				Data:       map[string][]byte{runnerCAKey: []byte(pubCA)},
+			})).To(Succeed())
+			t := target()
+			Expect(r.addPublicCA(ctx, &t, &managedRunner{h: &hclient.Client{Instance: forge()}})).To(Succeed())
+			Expect(t.registries).To(Equal([]registryCA{{host: pubHost, ca: []byte(pubCA)}, {host: svcHost, ca: []byte(testCA)}}))
+			Expect(string(t.caPEM)).To(Equal(testCA + pubCA))
+
+			Expect(r.upsertRunnerJobCA(ctx, rn, t)).To(Succeed())
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "reg-job-ca", Namespace: DEFAULT}, cm)).To(Succeed())
+			Expect(cm.Data).To(HaveKeyWithValue("registry-"+pubHost+".crt", pubCA))
+			Expect(cm.Data).To(HaveKeyWithValue("registry-"+svcHost+".crt", testCA))
+			Expect(cm.Data).To(HaveKeyWithValue(runnerCAKey, testCA+pubCA))
+		})
+
+		It("adds nothing for a publicly trusted certificate", func() {
+			Expect(k8sClient.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: ingressCertName(forge()), Namespace: DEFAULT},
+				Data:       map[string][]byte{"tls.crt": []byte("x")},
+			})).To(Succeed())
+			t := target()
+			Expect(r.addPublicCA(ctx, &t, &managedRunner{h: &hclient.Client{Instance: forge()}})).To(Succeed())
+			Expect(t.registries).To(HaveLen(1))
+			Expect(string(t.caPEM)).To(Equal(testCA))
 		})
 	})
 })
