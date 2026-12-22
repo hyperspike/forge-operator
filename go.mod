@@ -36,7 +36,7 @@ require (
 	golang.org/x/mod v0.44.0
 	google.golang.org/api v0.319.0
 	hyperspike.io/forge-operator/waf v0.0.0
-	hyperspike.io/valkey-operator v0.5.3
+	hyperspike.io/valkey-operator v0.5.4
 	k8s.io/api v0.37.4
 	k8s.io/apiextensions-apiserver v0.37.4
 	k8s.io/apimachinery v0.37.4
