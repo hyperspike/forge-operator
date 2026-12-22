@@ -358,11 +358,29 @@ own whose Pod Security level allows them:
 |------|---------------|-----|
 | default | root, in a privileged `docker:dind` sidecar | privileged |
 | `rootless: true` | UID 1000 in a user namespace, in the runner container (`gitea/runner:*-dind-rootless`) | privileged, which rootless Docker needs to set up its namespaces |
-| `rootless: true` + `userNamespaces: true` | as above | **not** privileged: its own user namespace (`hostUsers: false`) with unmasked `/proc`, unconfined seccomp and AppArmor, `SETUID`/`SETGID`, and `/dev/net/tun` |
+| `rootless: true` + `userNamespaces: true` | root of the pod's own user namespace (`hostUsers: false`), which is an unprivileged user on the node, in a `docker:dind` sidecar | **not** privileged: unmasked `/proc`, unconfined seccomp and AppArmor, and the capabilities Docker needs, all within the pod's user namespace |
 
 `userNamespaces` needs nodes with user-namespace support: Kubernetes 1.33+,
 Linux 6.3+ and containerd 2.0+ or CRI-O 1.25+. A job that escapes its
 container then lands as an unprivileged user on the node.
+
+With `userNamespaces`, the daemon isn't rootless Docker, whose nested user
+namespace would leave job containers too few IDs for images with files
+owned by `nobody` (65534), and whose network needs `/dev/net/tun`, which
+such a pod can't mount. Instead the daemon is root within the pod's user
+namespace, so job containers get all 65536 of the pod's IDs, and jobs
+reach the network through a bridge, as with the default daemon. What jobs
+can't do:
+
+- **Resource limits.** The pod's cgroup belongs to the node, so the daemon
+  can't create cgroups for job containers: they run in the daemon's,
+  without limits of their own, as with rootless Docker. `docker run
+  --memory` and similar flags fail; `daemonResources` limits all the jobs
+  together.
+- **Privileged containers.** `docker run --privileged` fails.
+
+The daemon uses legacy iptables when the node hasn't loaded the
+`nf_tables` modules, which a user namespace can't load.
 
 Treat runners as able to run whatever the org's repositories push. Don't
 share a runner between orgs with different trust levels.

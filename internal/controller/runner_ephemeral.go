@@ -318,7 +318,7 @@ func (r *RunnerReconciler) upsertEphemeralObjects(ctx context.Context, runner *h
 			return fmt.Errorf("CA ConfigMap: %w", err)
 		}
 	}
-	if err := r.upsertRunnerSubID(ctx, runner); err != nil {
+	if err := r.pruneRunnerSubID(ctx, runner); err != nil {
 		return fmt.Errorf("subordinate ID ConfigMap: %w", err)
 	}
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
