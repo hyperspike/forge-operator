@@ -101,7 +101,9 @@ Gateways.
 
 **Runner pods fail to start.** They need privileges; check the namespace's
 Pod Security level. `userNamespaces` needs node support (Kubernetes 1.33+,
-Linux 6.3+, containerd 2.0+).
+Linux 6.3+, containerd 2.0+ or CRI-O 1.25+). With `userNamespaces`, a job's
+`docker run --memory` or `--privileged` fails: job containers can't have
+cgroups or privileges of their own there.
 
 **`MigrateRepo` fails on an in-cluster or private URL.** Set
 `[migrations] ALLOW_LOCALNETWORKS` (and, on Forgejo, `ALLOW_UNENCRYPTED`

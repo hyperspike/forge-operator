@@ -81,11 +81,15 @@ type RunnerSpec struct {
 	Rootless bool `json:"rootless"`
 
 	// userNamespaces runs the runner pod in its own user namespace
-	// (hostUsers: false) and drops privileged mode: the pod gets an unmasked
-	// /proc, unconfined seccomp and AppArmor profiles, the SETUID and SETGID
-	// capabilities, and /dev/net/tun from the node. Requires rootless, and
-	// nodes that support user namespaces (Kubernetes 1.33+, a Linux 6.3+
-	// kernel and containerd 2.0+ or CRI-O 1.25+).
+	// (hostUsers: false) and drops privileged mode. The Docker daemon then
+	// runs as root of that user namespace, an unprivileged user on the node,
+	// in a sidecar with an unmasked /proc, unconfined seccomp and AppArmor
+	// profiles and the capabilities it needs within the namespace, rather
+	// than as rootless Docker. Job containers get the pod's 65536 IDs but no
+	// cgroup limits of their own, so they can't set resource limits or run
+	// privileged; the pod's limits (daemonResources) cover them all.
+	// Requires rootless, and nodes that support user namespaces (Kubernetes
+	// 1.33+, a Linux 6.3+ kernel and containerd 2.0+ or CRI-O 1.25+).
 	// +optional
 	UserNamespaces bool `json:"userNamespaces,omitempty"`
 
@@ -106,12 +110,14 @@ type RunnerSpec struct {
 	Labels []string `json:"labels,omitempty"`
 
 	// resources for the runner container, which runs the jobs' Docker
-	// daemon too when rootless.
+	// daemon too when rootless without userNamespaces.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	// daemonResources for the privileged Docker daemon sidecar that runs
-	// the jobs when the runner isn't rootless. Not read when rootless.
+	// daemonResources for the Docker daemon sidecar that runs the jobs:
+	// privileged when the runner isn't rootless, in the pod's own user
+	// namespace with userNamespaces. Not read when rootless without
+	// userNamespaces.
 	// +optional
 	DaemonResources *corev1.ResourceRequirements `json:"daemonResources,omitempty"`
 

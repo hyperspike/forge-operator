@@ -287,7 +287,7 @@ func statefulSetRolledOut(sts *appsv1.StatefulSet) bool {
 func applyRunnerResources(runner *hyperv1.Runner, pod *corev1.PodSpec) {
 	if runner.Spec.Resources != nil {
 		for i := range pod.Containers {
-			if pod.Containers[i].Name == "runner" {
+			if pod.Containers[i].Name == runnerContainer {
 				pod.Containers[i].Resources = *runner.Spec.Resources.DeepCopy()
 			}
 		}

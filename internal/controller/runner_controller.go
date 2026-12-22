@@ -202,7 +202,7 @@ func (r *RunnerReconciler) upsertRunner(ctx context.Context, runner *hyperv1.Run
 			}
 		}
 	}
-	if err := r.upsertRunnerSubID(ctx, runner); err != nil {
+	if err := r.pruneRunnerSubID(ctx, runner); err != nil {
 		return fmt.Errorf("subordinate ID ConfigMap: %w", err)
 	}
 	if err := r.upsertRunnerJobRBAC(ctx, runner); err != nil {
@@ -435,12 +435,8 @@ mkdir -p "$HOME/.config/docker"
 printf '{"dns":[%s],"dns-search":[%s],"dns-opts":[%s]}\n' "$(list nameserver)" "$(list search)" "$(list options)" > "$HOME/.config/docker/daemon.json"
 exec s6-svscan /etc/s6`
 
-// subIDRange is the subordinate ID range rootless Docker maps a job's
-// users into. A pod with its own user namespace only has IDs 0-65535, so the
-// image's default range (100000+) doesn't exist there; use the IDs above the
-// runner's own UID instead.
-const subIDRange = "rootless:1001:64535\n"
-
+// runnerSubIDName is the ConfigMap of subordinate ID ranges that rootless
+// runners with user namespaces mounted before they ran usernsRunnerPod.
 func runnerSubIDName(runner *hyperv1.Runner) string {
 	return runner.Name + "-subid"
 }
@@ -576,7 +572,7 @@ func dindRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 			{
 				// The image's entrypoint, tini and run.sh, execs
 				// gitea-runner, so it gets the kubelet's SIGTERM.
-				Name:  "runner",
+				Name:  runnerContainer,
 				Image: defaultImage(runnerImage),
 				Env: append([]corev1.EnvVar{
 					{
@@ -608,9 +604,12 @@ func dindRunnerPod(common []corev1.EnvVar) corev1.PodSpec {
 }
 
 // rootlessRunnerPod runs gitea-runner and a rootless Docker daemon together in
-// one container as UID 1000. Without user namespaces the container is still
-// privileged, as upstream documents; with them it isn't.
+// one container as UID 1000, which is still privileged, as upstream
+// documents. With user namespaces the pod is usernsRunnerPod instead.
 func rootlessRunnerPod(runner *hyperv1.Runner, common []corev1.EnvVar) corev1.PodSpec {
+	if runner.Spec.UserNamespaces {
+		return usernsRunnerPod(common)
+	}
 	pod := corev1.PodSpec{
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsUser:    nonRootID(),
@@ -630,7 +629,7 @@ func rootlessRunnerPod(runner *hyperv1.Runner, common []corev1.EnvVar) corev1.Po
 		},
 		Containers: []corev1.Container{
 			{
-				Name:    "runner",
+				Name:    runnerContainer,
 				Image:   defaultImage(runnerRootlessImage),
 				Command: []string{"bash", "-c", rootlessRunnerScript},
 				Env:     common,
@@ -650,72 +649,15 @@ func rootlessRunnerPod(runner *hyperv1.Runner, common []corev1.EnvVar) corev1.Po
 			},
 		},
 	}
-	if !runner.Spec.UserNamespaces {
-		return pod
-	}
-
-	// Without privileged, rootless Docker needs: seccomp and AppArmor that
-	// allow it to create user namespaces, an unmasked /proc to mount in job
-	// containers (only allowed with hostUsers: false), SETUID and SETGID for
-	// newuidmap/newgidmap, which get them through file capabilities, and a
-	// tun device for its network namespace.
-	pod.HostUsers = new(false)
-	charDevice := corev1.HostPathCharDev
-	pod.Volumes = append(pod.Volumes,
-		corev1.Volume{
-			Name: "tun",
-			VolumeSource: corev1.VolumeSource{
-				HostPath: &corev1.HostPathVolumeSource{Path: "/dev/net/tun", Type: &charDevice},
-			},
-		},
-		corev1.Volume{
-			Name: "subid",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: runnerSubIDName(runner)},
-				},
-			},
-		},
-	)
-	c := &pod.Containers[0]
-	unmasked := corev1.UnmaskedProcMount
-	c.SecurityContext = &corev1.SecurityContext{
-		AllowPrivilegeEscalation: new(true),
-		ProcMount:                &unmasked,
-		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
-		AppArmorProfile:          &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
-		Capabilities: &corev1.Capabilities{
-			Drop: []corev1.Capability{dropAll},
-			Add:  []corev1.Capability{"SETUID", "SETGID"},
-		},
-	}
-	c.VolumeMounts = append(c.VolumeMounts,
-		corev1.VolumeMount{Name: "tun", MountPath: "/dev/net/tun"},
-		corev1.VolumeMount{Name: "subid", MountPath: "/etc/subuid", SubPath: "subuid"},
-		corev1.VolumeMount{Name: "subid", MountPath: "/etc/subgid", SubPath: "subgid"},
-	)
 	return pod
 }
 
-// upsertRunnerSubID manages the ConfigMap with the subordinate ID ranges a
-// rootless runner in its own user namespace needs, and removes it otherwise.
-func (r *RunnerReconciler) upsertRunnerSubID(ctx context.Context, runner *hyperv1.Runner) error {
+// pruneRunnerSubID removes the ConfigMap of subordinate ID ranges that
+// rootless runners with user namespaces used to mount, once no runner pod
+// mounts it.
+func (r *RunnerReconciler) pruneRunnerSubID(ctx context.Context, runner *hyperv1.Runner) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: runnerSubIDName(runner), Namespace: runner.Namespace}}
-	if !runner.Spec.UserNamespaces {
-		if err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil {
-			return client.IgnoreNotFound(err)
-		}
-		if !metav1.IsControlledBy(cm, runner) {
-			return nil
-		}
-		return client.IgnoreNotFound(r.Delete(ctx, cm))
-	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
-		cm.Labels = labels(runner.Name)
-		cm.Data = map[string]string{"subuid": subIDRange, "subgid": subIDRange}
-		return controllerutil.SetControllerReference(runner, cm, r.Scheme)
-	})
-	return err
+	return r.pruneRunnerObject(ctx, runner, cm)
 }
 
 func (r *RunnerReconciler) upsertRunnerSts(ctx context.Context, runner *hyperv1.Runner, t runnerTarget) error {

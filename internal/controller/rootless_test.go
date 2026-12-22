@@ -24,9 +24,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -172,19 +174,45 @@ var _ = Describe("rootless", func() {
 			Expect(c.Command[2]).NotTo(ContainSubstring(".s6-svscan"))
 		})
 
-		It("drops privileged mode with user namespaces", func() {
+		It("runs an unprivileged root daemon in the pod's own user namespace", func() {
 			pod := runnerStatefulSet(runner(true, true), testTarget(url)).Spec.Template.Spec
-			c := pod.Containers[0]
 			Expect(pod.HostUsers).To(HaveValue(BeFalse()))
-			Expect(c.SecurityContext.Privileged).To(BeNil())
-			Expect(c.SecurityContext.ProcMount).To(HaveValue(Equal(corev1.UnmaskedProcMount)))
-			Expect(c.SecurityContext.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeUnconfined))
-			Expect(c.SecurityContext.AppArmorProfile.Type).To(Equal(corev1.AppArmorProfileTypeUnconfined))
-			Expect(c.SecurityContext.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
-			Expect(c.SecurityContext.Capabilities.Add).To(ConsistOf(corev1.Capability("SETUID"), corev1.Capability("SETGID")))
-			Expect(mounts(c)).To(HaveKeyWithValue("/dev/net/tun", "tun"))
-			Expect(mounts(c)).To(HaveKeyWithValue("/etc/subuid", "subid"))
-			Expect(mounts(c)).To(HaveKeyWithValue("/etc/subgid", "subid"))
+			Expect(pod.Volumes).NotTo(ContainElement(HaveField("Name", "tun")))
+			Expect(pod.Containers).To(HaveLen(1))
+			c := pod.Containers[0]
+			Expect(c.Image).To(Equal(runnerImage))
+			Expect(c.Command).To(BeEmpty())
+			Expect(c.Env).To(ContainElement(corev1.EnvVar{Name: "DOCKER_HOST", Value: "unix:///run/docker/docker.sock"}))
+			Expect(mounts(c)).To(HaveKeyWithValue(usernsSocketDir, "docker-socket"))
+			Expect(mounts(c)).To(HaveKeyWithValue(runnerDataDir, dataVolume))
+
+			Expect(pod.InitContainers).To(HaveLen(1))
+			d := pod.InitContainers[0]
+			Expect(d.Name).To(Equal("daemon"))
+			Expect(d.Image).To(Equal(dindImage))
+			Expect(d.RestartPolicy).To(HaveValue(Equal(corev1.ContainerRestartPolicyAlways)))
+			Expect(d.StartupProbe).NotTo(BeNil())
+			sc := d.SecurityContext
+			Expect(sc.Privileged).To(BeNil())
+			Expect(sc.RunAsUser).To(HaveValue(BeEquivalentTo(0)))
+			Expect(sc.ProcMount).To(HaveValue(Equal(corev1.UnmaskedProcMount)))
+			Expect(sc.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeUnconfined))
+			Expect(sc.AppArmorProfile.Type).To(Equal(corev1.AppArmorProfileTypeUnconfined))
+			Expect(sc.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
+			Expect(sc.Capabilities.Add).To(ContainElements(corev1.Capability("SYS_ADMIN"), corev1.Capability("NET_ADMIN")))
+			Expect(mounts(d)).To(HaveKeyWithValue(usernsSocketDir, "docker-socket"))
+			Expect(mounts(d)).To(HaveKeyWithValue(usernsDockerDir, "docker-data"))
+			// Not the image's entrypoint, whose dind script needs a
+			// writable cgroup.
+			Expect(d.Command[2]).To(ContainSubstring("exec dockerd"))
+			Expect(d.Command[2]).To(ContainSubstring("--rootless=true"))
+		})
+
+		It("puts spec.daemonResources on the daemon with user namespaces", func() {
+			rn := runner(true, true)
+			rn.Spec.DaemonResources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{"memory": resource.MustParse("2Gi")}}
+			pod := runnerStatefulSet(rn, testTarget(url)).Spec.Template.Spec
+			Expect(pod.InitContainers[0].Resources.Limits).To(HaveKeyWithValue(corev1.ResourceMemory, resource.MustParse("2Gi")))
 		})
 
 		It("adds the instance CA to the runner container's trusted CAs", func() {
@@ -280,21 +308,16 @@ var _ = Describe("rootless", func() {
 			Expect(live().Spec.Replicas).To(HaveValue(BeEquivalentTo(3)))
 		})
 
-		It("manages the subordinate ID ConfigMap with user namespaces", func() {
-			Expect(r.upsertRunnerSubID(ctx, rn)).To(Succeed())
-			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, subIDKey, &corev1.ConfigMap{}))).To(BeTrue())
+		It("removes the subordinate ID ConfigMap user namespaces used to mount", func() {
+			Expect(k8sClient.Get(ctx, key, rn)).To(Succeed())
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: subIDKey.Name, Namespace: DEFAULT}}
+			Expect(controllerutil.SetControllerReference(rn, cm, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 
-			set(true, true)
-			Expect(r.upsertRunnerSubID(ctx, rn)).To(Succeed())
-			cm := &corev1.ConfigMap{}
-			Expect(k8sClient.Get(ctx, subIDKey, cm)).To(Succeed())
-			Expect(cm.Data).To(HaveKeyWithValue("subuid", "rootless:1001:64535\n"))
-			Expect(cm.Data).To(HaveKeyWithValue("subgid", "rootless:1001:64535\n"))
-			Expect(metav1.IsControlledBy(cm, rn)).To(BeTrue())
-
-			set(true, false)
-			Expect(r.upsertRunnerSubID(ctx, rn)).To(Succeed())
+			Expect(r.pruneRunnerSubID(ctx, rn)).To(Succeed())
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, subIDKey, &corev1.ConfigMap{}))).To(BeTrue())
+			Expect(r.pruneRunnerSubID(ctx, rn)).To(Succeed())
 		})
+
 	})
 })
