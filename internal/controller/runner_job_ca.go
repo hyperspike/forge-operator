@@ -75,7 +75,7 @@ var systemRootFiles = []string{
 // has none, in which case jobs get the CA alone and no bundle.
 var systemRoots = sync.OnceValue(func() []byte {
 	for _, f := range systemRootFiles {
-		if b, err := os.ReadFile(f); err == nil && len(bytes.TrimSpace(b)) > 0 {
+		if b, err := os.ReadFile(f); err == nil && len(bytes.TrimSpace(b)) > 0 { // #nosec G304 -- a fixed list of system paths
 			return b
 		}
 	}
