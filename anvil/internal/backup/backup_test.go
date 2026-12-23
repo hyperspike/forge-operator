@@ -46,6 +46,7 @@ const (
 	storeLFS    = "lfs"
 	storeAttach = "attachments"
 	storeAvatar = "avatars"
+	testImage   = "codeberg.org/forgejo/forgejo:15.0.13"
 )
 
 // memStore is an in-memory object store.
@@ -215,7 +216,7 @@ func TestWrite(t *testing.T) {
 	dest := newMemStore(nil)
 	now := time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC)
 
-	m, err := Write(context.Background(), &fakeForge{layout: layout}, dest, now)
+	m, err := Write(context.Background(), &fakeForge{layout: layout}, dest, testImage, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +267,9 @@ func TestWrite(t *testing.T) {
 	if got.Format != FormatVersion || got.Database != testDB || !got.CreatedAt.Equal(now) {
 		t.Errorf("manifest = %+v", got)
 	}
+	if got.Forge != testImage {
+		t.Errorf("manifest forge = %q, want %q", got.Forge, testImage)
+	}
 	if !slices.Equal(got.Stores, []string{"attachments", "avatars", "lfs"}) {
 		t.Errorf("manifest stores = %v", got.Stores)
 	}
@@ -302,7 +306,7 @@ func TestWriteFailureLeavesNoManifest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.forge.layout = testLayout(t)
-			if _, err := Write(context.Background(), tc.forge, tc.dest, time.Now()); err == nil {
+			if _, err := Write(context.Background(), tc.forge, tc.dest, testImage, time.Now()); err == nil {
 				t.Fatal("Write succeeded")
 			}
 			if _, ok := tc.dest.objects[ManifestPart]; ok {
@@ -315,7 +319,7 @@ func TestWriteFailureLeavesNoManifest(t *testing.T) {
 func TestWriteCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Write(ctx, &fakeForge{layout: testLayout(t)}, newMemStore(nil), time.Now()); !errors.Is(err, context.Canceled) {
+	if _, err := Write(ctx, &fakeForge{layout: testLayout(t)}, newMemStore(nil), testImage, time.Now()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

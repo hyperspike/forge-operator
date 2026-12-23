@@ -162,7 +162,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	if err != nil {
 		return reconcile.Result{}, r.finish(ctx, b, nil, fmt.Errorf("open backup bucket %s: %w", dest.Bucket, err))
 	}
-	m, err := backup.Write(ctx, r.Forge, store, b.Status.StartedAt.Time)
+	m, err := backup.Write(ctx, r.Forge, store, b.Status.Forge, b.Status.StartedAt.Time)
 	if err != nil {
 		logger.Error(err, "backup failed")
 	} else {

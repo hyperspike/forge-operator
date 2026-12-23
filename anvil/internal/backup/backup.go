@@ -123,7 +123,12 @@ type Part struct {
 type Manifest struct {
 	Format    int       `json:"format"`
 	CreatedAt time.Time `json:"createdAt"`
-	Database  string    `json:"database"`
+	// Forge is the image of the forge the backup was taken from, as in the
+	// Backup's status.forge, so that it's known when the Backup is gone: the
+	// backup restores into the same forge, at that version or newer. Empty
+	// in backups written before it was recorded.
+	Forge    string `json:"forge,omitempty"`
+	Database string `json:"database"`
 	// Stores are the object stores backed up, by name.
 	Stores []string `json:"stores"`
 	Parts  []Part   `json:"parts"`
@@ -138,13 +143,15 @@ func (m *Manifest) Size() int64 {
 	return n
 }
 
-// Write writes a backup of the forge to dest.
-func Write(ctx context.Context, f Forge, dest Store, now time.Time) (*Manifest, error) {
+// Write writes a backup of the forge to dest. image is the forge's image,
+// recorded in the manifest: anvil itself only knows the release it was built
+// against, not the one that's running.
+func Write(ctx context.Context, f Forge, dest Store, image string, now time.Time) (*Manifest, error) {
 	layout, err := f.BackupLayout(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load forge settings: %w", err)
 	}
-	m := &Manifest{Format: FormatVersion, CreatedAt: now.UTC(), Database: layout.Database}
+	m := &Manifest{Format: FormatVersion, CreatedAt: now.UTC(), Forge: image, Database: layout.Database}
 
 	add := func(name string, write func(w io.Writer) (int64, error)) error {
 		if err := ctx.Err(); err != nil {
