@@ -26,8 +26,8 @@ public access blocked), and lets Gitea's identity list, read and write it but
 **not delete** from it. A compromised Gitea can't destroy its own backups.
 
 On each tick of `schedule` the operator creates a `Backup` named
-`<name>-<YYYYMMDD>-<HHMM>`. Without a schedule, backups are only taken when
-you create one. The `BackupScheduled` condition is False with reason
+`<name>-<YYYYMMDD>-<HHMM>`. Without a schedule (`backup: {}`), backups are
+only taken when you create one, and before upgrades. The `BackupScheduled` condition is False with reason
 `InvalidSchedule` if the cron expression doesn't parse.
 
 ## What a backup holds
@@ -49,6 +49,9 @@ sessions, queues and repository archives are left out; the forge rebuilds
 them.
 
 ## An on-demand backup
+
+The instance needs `spec.backup`, even if it's empty (`backup: {}`): it's what
+creates the bucket. A `Backup` of an instance without it fails.
 
 ```yaml
 apiVersion: hyperspike.io/v1
@@ -77,8 +80,8 @@ the `ForgeBackupLate` and `ForgeBackupFailed`
 stop completing.
 
 The operator takes one itself before rolling the forge onto a new release
-(see [Upgrading](upgrading.md#the-pre-upgrade-backup)); without
-`spec.backup`, take one before every forge upgrade.
+(see [Upgrading](upgrading.md#the-pre-upgrade-backup)), but only with
+`spec.backup` set.
 
 ## Retention
 
