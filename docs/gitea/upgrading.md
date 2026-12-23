@@ -132,8 +132,12 @@ spec:
     backup: false
 ```
 
-Without `spec.backup`, no backup is taken: take one
-[by hand](backup-restore.md#an-on-demand-backup) before upgrading.
+Without `spec.backup`, no backup is taken, and a `Backup` you create fails.
+With [object storage](../object-storage/README.md) of type `s3`, `gcs` or
+`azure`, set `backup: {}` before you change the image: it turns backups on
+without a schedule, and the operator takes the pre-upgrade one. Otherwise,
+back the forge up yourself first, for example with `gitea dump` or
+`forgejo dump`.
 
 To roll back after a migration, [restore](backup-restore.md#restoring) the
 backup into a new instance at the old version.
