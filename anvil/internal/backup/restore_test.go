@@ -98,7 +98,7 @@ func restoreTarget(t *testing.T) *fakeRestorer {
 func backupOf(t *testing.T) *memStore {
 	t.Helper()
 	dest := newMemStore(nil)
-	if _, err := Write(context.Background(), &fakeForge{layout: testLayout(t)}, dest, time.Now()); err != nil {
+	if _, err := Write(context.Background(), &fakeForge{layout: testLayout(t)}, dest, testImage, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return dest
@@ -224,6 +224,31 @@ func TestRestoreIncompleteBackup(t *testing.T) {
 	delete(src.objects, ManifestPart)
 	if err := Restore(context.Background(), restoreTarget(t), src); err == nil || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Backups written before the manifest had the forge's image still restore.
+func TestRestoreManifestWithoutForge(t *testing.T) {
+	src := backupOf(t)
+	var m map[string]any
+	if err := json.Unmarshal(src.objects[ManifestPart], &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["forge"] != testImage {
+		t.Fatalf("manifest forge = %v, want %s", m["forge"], testImage)
+	}
+	delete(m, "forge")
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.objects[ManifestPart] = b
+	target := restoreTarget(t)
+	if err := Restore(context.Background(), target, src); err != nil {
+		t.Fatal(err)
+	}
+	if !target.committed {
+		t.Error("database not restored")
 	}
 }
 

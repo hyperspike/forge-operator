@@ -41,7 +41,7 @@ anvil writes each backup from inside the forge pod, under
 | `data.tar.gz` | the data directory: `app.ini` (with `SECRET_KEY`), SSH host keys, JWT keys, `custom/` |
 | `repos.tar.gz` | the repositories and wikis |
 | `storage/<name>.tar.gz` | LFS, attachments, packages, avatars, Actions logs and artifacts |
-| `manifest.json` | sizes and SHA-256s of the above; written last |
+| `manifest.json` | sizes and SHA-256s of the above, and the forge's image; written last |
 
 That's what `gitea dump` and `forgejo dump` hold, plus the avatars and Actions
 data the dump commands skip when they're in object storage. Logs, indexes,
@@ -123,6 +123,9 @@ location instead, as its `status.destination` was:
       bucket: forge-operator-backup-gitea-default-0b9c4c6e8f6e
       path: before-upgrade/
 ```
+
+`forge` in the backup's `manifest.json` is the image it was taken from, for
+choosing `spec.image`. Backups taken before anvil recorded it don't have it.
 
 The operator gives the new instance read access to the backup bucket and
 runs anvil's `restore` init container before the forge first starts. It

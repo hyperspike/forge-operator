@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -36,7 +37,7 @@ import (
 )
 
 // fakeStore records what is saved to it.
-type fakeStore struct{ saved map[string]int }
+type fakeStore struct{ saved map[string][]byte }
 
 func (s *fakeStore) Iterate(func(string, int64, io.Reader) error) error { return nil }
 
@@ -44,7 +45,7 @@ func (s *fakeStore) Open(string) (io.ReadCloser, error) { return nil, io.EOF }
 
 func (s *fakeStore) Save(path string, r io.Reader, _ int64) (int64, error) {
 	b, err := io.ReadAll(r)
-	s.saved[path] = len(b)
+	s.saved[path] = b
 	return int64(len(b)), err
 }
 
@@ -110,11 +111,13 @@ var _ = Describe("Backup Controller", func() {
 	}
 
 	BeforeEach(func() {
-		forge = &fakeForge{dataPath: GinkgoT().TempDir(), dest: &fakeStore{saved: map[string]int{}}}
+		forge = &fakeForge{dataPath: GinkgoT().TempDir(), dest: &fakeStore{saved: map[string][]byte{}}}
 	})
 
 	It("writes a pending backup to its destination and completes it", func() {
-		setup(newBackup(testInstance, hyperv1.BackupPending))
+		pending := newBackup(testInstance, hyperv1.BackupPending)
+		pending.Status.Forge = "codeberg.org/forgejo/forgejo:15.0.13"
+		setup(pending)
 		_, err := r.Reconcile(context.Background(), reqFor(name))
 		Expect(err).NotTo(HaveOccurred())
 
@@ -122,6 +125,9 @@ var _ = Describe("Backup Controller", func() {
 		Expect(forge.prefix).To(Equal(name + "/"))
 		Expect(forge.dest.saved).To(HaveKey(backup.ManifestPart))
 		Expect(forge.dest.saved).To(HaveKey(backup.DatabasePart))
+		var m backup.Manifest
+		Expect(json.Unmarshal(forge.dest.saved[backup.ManifestPart], &m)).To(Succeed())
+		Expect(m.Forge).To(Equal(pending.Status.Forge), "the manifest names the forge the Backup was taken from")
 
 		b := get()
 		Expect(b.Status.Phase).To(Equal(hyperv1.BackupCompleted))
