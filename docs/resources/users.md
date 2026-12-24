@@ -228,6 +228,22 @@ has the details.
 `spec.actions` sets secrets and variables for the user's own repositories;
 see [Actions secrets and variables](actions.md).
 
+## Imported accounts
+
+The operator creates a `User` for each forge account that has none, such as
+the forge's admin and people who signed up. It goes in the namespace of the
+`Forge`, or, for a forge reached through a connection, in the namespace of
+the `User` being synced. Deleting an imported `User` deletes its account,
+like any other's.
+
+v0.10.4 and earlier created it in the namespace of whichever `User` was being
+synced, such as a bot's in an app's namespace, and an upgrade doesn't move it.
+Before you delete a namespace, check which accounts would go with it:
+
+```sh
+kubectl get users.hyperspike.io -n <namespace>
+```
+
 ## Deleting
 
 Deleting a `User` deletes the account, except a bot's account it didn't

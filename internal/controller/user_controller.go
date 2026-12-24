@@ -207,7 +207,7 @@ func (s *userSync) markSynced(user *hyperv1.User, err error) ctrl.Result {
 }
 
 // importUsers creates a User for each forge account that has none, in the
-// namespace of usr.
+// namespace importNamespace names.
 func (r *userSync) importUsers(ctx context.Context, usr *hyperv1.User) error {
 	users, err := r.listUsers(ctx)
 	if err != nil {
@@ -410,12 +410,25 @@ func (r *userSync) upsertUser(ctx context.Context, user *hyperv1.User) error {
 	return nil
 }
 
+// importNamespace is where the Users imported while syncing usr go: beside
+// their Forge. usr can be in another namespace, such as a bot's in the
+// namespace of the app that uses it, and deleting that namespace would
+// delete the accounts of the Users in it. A forge reached through a
+// connection has no Forge, and the connection's Secrets are read from the
+// User's own namespace, so those go beside usr.
+func importNamespace(usr *hyperv1.User) string {
+	if usr.Spec.Instance.Connection != nil {
+		return usr.Namespace
+	}
+	return instanceKey(usr.Spec.Instance, usr.Namespace).Namespace
+}
+
 func (r *UserReconciler) createUser(ctx context.Context, usr *hyperv1.User, gitUser *g.User) error {
 	logger := log.FromContext(ctx)
 	user := &hyperv1.User{
 		ObjectMeta: ctrl.ObjectMeta{
 			Name:      gitUser.UserName,
-			Namespace: usr.Namespace,
+			Namespace: importNamespace(usr),
 		},
 		Spec: hyperv1.UserSpec{
 			Email:    gitUser.Email,
