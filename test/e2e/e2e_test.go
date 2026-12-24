@@ -36,7 +36,7 @@ const (
 	forges   = "forges.hyperspike.io"
 	users    = "users.hyperspike.io"
 	orgs     = "orgs.hyperspike.io"
-	repos    = "repos.hyperspike.io"
+	repos    = "repoes.hyperspike.io"
 	auths    = "auths.hyperspike.io"
 	runners  = "runners.hyperspike.io"
 	forgeObj = forges + "/" + forgeName
