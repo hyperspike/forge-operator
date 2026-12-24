@@ -234,6 +234,8 @@ rules:
   - create
 # Spilo keeps Patroni's leader lock and config in ConfigMaps
 # (postgres-operator v2.0.3 sets KUBERNETES_USE_CONFIGMAPS on its pods).
+# No deletecollection: forge-operator binds this role in each Forge's
+# namespace, and RBAC refuses a binding that grants more than it holds.
 - apiGroups:
   - ""
   resources:
@@ -241,7 +243,6 @@ rules:
   verbs:
   - create
   - delete
-  - deletecollection
   - get
   - list
   - patch
