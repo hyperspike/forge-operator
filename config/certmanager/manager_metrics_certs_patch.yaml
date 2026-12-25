@@ -3,16 +3,17 @@
 - op: add
   path: /spec/template/spec/containers/0/args/-
   value: --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
+# Appended: the manager already mounts /tmp (config/manager).
 - op: add
-  path: /spec/template/spec/containers/0/volumeMounts
+  path: /spec/template/spec/containers/0/volumeMounts/-
   value:
-  - mountPath: /tmp/k8s-metrics-server/metrics-certs
+    mountPath: /tmp/k8s-metrics-server/metrics-certs
     name: metrics-certs
     readOnly: true
 - op: add
-  path: /spec/template/spec/volumes
+  path: /spec/template/spec/volumes/-
   value:
-  - name: metrics-certs
+    name: metrics-certs
     secret:
       secretName: metrics-server-cert
       optional: false

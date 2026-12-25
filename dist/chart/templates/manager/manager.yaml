@@ -133,6 +133,8 @@ spec:
           {}
           {{- end }}
         volumeMounts:
+          - mountPath: /tmp
+            name: manager-tmp
           {{- if .Values.manager.extraVolumeMounts }}
           {{- toYaml .Values.manager.extraVolumeMounts | nindent 10 }}
           {{- end }}
@@ -152,6 +154,10 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.manager.terminationGracePeriodSeconds }}
       {{- end }}
       volumes:
+        - name: manager-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
         {{- if .Values.manager.extraVolumes }}
         {{- toYaml .Values.manager.extraVolumes | nindent 8 }}
         {{- end }}
