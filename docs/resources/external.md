@@ -80,6 +80,8 @@ administrator's in another.
 | `Runner` with `spec.instance` (instance-wide) | site administrator | `write:admin` |
 | `OAuthApp` | the user the application belongs to | `write:user` |
 
+A `Repo` with `spec.labels` also needs `write:issue`.
+
 An org owner's token can't manage `User`s or instance-wide `Runner`s.
 Before it creates anything, the operator checks that such a resource's
 token may use the forge's admin API, and if not sets `Ready` False with

@@ -22,7 +22,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -31,6 +30,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -2021,6 +2021,28 @@ func apiURL(gitea *hyperv1.Forge) string {
 // which anvil reads as GITEA_ADMIN_ID.
 const adminIDKey = "id"
 
+// adminTokenScopesKey is the admin Secret's key for the scopes its token was
+// created with. A token without it predates the key, and v0.10.4 and earlier
+// created it without write:issue.
+const adminTokenScopesKey = "token-scopes"
+
+// adminTokenKey is the admin Secret's key for the operator's API token.
+const adminTokenKey = "token" // #nosec G101 -- a Secret key, not a credential
+
+// adminTokenName is the name of the operator's token on the admin account.
+const adminTokenName = "admin"
+
+// adminTokenScopes are the operator's token's scopes. write:issue covers a
+// Repo's labels. Changing them replaces the token on every forge.
+var adminTokenScopes = []string{"write:admin", "write:issue", "write:organization", "write:repository", "write:user"}
+
+// adminTokenCurrent reports whether secret holds a token created with
+// adminTokenScopes.
+func adminTokenCurrent(secret *corev1.Secret) bool {
+	return len(secret.Data[adminTokenKey]) != 0 &&
+		string(secret.Data[adminTokenScopesKey]) == strings.Join(adminTokenScopes, ",")
+}
+
 // adminToken fills in the admin Secret's API token and the admin account's
 // user ID, once Gitea's API answers.
 func (r *ForgeReconciler) adminToken(ctx context.Context, gitea *hyperv1.Forge) error {
@@ -2038,7 +2060,7 @@ func (r *ForgeReconciler) adminToken(ctx context.Context, gitea *hyperv1.Forge) 
 		logger.Error(err, "failed getting admin secret "+gitea.Name+"-admin ")
 		return err
 	}
-	if len(secret.Data["token"]) != 0 && len(secret.Data[adminIDKey]) != 0 {
+	if adminTokenCurrent(secret) && len(secret.Data[adminIDKey]) != 0 {
 		return nil
 	}
 	base := "http://" + gitea.Name + "." + gitea.Namespace + ".svc"
@@ -2050,7 +2072,10 @@ func (r *ForgeReconciler) adminToken(ctx context.Context, gitea *hyperv1.Forge) 
 		logger.Error(err, "failed to get http client")
 		return err
 	}
-	if len(secret.Data["token"]) == 0 {
+	if !adminTokenCurrent(secret) {
+		if len(secret.Data[adminTokenKey]) != 0 {
+			logger.Info("replacing the admin token to change its scopes", "scopes", adminTokenScopes)
+		}
 		if err := r.createAdminToken(ctx, gitea, secret, httpClient, base); err != nil {
 			return err
 		}
@@ -2074,51 +2099,77 @@ func (r *ForgeReconciler) adminToken(ctx context.Context, gitea *hyperv1.Forge) 
 	return nil
 }
 
-// createAdminToken creates the operator's API token and puts it in secret.
+// createAdminToken creates the operator's API token and puts it in secret,
+// with the scopes it was created with.
 func (r *ForgeReconciler) createAdminToken(ctx context.Context, gitea *hyperv1.Forge, secret *corev1.Secret,
 	httpClient *http.Client, base string) error {
 	logger := log.FromContext(ctx)
 	logger.Info("creating admin token", "SecretName", gitea.Name+"-admin")
-	body := []byte(`{"name":"admin","scopes": ["write:admin","write:organization","write:repository","write:user"]}`)
-	url := base + "/api/v1/users/gitea/tokens"
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	token, err := newAdminToken(ctx, httpClient, base, string(secret.Data[USERNAME]), string(secret.Data[PASSWORD]))
 	if err != nil {
-		logger.Error(err, "failed creating new http request")
+		logger.Error(err, "failed creating the admin token")
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	auth := base64.StdEncoding.EncodeToString([]byte(string(secret.Data[USERNAME]) + ":" + string(secret.Data[PASSWORD])))
-	req.Header.Set("Authorization", "Basic "+auth)
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		logger.Error(err, "failed posting to url "+url)
-		return err
-	}
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			logger.Info("failed to close token body")
-		}
-	}()
-	body, err = io.ReadAll(resp.Body)
-	if err != nil {
-		logger.Error(err, "failed reading body from url "+url)
-		return err
-	}
-	var tresp tokenResponse
-	err = json.Unmarshal(body, &tresp)
-	if err != nil {
-		logger.Error(err, "failed json unmarshal "+url)
-		return err
-	}
-	if tresp.Token == "" {
-		logger.Error(err, "token not found in response", "response", string(body))
-		return fmt.Errorf("token not found in response")
-	}
-	secret.Data["token"] = []byte(tresp.Token)
+	secret.Data[adminTokenKey] = []byte(token)
+	secret.Data[adminTokenScopesKey] = []byte(strings.Join(adminTokenScopes, ","))
 	r.Recorder.Eventf(gitea, secret, corev1.EventTypeNormal, "Creating",
 		"AdminTokenCreate", "Admin token created and added to %s secret", gitea.Name+"-admin")
 	markGitea(gitea, conditionAPIToken, metav1.ConditionTrue, "Provisioned", "API token provisioned")
 	return nil
+}
+
+// newAdminToken creates the admin account's token named adminTokenName, with
+// adminTokenScopes, signing in as username. It deletes the account's token
+// of that name first: the forge refuses a second token with the same name,
+// and the old one is either being replaced or was lost with its Secret.
+func newAdminToken(ctx context.Context, httpClient *http.Client, base, username, password string) (string, error) {
+	tokens := base + "/api/v1/users/" + url.PathEscape(username) + "/tokens"
+	do := func(method, u string, body []byte) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.SetBasicAuth(username, password)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, b, err
+	}
+	code, body, err := do(http.MethodDelete, tokens+"/"+adminTokenName, nil)
+	if err != nil {
+		return "", fmt.Errorf("deleting the old admin token: %w", err)
+	}
+	if code != http.StatusNoContent && code != http.StatusNotFound {
+		return "", fmt.Errorf("DELETE %s/%s: %d %s", tokens, adminTokenName, code, body)
+	}
+	req, err := json.Marshal(struct {
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+	}{adminTokenName, adminTokenScopes})
+	if err != nil {
+		return "", err
+	}
+	code, body, err = do(http.MethodPost, tokens, req)
+	if err != nil {
+		return "", fmt.Errorf("creating the admin token: %w", err)
+	}
+	if code != http.StatusCreated {
+		return "", fmt.Errorf("POST %s: %d %s", tokens, code, body)
+	}
+	var tresp tokenResponse
+	if err := json.Unmarshal(body, &tresp); err != nil {
+		return "", fmt.Errorf("reading the admin token: %w", err)
+	}
+	if tresp.Token == "" {
+		return "", fmt.Errorf("no token in the forge's response")
+	}
+	return tresp.Token, nil
 }
 
 // adminID asks Gitea's API at base for the user ID of the account username
