@@ -278,6 +278,12 @@ func forgeSpecs(ns, image string, forgejo bool) {
 			s, _ := jsonpath(ns, authObj, `.status.conditions[?(@.type=="RestartPending")].status`)
 			return s
 		}, 5*time.Minute, 5*time.Second).Should(BeEmpty())
+
+		// The old forward went to the old pod, and the agent specs after
+		// this one use base.
+		stopForward()
+		base, stopForward, err = portForward(ns, forgeName)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	Context("agent", Label("agent"), func() {

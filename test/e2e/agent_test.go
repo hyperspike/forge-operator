@@ -507,9 +507,13 @@ func agentSpecs(ns string, forgejo bool, base *string) {
 			pod = strings.TrimSpace(strings.Split(strings.TrimSpace(out), "\n")[0])
 			g.Expect(pod).NotTo(BeEmpty())
 		}, 10*time.Minute, 5*time.Second).Should(Succeed())
+		// gitea-runner can lower the template's deadline to what is left of
+		// its own job timeout, a minute shorter; either caps the job.
 		deadline, err := jsonpath(ns, pod, ".spec.activeDeadlineSeconds")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deadline).To(Equal(strconv.Itoa(agentMaxMins * 60)))
+		secs, err := strconv.Atoi(deadline)
+		Expect(err).NotTo(HaveOccurred(), "activeDeadlineSeconds %q", deadline)
+		Expect(secs).To(And(BeNumerically(">", 0), BeNumerically("<=", agentMaxMins*60)))
 		role, err := jsonpath(ns, pod, `.metadata.labels.hyperspike\.io/role`)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(role).To(Equal("runner"))
