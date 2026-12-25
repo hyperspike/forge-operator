@@ -219,7 +219,7 @@ Other environment variables the manager reads:
 | Variable | |
 |----------|---|
 | `AWS_REGION` | Region for `type: s3` buckets that don't set `spec.objectStorage.region`; `us-east-1` when unset. |
-| `CLUSTER_DOMAIN` | The cluster DNS domain when it can't be detected; `spec.clusterDomain` overrides it per instance. |
+| `CLUSTER_DOMAIN` | The cluster DNS domain when cert-manager can't tell it. Without it, the operator reads the domain from its own pod's DNS search list, then assumes `cluster.local`. `spec.clusterDomain` overrides it per instance. |
 
 The cloud flags are explained in the [object storage](object-storage/README.md)
 pages for [AWS](object-storage/aws.md), [Google Cloud](object-storage/gcp.md)

@@ -548,7 +548,8 @@ NetworkPolicy can't do:
   by name, so a Runner whose forge the operator doesn't deploy (`remote`
   or a `connection`) works too, by the host in its URL.
 - **DNS filtering.** Cluster DNS answers job pods only for names under the
-  cluster domain (the `Forge`'s `clusterDomain`, or `cluster.local`), the
+  cluster domain (the `Forge`'s `clusterDomain`, `CLUSTER_DOMAIN`, or the
+  domain in the operator pod's DNS search list), the
   forge's host and `egress.fqdns`. Cilium's DNS proxy refuses any other
   query, so a job can't send data out by looking up names under a domain
   someone else runs.

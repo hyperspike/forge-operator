@@ -1159,18 +1159,15 @@ func (r *ForgeReconciler) getCertManagerIp(ctx context.Context) (string, error) 
 }
 
 // clusterDomain returns spec.clusterDomain when set. Otherwise it detects the
-// domain from cert-manager's reverse DNS, falling back to $CLUSTER_DOMAIN or
-// cluster.local when that fails. The result is never written to the spec, so
+// domain from cert-manager's reverse DNS, falling back to $CLUSTER_DOMAIN,
+// the operator's DNS search list or cluster.local when that fails. The result is never written to the spec, so
 // GitOps tools don't see the operator changing it.
 func (r *ForgeReconciler) clusterDomain(ctx context.Context, gitea *hyperv1.Forge) string {
 	if gitea.Spec.ClusterDomain != "" {
 		return gitea.Spec.ClusterDomain
 	}
 	logger := log.FromContext(ctx)
-	fallback := os.Getenv("CLUSTER_DOMAIN")
-	if fallback == "" {
-		fallback = "cluster.local"
-	}
+	fallback := fallbackClusterDomain()
 	ip, err := r.getCertManagerIp(ctx)
 	if err != nil {
 		logger.Info("could not find cert-manager to detect the cluster domain, using the default",
