@@ -71,6 +71,14 @@ patch "$manager" 'forge-operator.cloudPodLabels' \
 patch "$serviceaccount" 'forge-operator.serviceAccountAnnotations' \
 	's/\{\{- with \.Values\.serviceAccount\.annotations \}\}\n(\s*)annotations:\n(\s*)\{\{- toYaml \. \| nindent 4 \}\}/\{\{- with include "forge-operator.serviceAccountAnnotations" . \}\}\n$1annotations:\n$2\{\{- . | nindent 4 \}\}/'
 
+# A writable /tmp under the read-only root, which Coraza checks whenever the
+# manager compiles a WAF's rules (config/manager); the plugin drops volumes
+# it doesn't know.
+patch "$manager" 'name: manager-tmp' \
+	's/(\n(\s*)volumeMounts:\n)/$1$2  - mountPath: \/tmp\n$2    name: manager-tmp\n/'
+patch "$manager" 'medium: Memory' \
+	's/(\n(\s*)volumes:\n)/$1$2  - name: manager-tmp\n$2    emptyDir:\n$2      medium: Memory\n$2      sizeLimit: 1Mi\n/'
+
 # The dashboards and alerts the monitoring templates render.
 mkdir -p "$chart/files/monitoring/dashboards"
 cp config/monitoring/alerts.yaml "$chart/files/monitoring/"
