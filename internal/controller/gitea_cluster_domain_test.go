@@ -86,6 +86,12 @@ var _ = Describe("cluster domain", func() {
 			Expect(reconciler(failingList).clusterDomain(ctx, gitea)).To(Equal("corp.internal"))
 		})
 
+		It("falls back to the operator's DNS search list without $CLUSTER_DOMAIN", func() {
+			GinkgoT().Setenv("CLUSTER_DOMAIN", "")
+			withResolvConf(GinkgoT(), "search forge-operator-system.svc.cluster.north svc.cluster.north cluster.north\n")
+			Expect(reconciler(failingList).clusterDomain(ctx, gitea)).To(Equal("cluster.north"))
+		})
+
 		It("never writes the detected domain back to the spec", func() {
 			before := gitea.ResourceVersion
 			Expect(reconciler(k8sClient).clusterDomain(ctx, gitea)).NotTo(BeEmpty())

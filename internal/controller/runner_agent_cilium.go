@@ -19,7 +19,6 @@ package controller
 import (
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -197,15 +196,14 @@ func agentForgeHosts(forge *hyperv1.Forge, runnerURL string) []forgeHost {
 }
 
 // agentClusterDomain is the domain the cluster's Services resolve under:
-// the Forge's spec.clusterDomain, $CLUSTER_DOMAIN or cluster.local.
+// the Forge's spec.clusterDomain, $CLUSTER_DOMAIN, the operator's DNS search
+// list or cluster.local. A wrong one refuses every in-cluster name to the
+// job pods.
 func agentClusterDomain(forge *hyperv1.Forge) string {
 	if forge != nil && forge.Spec.ClusterDomain != "" {
 		return forge.Spec.ClusterDomain
 	}
-	if d := os.Getenv("CLUSTER_DOMAIN"); d != "" {
-		return d
-	}
-	return "cluster.local"
+	return fallbackClusterDomain()
 }
 
 // fqdnSelector is Cilium's selector for a host name, or a pattern when it
