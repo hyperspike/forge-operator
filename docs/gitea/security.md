@@ -201,6 +201,49 @@ git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
 git log --show-signature
 ```
 
+## Audit log
+
+`spec.audit` records security-relevant events: sign-ins, access tokens,
+SSH and GPG keys, membership and permissions, repository and site
+settings, and the forge starting. On Gitea 28 and later it turns on
+Gitea's own audit log, which keeps events in the forge's database.
+Administrators see every event under Site Administration, Audit Logs
+(`/-/admin/audit_logs`, with an export), and each user sees their own
+under Settings.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Forge
+metadata:
+  name: git
+spec:
+  audit:
+    enabled: true
+    retentionDays: 90   # default 30; 0 keeps events forever
+```
+
+Each event names the action (`user:accesstoken:add`), the actor, what it
+acted on, the origin (`ui`, `api` or `cli`) and the client's address, for
+example:
+
+```text
+user:accesstoken:add  root  api  172.17.0.1  Added access token probe for user root with scope read:user.
+```
+
+The operator writes `[audit] RECORD_OUTPUT=database` and `RETENTION_DAYS`,
+so `spec.config` can't set those two while `spec.audit` is on; changing
+`spec.audit` restarts the forge. Gitea deletes older events once a day.
+
+The `AuditReady` condition reports the result: `Native` when Gitea
+records events, `Unsupported` on Gitea before 28, which has no audit log,
+and `UnknownVersion` while the image's tag names no release and the forge
+hasn't reported one yet. Forgejo has no audit log of its own yet, so on
+Forgejo `AuditReady` is `Unsupported`; the operator's derived log for
+Forgejo is planned ([design](../design/anvil-forgejo-audit.md)).
+
+An agent's actions are recorded under its bot user, so bots (see
+[AI agents](agents.md)) are told apart from people by their names.
+
 ## The operator's permissions
 
 The manager's ClusterRole is generated from the controllers' RBAC markers

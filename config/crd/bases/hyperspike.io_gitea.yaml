@@ -1038,6 +1038,29 @@ spec:
                 x-kubernetes-validations:
                 - message: resource claims are not supported
                   rule: '!has(self.claims)'
+              audit:
+                description: |-
+                  audit records security-relevant events (sign-ins, tokens, keys,
+                  membership, permissions, settings) in the forge's audit log. On Gitea
+                  28 and later this is Gitea's own log, stored in its database and shown
+                  under Site Administration; the AuditReady condition reports whether
+                  it is on. Forgejo has no audit log yet. Changing it restarts the forge.
+                properties:
+                  enabled:
+                    description: enabled turns the audit log on.
+                    type: boolean
+                  retentionDays:
+                    description: |-
+                      retentionDays is how long events are kept before the forge deletes
+                      them, once a day; 0 keeps them forever. Defaults to 30, Gitea's own
+                      default. Gitea: [audit] RETENTION_DAYS.
+                    format: int32
+                    maximum: 36500
+                    minimum: 0
+                    type: integer
+                required:
+                - enabled
+                type: object
               backup:
                 description: |-
                   backup enables backups: the operator creates a backup bucket next to

@@ -219,6 +219,23 @@ _Appears in:_
 | `serveRobotsTxt` _boolean_ | serveRobotsTxt has Anubis answer /robots.txt with its own, which<br />disallows every crawler, search engines included. Unset, /robots.txt<br />is the forge's: its default, or custom/public/robots.txt mounted<br />with extraVolumes and extraVolumeMounts. |  | Optional: \{\} <br /> |
 
 
+#### AuditSpec
+
+
+
+AuditSpec configures the forge's audit log.
+
+
+
+_Appears in:_
+- [ForgeSpec](#forgespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | enabled turns the audit log on. |  | Required: \{\} <br /> |
+| `retentionDays` _integer_ | retentionDays is how long events are kept before the forge deletes<br />them, once a day; 0 keeps them forever. Defaults to 30, Gitea's own<br />default. Gitea: [audit] RETENTION_DAYS. |  | Maximum: 36500 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+
+
 #### Auth
 
 
@@ -634,6 +651,7 @@ _Appears in:_
 | `objectStorage` _[ObjectSpec](#objectspec)_ | objectStorage puts Gitea's attachments, LFS objects and packages in a bucket. |  | Optional: \{\} <br /> |
 | `smtp` _[SMTPSpec](#smtpspec)_ | smtp configures outgoing mail, used for notifications, password resets<br />and registration confirmation. Changing it restarts Gitea. |  | Optional: \{\} <br /> |
 | `signing` _[SigningSpec](#signingspec)_ | signing has the forge sign the commits it makes itself (initial<br />commits, web edits, merges, wiki pages) with an instance key. Set it,<br />even empty, to turn signing on; unset, the forge doesn't sign. With no<br />secretRef the operator generates the key and keeps it in the<br /><name>-signing Secret. Which commits are signed is the forge's own<br />[repository.signing] setting, e.g. INITIAL_COMMIT or MERGES, which<br />config can set. |  | Optional: \{\} <br /> |
+| `audit` _[AuditSpec](#auditspec)_ | audit records security-relevant events (sign-ins, tokens, keys,<br />membership, permissions, settings) in the forge's audit log. On Gitea<br />28 and later this is Gitea's own log, stored in its database and shown<br />under Site Administration; the AuditReady condition reports whether<br />it is on. Forgejo has no audit log yet. Changing it restarts the forge. |  | Optional: \{\} <br /> |
 | `config` _[ConfigSection](#configsection) array_ | config sets app.ini values the operator doesn't model, one entry per<br />section, e.g. \{section: service, settings: \{DISABLE_REGISTRATION:<br />"true"\}\}. The root section, before any [section], is DEFAULT. Keys<br />are upper-cased and passed to the forge unchanged, so Gitea and<br />Forgejo each take their own; a value here replaces the operator's<br />default for that key. Keys the operator owns can't be set: [database],<br />[storage] and [storage.*], STORAGE_TYPE, MINIO_* and AZURE_BLOB_* in<br />any section, [server]'s URLs, listen addresses, ports, SSH and TLS<br />settings, the secrets in [security], [oauth2] and [server],<br />[repository] ROOT, the cache, session and queue backends (including<br />[queue.*]), the indexer<br />settings spec.indexer sets, [mailer] and [service] ENABLE_NOTIFY_MAIL<br />with spec.smtp, [metrics] ENABLED and TOKEN with spec.prometheus, and<br />[repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL,<br />SIGNING_FORMAT and FORMAT with spec.signing.<br />Section and key names are letters and digits joined by single<br />underscores (sections also by . and -), and can't hold _0X.._<br />escapes. Changing it rolls the Gitea pod; while a setting can't be<br />applied the pod keeps the ones it runs with. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `configFrom` _[ConfigFromSource](#configfromsource) array_ | configFrom sets app.ini values from Secrets, for values that are<br />credentials. The same keys as config are reserved, and a key can't be<br />set in both. The Secrets are watched: changing one rolls the Gitea<br />pod. Until every referenced Secret and key that isn't optional exists,<br />the pod keeps the settings it runs with and ConfigReady is False. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `indexer` _[IndexerSpec](#indexerspec)_ | indexer picks the issue and code search backends. Unset, issues are<br />searched in the database and code search is off. |  | Optional: \{\} <br /> |

@@ -448,6 +448,10 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if signing != nil {
 		inlineConfig[signingSection] = signingSvc(gitea, signing)
 	}
+	if audit, ok := auditConfig(gitea); ok {
+		inlineConfig[auditSection] = audit
+	}
+	markAudit(gitea)
 	if hosts := r.webhookHosts(gitea); len(hosts) > 0 {
 		section, lines, err := webhookAllowConfig(gitea, hosts, func(host string) ([]string, error) {
 			return r.webhookAddrs(ctx, host)
