@@ -6,7 +6,7 @@ require (
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/corazawaf/coraza-coreruleset/crs/tests/v4 v4.31.0
 	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0
-	github.com/corazawaf/coraza/v3 v3.8.2
+	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/coreruleset/albedo v0.3.0
 	github.com/coreruleset/go-ftw/v2 v2.8.0
 	github.com/prometheus/client_golang v1.25.0

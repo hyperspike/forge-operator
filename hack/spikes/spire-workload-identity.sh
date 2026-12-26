@@ -14,7 +14,7 @@
 # Usage: hack/spikes/spire-workload-identity.sh
 set -euo pipefail
 
-FORGEJO_IMAGE=${FORGEJO_IMAGE:-codeberg.org/forgejo/forgejo:17.0.4}
+FORGEJO_IMAGE=${FORGEJO_IMAGE:-codeberg.org/forgejo/forgejo:17.0.5}
 SPIRE_VERSION=${SPIRE_VERSION:-1.16.1}
 P=spike-spire
 PORT=${PORT:-3902}
