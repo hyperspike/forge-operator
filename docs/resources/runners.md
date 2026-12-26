@@ -554,6 +554,16 @@ NetworkPolicy can't do:
   query, so a job can't send data out by looking up names under a domain
   someone else runs.
 
+  A job pod's DNS search list ends with the node's own search domains,
+  and the names they make match no rule, so Cilium refuses them. glibc
+  then tries the next name, but musl gives up, so on an Alpine-based job
+  image a name that reaches those domains doesn't resolve: the forge's
+  host, an `egress.fqdns` entry, or a cluster name with fewer than five
+  dots that isn't found earlier in the list. Use a glibc-based image, or
+  set Cilium's `dnsProxy.dnsRejectResponseCode` to `nameError`, which
+  answers refused names with NXDOMAIN, so musl carries on. Names written
+  with a trailing dot (`git.example.com.`) skip the search list.
+
 `host` takes Cilium's `matchName`, or `matchPattern` when it has a `*`:
 check how your Cilium version matches a `*` against several labels before
 relying on `*.example.com` for `a.b.example.com`.
@@ -566,8 +576,16 @@ started.
 Jobs reach the forge at its `ROOT_URL`, the `Forge`'s external host. The
 policy allows the ingress controller's pods (the `Forge`'s
 `networkPolicy.ingressFrom`, or the default for its Ingress class), which
-works when the cluster routes traffic for the load balancer's address to
-those pods, as kube-proxy does for a LoadBalancer Service's addresses.
+works when the job's node sends the host's address straight to those
+pods. kube-proxy does that for a LoadBalancer Service's IPs, unless the
+load balancer sets `ipMode: Proxy`, and for its own node's address at a
+NodePort or `hostPort`, which is how a single-node cluster such as
+minikube's ingress addon works. It doesn't for a load balancer known only by
+host name, such as AWS's, for a Proxy-mode IP, or for another node's
+address. There, jobs can't reach the forge until you add the load
+balancer's addresses, or the nodes', to `egress.cidrs`. A CIDR allows
+every port, which on a node includes the kubelet's, so prefer the load
+balancer's.
 
 The operator writes the policy before the runner config that carries
 the agent settings, and before it starts any runner pod, so no job pod
