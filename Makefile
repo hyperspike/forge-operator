@@ -26,7 +26,7 @@ CONTAINER_TOOL ?= docker
 SHELL = /usr/bin/env bash -o pipefail
 .SHELLFLAGS = -ec
 
-K8S_VERSION ?= 1.37.3
+K8S_VERSION ?= 1.37.4
 CILIUM_VERSION ?= 1.20.5
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 # envtest assets lag Kubernetes patch releases, so use the minor version and let setup-envtest pick the newest patch.

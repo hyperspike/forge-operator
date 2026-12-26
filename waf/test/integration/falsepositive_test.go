@@ -51,7 +51,7 @@ import (
 // FORGEJO_IMAGE override them.
 const (
 	defaultGiteaImage   = "gitea/gitea:28.5.0"
-	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.4"
+	defaultForgejoImage = "codeberg.org/forgejo/forgejo:17.0.5"
 
 	owner    = "alice"
 	password = "c0rrect-h0rse-Battery-staple!42"
