@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -239,11 +240,21 @@ func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev
 			forge = forge.DeepCopy()
 			forge.Spec.NetworkPolicy = &hyperv1.NetworkPolicySpec{}
 		}
+		fronted := forge.Spec.Ingress.Host != "" || forge.Spec.Gateway != nil
 		switch peers, ok := ingressPeers(forge); {
 		case forge.Spec.Gateway != nil && !ok:
 			unselectable = true
-		case ok && (forge.Spec.Ingress.Host != "" || forge.Spec.Gateway != nil):
+		case ok && fronted:
 			rules = append(rules, netv1.NetworkPolicyEgressRule{To: peers})
+		}
+		// The pod rule matches only once the job's node has rewritten the
+		// address to the ingress controller's pod: not for a load balancer
+		// in ipMode Proxy, one outside the cluster, or another node's
+		// address. The addresses the Ingress or Gateway reports cover
+		// those, on the ROOT_URL's port only, since a node's address also
+		// serves the kubelet and every NodePort.
+		if ips := frontendIPBlocks(forge); fronted && len(ips) > 0 {
+			rules = append(rules, netv1.NetworkPolicyEgressRule{To: ips, Ports: numberedPort(defaultFQDNPort)})
 		}
 	}
 
@@ -305,7 +316,49 @@ func agentEgressRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *cor
 			"jobs reach forge %s through its Gateway, whose proxies a NetworkPolicy can't select: set "+
 				"spec.networkPolicy.ingressFrom on the Forge, or use Cilium to allow its host name", forge.Name)}
 	}
+	if host, ok := hostnameOnlyFrontend(forge); ok {
+		return nil, &agentBlocked{reasonCiliumRequired, fmt.Sprintf(
+			"jobs reach forge %s at %s, which is served from %s, a host name a NetworkPolicy can't allow: "+
+				"add the load balancer's subnets to agent.egress.cidrs, or use Cilium", forge.Name,
+			externalHost(forge), host)}
+	}
 	return append([]netv1.NetworkPolicyEgressRule{dnsEgressRule()}, peers...), nil
+}
+
+// frontendIPBlocks are the forge's status.addresses that are IPs, as /32
+// or /128 peers.
+func frontendIPBlocks(forge *hyperv1.Forge) []netv1.NetworkPolicyPeer {
+	var peers []netv1.NetworkPolicyPeer
+	for _, a := range forge.Status.Addresses {
+		ip := net.ParseIP(a.Value)
+		if a.Type != hyperv1.ForgeAddressIP || ip == nil {
+			continue
+		}
+		bits := 128
+		if ip.To4() != nil {
+			ip, bits = ip.To4(), 32
+		}
+		cidr := (&net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}).String()
+		peers = append(peers, netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: cidr}})
+	}
+	return peers
+}
+
+// hostnameOnlyFrontend reports the first host name of a Forge whose
+// Ingress or Gateway reports addresses but no IP among them, such as an
+// AWS load balancer. A job resolves the forge's host to that load
+// balancer's addresses, which leave the cluster, and which neither the
+// ingress controller's pods nor any status address match. With no
+// addresses yet, the policy is written without them: they arrive in a
+// later reconcile.
+func hostnameOnlyFrontend(forge *hyperv1.Forge) (string, bool) {
+	if forge.Spec.Ingress.Host == "" && forge.Spec.Gateway == nil {
+		return "", false
+	}
+	if len(forge.Status.Addresses) == 0 || len(frontendIPBlocks(forge)) > 0 {
+		return "", false
+	}
+	return forge.Status.Addresses[0].Value, true
 }
 
 // dnsEgressRule allows egress to cluster DNS.

@@ -1197,6 +1197,17 @@ type ForgeStatus struct {
 	// +optional
 	Host string `json:"host,omitempty"`
 
+	// addresses are where host is served, as the forge's Ingress reports
+	// in status.loadBalancer.ingress, or the Gateways in
+	// spec.gateway.parentRefs report in status.addresses. An agent
+	// Runner's job pods are allowed the IP addresses on host's port, since
+	// a plain NetworkPolicy can't allow host names. Empty until the
+	// ingress controller or Gateway reports one.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	Addresses []ForgeAddress `json:"addresses,omitempty"`
+
 	// clientScope is the spec.networkPolicy.clientScope in effect when it is
 	// unset: Forge for a Forge created with this release or later, Cluster
 	// for one that existed before it, so upgrading doesn't cut off its
@@ -1224,6 +1235,30 @@ type AuditSpec struct {
 	// +kubebuilder:validation:Maximum=36500
 	// +optional
 	RetentionDays *int32 `json:"retentionDays,omitempty"`
+}
+
+// ForgeAddressType is the kind of a ForgeAddress.
+// +kubebuilder:validation:Enum=IPAddress;Hostname
+type ForgeAddressType string
+
+const (
+	// ForgeAddressIP is an IPv4 or IPv6 address.
+	ForgeAddressIP ForgeAddressType = "IPAddress"
+	// ForgeAddressHostname is a DNS name, such as an AWS load balancer's.
+	ForgeAddressHostname ForgeAddressType = "Hostname"
+)
+
+// ForgeAddress is an address the forge's external host is served at.
+type ForgeAddress struct {
+	// type is IPAddress or Hostname.
+	// +required
+	Type ForgeAddressType `json:"type"`
+
+	// value is the address.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Value string `json:"value"`
 }
 
 // GiteaBackupStatus reports a Gitea's backups.

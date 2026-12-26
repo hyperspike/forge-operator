@@ -9151,6 +9151,36 @@ spec:
           status:
             description: status is the Forge's status, with a Migrated condition.
             properties:
+              addresses:
+                description: |-
+                  addresses are where host is served, as the forge's Ingress reports
+                  in status.loadBalancer.ingress, or the Gateways in
+                  spec.gateway.parentRefs report in status.addresses. An agent
+                  Runner's job pods are allowed the IP addresses on host's port, since
+                  a plain NetworkPolicy can't allow host names. Empty until the
+                  ingress controller or Gateway reports one.
+                items:
+                  description: ForgeAddress is an address the forge's external host
+                    is served at.
+                  properties:
+                    type:
+                      description: type is IPAddress or Hostname.
+                      enum:
+                      - IPAddress
+                      - Hostname
+                      type: string
+                    value:
+                      description: value is the address.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - type
+                  - value
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: atomic
               backup:
                 description: backup reports the instance's backups.
                 properties:

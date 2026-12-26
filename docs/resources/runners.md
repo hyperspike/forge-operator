@@ -574,18 +574,26 @@ restores a changed `CiliumNetworkPolicy` only if Cilium was there when it
 started.
 
 Jobs reach the forge at its `ROOT_URL`, the `Forge`'s external host. The
-policy allows the ingress controller's pods (the `Forge`'s
-`networkPolicy.ingressFrom`, or the default for its Ingress class), which
-works when the job's node sends the host's address straight to those
-pods. kube-proxy does that for a LoadBalancer Service's IPs, unless the
-load balancer sets `ipMode: Proxy`, and for its own node's address at a
-NodePort or `hostPort`, which is how a single-node cluster such as
-minikube's ingress addon works. It doesn't for a load balancer known only by
-host name, such as AWS's, for a Proxy-mode IP, or for another node's
-address. There, jobs can't reach the forge until you add the load
-balancer's addresses, or the nodes', to `egress.cidrs`. A CIDR allows
-every port, which on a node includes the kubelet's, so prefer the load
-balancer's.
+policy allows two things for it:
+
+- The ingress controller's pods (the `Forge`'s `networkPolicy.ingressFrom`,
+  or the default for its Ingress class). That works when the job's node
+  sends the host's address straight to those pods. kube-proxy does that for
+  a LoadBalancer Service's IPs, unless the load balancer sets `ipMode:
+  Proxy`, and for its own node's address at a NodePort or `hostPort`, which
+  is how a single-node cluster such as minikube's ingress addon works.
+- The IPs the `Forge`'s Ingress reports in `status.loadBalancer.ingress`,
+  or its Gateways in `status.addresses`, on port 443 only. That covers a
+  Proxy-mode IP, and other nodes when the ingress controller reports node
+  addresses. The `Forge` lists them in `status.addresses`, and the policy
+  follows them as they change.
+
+A load balancer known only by host name, such as AWS's, matches neither,
+so a `Forge` whose Ingress or Gateways report only host names gets
+`CiliumRequired`. With Cilium the policy allows the host by name instead.
+Without it, add the load balancer's subnets to `egress.cidrs`. A CIDR
+allows every port, which on a node includes the kubelet's, so prefer the
+load balancer's subnets to the nodes'.
 
 The operator writes the policy before the runner config that carries
 the agent settings, and before it starts any runner pod, so no job pod
@@ -600,7 +608,7 @@ one starts none, and `Ready` is False with one of these reasons:
 
 | Reason | When |
 |---|---|
-| `CiliumRequired` | Without Cilium: `egress.fqdns` is set, the runners register with a forge the operator doesn't deploy (`remote` or a `connection`), or the `Forge` is behind a Gateway without `networkPolicy.ingressFrom`. A NetworkPolicy can't allow a host name. |
+| `CiliumRequired` | Without Cilium: `egress.fqdns` is set, the runners register with a forge the operator doesn't deploy (`remote` or a `connection`), the `Forge` is behind a Gateway without `networkPolicy.ingressFrom`, or its Ingress or Gateways report only host names in `status.addresses`. A NetworkPolicy can't allow a host name. |
 | `RuntimeClassNotFound` | `runtimeClassName` names a RuntimeClass that doesn't exist. |
 | `ModelGatewayNotFound` | The gateway Service doesn't exist, has no port `port` or no selector, or is in a namespace the operator doesn't watch. |
 | `ModelGatewayInRunnerNamespace` | The gateway is in the `Runner`'s namespace, where the runners' ServiceAccount can exec into its pods and read its keys. |
