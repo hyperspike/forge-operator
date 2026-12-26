@@ -18,6 +18,7 @@ package audit
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,14 +37,22 @@ const (
 // the database for the rest. Names are as of now, not as of the change:
 // a rename's own event carries both names in its row.
 type nameCache struct {
-	ctx   context.Context
-	conn  *pgx.Conn
-	users map[int64]EntityRef
-	repos map[int64]EntityRef
+	ctx    context.Context
+	conn   *pgx.Conn
+	users  map[int64]EntityRef
+	repos  map[int64]EntityRef
+	byName map[string]namedUser
+}
+
+// namedUser is a user found by name, and whether it is a site admin.
+type namedUser struct {
+	ref   EntityRef
+	admin bool
 }
 
 func newNameCache(ctx context.Context, conn *pgx.Conn) *nameCache {
-	return &nameCache{ctx: ctx, conn: conn, users: map[int64]EntityRef{}, repos: map[int64]EntityRef{}}
+	return &nameCache{ctx: ctx, conn: conn, users: map[int64]EntityRef{}, repos: map[int64]EntityRef{},
+		byName: map[string]namedUser{}}
 }
 
 // learn records the names a change shows.
@@ -55,7 +64,16 @@ func (n *nameCache) learn(c *Change) {
 	}
 	switch c.Table {
 	case userTable:
-		n.users[id] = userRef(id, r.Str("name"), r.Int("type"))
+		ref := userRef(id, r.Str("name"), r.Int("type"))
+		n.users[id] = ref
+		if c.Old != nil {
+			delete(n.byName, strings.ToLower(c.Old.Str("name")))
+		}
+		if c.Op == OpDelete {
+			delete(n.byName, strings.ToLower(ref.Name))
+		} else {
+			n.byName[strings.ToLower(ref.Name)] = namedUser{ref: ref, admin: r.Bool("is_admin")}
+		}
 	case repoTable:
 		n.repos[id] = EntityRef{Type: TypeRepository, ID: id, Name: r.Str("owner_name") + "/" + r.Str("name")}
 	}
@@ -108,4 +126,27 @@ func (n *nameCache) Repo(id int64) EntityRef {
 		}
 	}
 	return ref
+}
+
+// UserByName finds a user by name, with whether it is a site admin.
+func (n *nameCache) UserByName(name string) (EntityRef, bool, bool) {
+	key := strings.ToLower(name)
+	if u, ok := n.byName[key]; ok {
+		return u.ref, u.admin, true
+	}
+	if n.conn == nil || name == "" {
+		return EntityRef{}, false, false
+	}
+	var id, typ int64
+	var admin bool
+	ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
+	defer cancel()
+	if err := n.conn.QueryRow(ctx, `SELECT id, name, type, is_admin FROM "user" WHERE lower_name = $1`, key).
+		Scan(&id, &name, &typ, &admin); err != nil {
+		return EntityRef{}, false, false
+	}
+	u := namedUser{ref: userRef(id, name, typ), admin: admin}
+	n.byName[key] = u
+	n.users[id] = u.ref
+	return u.ref, u.admin, true
 }

@@ -1055,6 +1055,17 @@ spec:
                   stdout, which needs the operator's managed Postgres (Zalando or
                   CloudNativePG). Changing it restarts the forge.
                 properties:
+                  correlationWindowSeconds:
+                    description: |-
+                      correlationWindowSeconds is how long anvil holds each change while
+                      it waits for the access-log line of the request that made it, which
+                      the forge writes when the request finishes. A longer window
+                      attributes changes made by slow requests, and delays every event by
+                      as much. Defaults to 5. Forgejo only.
+                    format: int32
+                    maximum: 60
+                    minimum: 1
+                    type: integer
                   enabled:
                     description: enabled turns the audit log on.
                     type: boolean
@@ -1067,6 +1078,21 @@ spec:
                     maximum: 36500
                     minimum: 0
                     type: integer
+                  trustedProxyCIDR:
+                    description: |-
+                      trustedProxyCIDR is the range the forge's frontends (the ingress
+                      controller or Gateway, Anubis and the WAF) connect from, usually the
+                      cluster's pod CIDR, such as 10.244.0.0/16. Forgejo then takes the
+                      client's address from X-Forwarded-For sent from it, and the audit
+                      log records the client rather than the proxy. Defaults to
+                      spec.waf.podCIDR; without either, events record the proxy's address,
+                      since the operator can't discover the range portably and won't
+                      trust spoofable headers from anywhere. Forgejo only.
+                    maxLength: 64
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a CIDR
+                      rule: isCIDR(self)
                   walKeepSize:
                     anyOf:
                     - type: integer

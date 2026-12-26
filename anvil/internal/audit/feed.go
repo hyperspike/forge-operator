@@ -54,12 +54,29 @@ type Feed struct {
 	Config   Config
 	Sink     Sink
 	Reporter Reporter
-	// Attributor names actors; nil attributes only anvil's own writes.
-	Attributor Attributor
+	// Correlator attributes events to the access log's requests and makes
+	// sign-in events; nil leaves events as the feed alone attributes them.
+	Correlator *Correlator
 	Log        logr.Logger
 
 	status     Status
 	lastReport time.Time
+	streaming  time.Time
+	lagging    bool
+}
+
+// degradedAfter is how long the access log may stay quiet before the
+// status is Degraded. The kubelet's probes alone make a line every few
+// seconds, so silence means the forge can't reach anvil's socket.
+const degradedAfter = 5 * time.Minute
+
+// held transactions wait for the correlation window; an entry without
+// events only keeps its place in the order positions are confirmed in.
+type heldTx struct {
+	end      pglogrepl.LSN
+	commit   time.Time
+	received time.Time
+	events   []held
 }
 
 // NeedLeaderElection is false: anvil runs one per forge pod.
@@ -71,9 +88,6 @@ func (f *Feed) NeedLeaderElection() bool { return false }
 func (f *Feed) Start(ctx context.Context) error {
 	if f.Reporter == nil {
 		f.Reporter = &nopReporter{}
-	}
-	if f.Attributor == nil {
-		f.Attributor = feedAttributor{}
 	}
 	if s, err := f.Reporter.Load(ctx); err != nil {
 		f.Log.Error(err, "reading the audit status")
@@ -124,6 +138,13 @@ func (f *Feed) report(ctx context.Context, force bool) {
 		return
 	}
 	f.lastReport = time.Now()
+	if src, ok := f.Reporter.(botSource); ok && f.Correlator != nil {
+		if bots, err := src.Bots(ctx); err != nil {
+			f.Log.Error(err, "reading the forge's bot users")
+		} else {
+			f.Correlator.SetBots(bots)
+		}
+	}
 }
 
 // run connects, prepares the database and the slot, and streams until an
@@ -169,11 +190,9 @@ func (f *Feed) run(ctx context.Context) error {
 		return fmt.Errorf("starting replication from slot %s: %w", f.Config.Slot, err)
 	}
 	f.Log.Info("audit change feed streaming", "slot", f.Config.Slot, "missing", missing)
-	if len(missing) > 0 {
-		f.setState(ctx, StateSchemaDrift, "allowlisted tables or columns are missing: "+strings.Join(missing, ", "))
-	} else {
-		f.setState(ctx, StateDerived, "streaming the change feed")
-	}
+	f.streaming = time.Now()
+	f.lagging = false
+	f.setHealth(ctx)
 	return f.stream(ctx, conn, repl)
 }
 
@@ -225,8 +244,15 @@ func (f *Feed) stream(ctx context.Context, conn *pgx.Conn, repl *pgconn.PgConn) 
 	names := newNameCache(ctx, conn)
 	var confirmed pglogrepl.LSN
 	var nextStandby, nextLag time.Time
+	var pending []heldTx
 	for {
 		now := time.Now()
+		if f.Correlator != nil {
+			var err error
+			if pending, confirmed, err = f.flush(pending, confirmed, now, names); err != nil {
+				return err
+			}
+		}
 		if !now.Before(nextLag) {
 			f.checkLag(ctx, conn)
 			nextLag = now.Add(lagInterval)
@@ -247,7 +273,14 @@ func (f *Feed) stream(ctx context.Context, conn *pgx.Conn, repl *pgconn.PgConn) 
 			nextStandby = now.Add(standbyInterval)
 		}
 
-		rctx, cancel := context.WithDeadline(ctx, nextStandby)
+		deadline := nextStandby
+		if f.Correlator != nil {
+			// Held events and sign-ins come due without a message.
+			if soon := now.Add(time.Second); soon.Before(deadline) {
+				deadline = soon
+			}
+		}
+		rctx, cancel := context.WithDeadline(ctx, deadline)
 		raw, err := repl.ReceiveMessage(rctx)
 		cancel()
 		if err != nil {
@@ -272,7 +305,7 @@ func (f *Feed) stream(ctx context.Context, conn *pgx.Conn, repl *pgconn.PgConn) 
 				// Outside a transaction everything up to the server's end
 				// has been delivered or isn't audited, so confirming it
 				// lets the slot release WAL other tables wrote.
-				if dec.tx == nil && pkm.ServerWALEnd > confirmed {
+				if dec.tx == nil && len(pending) == 0 && pkm.ServerWALEnd > confirmed {
 					confirmed = pkm.ServerWALEnd
 				}
 				if pkm.ReplyRequested {
@@ -294,16 +327,8 @@ func (f *Feed) stream(ctx context.Context, conn *pgx.Conn, repl *pgconn.PgConn) 
 				if tx == nil {
 					continue
 				}
-				for _, c := range tx.Changes {
-					names.learn(c)
-				}
-				if evs := f.Schema.events(tx, names, f.Attributor); len(evs) > 0 {
-					if err := f.Sink.Write(evs); err != nil {
-						return fmt.Errorf("writing audit events: %w", err)
-					}
-				}
-				if end := pglogrepl.LSN(tx.End); end > confirmed {
-					confirmed = end
+				if pending, confirmed, err = f.committed(tx, names, pending, confirmed); err != nil {
+					return err
 				}
 			}
 		}
@@ -323,15 +348,97 @@ func (f *Feed) checkLag(ctx context.Context, conn *pgx.Conn) {
 	}
 	slotLagBytes.Set(float64(lag))
 	f.status.LagBytes = lag
-	switch {
-	case f.Config.WALKeepBytes > 0 && float64(lag) > lagThreshold*float64(f.Config.WALKeepBytes):
-		f.setState(ctx, StateSlotLagging, fmt.Sprintf(
-			"the slot retains %d bytes of WAL, over %.0f%% of max_slot_wal_keep_size (%d)", lag, lagThreshold*100, f.Config.WALKeepBytes))
-	case f.status.State == StateSlotLagging:
-		if len(f.status.Missing) > 0 {
-			f.setState(ctx, StateSchemaDrift, "allowlisted tables or columns are missing: "+strings.Join(f.status.Missing, ", "))
-		} else {
-			f.setState(ctx, StateDerived, "streaming the change feed")
+	f.lagging = f.Config.WALKeepBytes > 0 && float64(lag) > lagThreshold*float64(f.Config.WALKeepBytes)
+	f.setHealth(ctx)
+}
+
+// setHealth reports the state of a streaming feed, worst first: the slot
+// lagging, the schema drifting, the access log quiet, or all well.
+func (f *Feed) setHealth(ctx context.Context) {
+	if f.Correlator != nil {
+		if last := f.Correlator.LastLine(); !last.IsZero() {
+			t := last.UTC()
+			f.status.AccessLogLast = &t
 		}
 	}
+	switch {
+	case f.lagging:
+		f.setState(ctx, StateSlotLagging, fmt.Sprintf(
+			"the slot retains %d bytes of WAL, over %.0f%% of max_slot_wal_keep_size (%d)",
+			f.status.LagBytes, lagThreshold*100, f.Config.WALKeepBytes))
+	case len(f.status.Missing) > 0:
+		f.setState(ctx, StateSchemaDrift, "allowlisted tables or columns are missing: "+strings.Join(f.status.Missing, ", "))
+	case f.Correlator != nil && f.accessLogQuiet():
+		f.setState(ctx, StateDegraded, fmt.Sprintf(
+			"no access-log lines from the forge in %s: events have no actor", degradedAfter))
+	default:
+		f.setState(ctx, StateDerived, "streaming the change feed")
+	}
+}
+
+func (f *Feed) accessLogQuiet() bool {
+	since := f.Correlator.LastLine()
+	if since.IsZero() || since.Before(f.streaming) {
+		since = f.streaming
+	}
+	return time.Since(since) > degradedAfter
+}
+
+func (f *Feed) write(hs []held) error {
+	if len(hs) == 0 {
+		return nil
+	}
+	evs := make([]Event, len(hs))
+	for i := range hs {
+		evs[i] = hs[i].Event
+	}
+	if err := f.Sink.Write(evs); err != nil {
+		return fmt.Errorf("writing audit events: %w", err)
+	}
+	return nil
+}
+
+// flush attributes and writes the held transactions whose window has
+// passed, in commit order, then the sign-ins that came due, and returns
+// what is still held and the position now safe to confirm.
+func (f *Feed) flush(pending []heldTx, confirmed pglogrepl.LSN, now time.Time,
+	users UserResolver) ([]heldTx, pglogrepl.LSN, error) {
+	for len(pending) > 0 && now.Sub(pending[0].received) >= f.Correlator.Window {
+		tx := pending[0]
+		for i := range tx.events {
+			f.Correlator.attribute(&tx.events[i].Event, tx.events[i].change, tx.commit, users)
+		}
+		if err := f.write(tx.events); err != nil {
+			return pending, confirmed, err
+		}
+		if tx.end > confirmed {
+			confirmed = tx.end
+		}
+		pending = pending[1:]
+	}
+	if evs := f.Correlator.signInEvents(now, users); len(evs) > 0 {
+		if err := f.Sink.Write(evs); err != nil {
+			return pending, confirmed, fmt.Errorf("writing sign-in events: %w", err)
+		}
+	}
+	return pending, confirmed, nil
+}
+
+// committed turns a committed transaction into events: written now, or
+// held for the correlation window.
+func (f *Feed) committed(tx *commit, names *nameCache, pending []heldTx,
+	confirmed pglogrepl.LSN) ([]heldTx, pglogrepl.LSN, error) {
+	for _, c := range tx.Changes {
+		names.learn(c)
+	}
+	evs := f.Schema.events(tx, names)
+	if f.Correlator != nil {
+		return append(pending, heldTx{
+			end: pglogrepl.LSN(tx.End), commit: tx.Time, received: time.Now(), events: evs,
+		}), confirmed, nil
+	}
+	if err := f.write(evs); err != nil {
+		return pending, confirmed, err
+	}
+	return pending, max(confirmed, pglogrepl.LSN(tx.End)), nil
 }

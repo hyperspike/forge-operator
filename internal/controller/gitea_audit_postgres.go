@@ -252,23 +252,45 @@ func (r *ForgeReconciler) upsertAuditCredentials(ctx context.Context, gitea *hyp
 	return client.IgnoreAlreadyExists(r.Create(ctx, secret))
 }
 
-// upsertAuditStatus creates the ConfigMap anvil reports the change feed in,
-// and deletes it once audit is off. anvil only patches its data, so the
-// last confirmed position survives the pod.
+// upsertAuditStatus keeps the ConfigMap anvil reports the change feed in,
+// with the forge's bot users for anvil to tell bots from people, and
+// deletes it once audit is off. anvil only patches its status, so the last
+// confirmed position survives the pod.
 func (r *ForgeReconciler) upsertAuditStatus(ctx context.Context, gitea *hyperv1.Forge) error {
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: auditStatusName(gitea), Namespace: gitea.Namespace}}
 	if !changeFeedAudit(gitea) {
 		return client.IgnoreNotFound(r.Delete(ctx, cm))
 	}
-	err := r.Get(ctx, client.ObjectKeyFromObject(cm), &corev1.ConfigMap{})
-	if !errors.IsNotFound(err) {
+	bots, err := r.auditBots(ctx, gitea)
+	if err != nil {
 		return err
 	}
-	cm.Labels = labels(gitea.Name)
-	if err := controllerutil.SetControllerReference(gitea, cm, r.Scheme); err != nil {
-		return err
+	// The cache keeps ConfigMaps without their data.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
 	}
-	return client.IgnoreAlreadyExists(r.Create(ctx, cm))
+	existing := &corev1.ConfigMap{}
+	err = reader.Get(ctx, client.ObjectKeyFromObject(cm), existing)
+	switch {
+	case errors.IsNotFound(err):
+		cm.Labels = labels(gitea.Name)
+		cm.Data = map[string]string{auditBotsKey: bots}
+		if err := controllerutil.SetControllerReference(gitea, cm, r.Scheme); err != nil {
+			return err
+		}
+		return client.IgnoreAlreadyExists(r.Create(ctx, cm))
+	case err != nil:
+		return err
+	case existing.Data[auditBotsKey] == bots:
+		return nil
+	}
+	patch := client.MergeFrom(existing.DeepCopy())
+	if existing.Data == nil {
+		existing.Data = map[string]string{}
+	}
+	existing.Data[auditBotsKey] = bots
+	return r.Patch(ctx, existing, patch)
 }
 
 // auditAnvil gives anvil the change feed's settings and the replication

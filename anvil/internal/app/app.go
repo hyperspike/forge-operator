@@ -324,6 +324,16 @@ func addAuditFeed(mgr ctrl.Manager, b backend.Backend, namespace string) error {
 		Sink:   audit.NewJSONSink(os.Stdout, audit.CountEvent),
 		Log:    ctrl.Log.WithName("audit"),
 	}
+	if cfg.AccessLog != "" {
+		feed.Correlator = &audit.Correlator{
+			Forge: feed.Schema.Forge, Window: cfg.Window, Routes: feed.Schema.Routes, SignIn: feed.Schema.SignIn,
+		}
+		if err := mgr.Add(&audit.AccessLog{
+			Path: cfg.AccessLog, Correlator: feed.Correlator, Log: ctrl.Log.WithName("audit-accesslog"),
+		}); err != nil {
+			return err
+		}
+	}
 	if cfg.StatusConfigMap != "" {
 		feed.Reporter = &audit.ConfigMapReporter{
 			Reader: mgr.GetAPIReader(),

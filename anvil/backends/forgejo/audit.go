@@ -113,7 +113,7 @@ func (backend) AuditSchema() *audit.Schema { return auditSchema() }
 const timestamps = "created_unix updated_unix"
 
 func auditSchema() *audit.Schema {
-	return &audit.Schema{Forge: "forgejo", Tables: []*audit.Table{
+	return &audit.Schema{Forge: "forgejo", Routes: auditRoutes, SignIn: auditSignIn, Tables: []*audit.Table{
 		{
 			Name: "access_token",
 			Columns: classes(

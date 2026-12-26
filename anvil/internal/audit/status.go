@@ -19,6 +19,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +40,9 @@ const (
 	StateSchemaDrift = "SchemaDrift"
 	// StateSlotLagging: the slot retains over 80% of max_slot_wal_keep_size.
 	StateSlotLagging = "SlotLagging"
+	// StateDegraded: the feed streams, but no access-log lines arrive, so
+	// events have no actor.
+	StateDegraded = "Degraded"
 	// StateError: the feed can't run; Message says why.
 	StateError = "Error"
 )
@@ -48,6 +52,10 @@ const StateAnnotation = "hyperspike.io/audit-state"
 
 // StatusKey is the ConfigMap key holding the status as JSON.
 const StatusKey = "status"
+
+// BotsKey is the ConfigMap key where the operator lists the forge's bot
+// users, one name per line: the Users with spec.bot.
+const BotsKey = "bots"
 
 // Status is what anvil reports about its audit trail. It lives in a
 // ConfigMap the operator creates and watches, rather than an annotation on
@@ -125,6 +133,20 @@ func (r *ConfigMapReporter) Report(ctx context.Context, s Status) error {
 	}
 	cm.Annotations[StateAnnotation] = s.State
 	return r.Client.Patch(ctx, cm, patch)
+}
+
+// Bots reads the bot users the operator lists in the ConfigMap.
+func (r *ConfigMapReporter) Bots(ctx context.Context) ([]string, error) {
+	cm := &corev1.ConfigMap{}
+	if err := r.Reader.Get(ctx, r.Name, cm); err != nil {
+		return nil, err
+	}
+	return strings.Fields(cm.Data[BotsKey]), nil
+}
+
+// botSource is a Reporter that also lists the forge's bot users.
+type botSource interface {
+	Bots(ctx context.Context) ([]string, error)
 }
 
 // nopReporter keeps the status in memory only.

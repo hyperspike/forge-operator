@@ -486,6 +486,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if proxy, ok := proxyConfig(gitea); ok {
 		inlineConfig[proxySection] = proxy
 	}
+	auditAccessLogConfig(gitea, inlineConfig)
 	// spec.indexer and the user's own settings go last, over the
 	// operator's defaults.
 	ok, err := r.userConfig(ctx, gitea, inlineConfig)
@@ -503,6 +504,7 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 			return ctrl.Result{RequeueAfter: object.requeue}, err
 		}
 	}
+	auditAccessLogMode(gitea, inlineConfig)
 	if err := r.upsertSecret(ctx, gitea, gitea.Name+"-inline-config", inlineConfig, false); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -2656,6 +2658,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	sts.Spec.Template.Spec.Containers[0].Env = append(sts.Spec.Template.Spec.Containers[0].Env, dbs...)
 	sts.Spec.Template.Spec.Containers[1].Env = append(sts.Spec.Template.Spec.Containers[1].Env, dbs...)
 	auditAnvil(gitea, sts)
+	auditAccessLogPod(gitea, &sts.Spec.Template.Spec)
 	envs := []corev1.EnvVar{
 		{
 			Name:  "GITEA__SERVER__START_SSH_SERVER",
@@ -3033,6 +3036,8 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Owned ConfigMaps: the BackendTLSPolicy's CA bundle, and the audit
 	// change feed's status, which anvil reports.
 	b = b.Owns(&corev1.ConfigMap{}, builder.WithPredicates(auditStatusChanged))
+	// A bot User's coming and going changes the audit log's bot list.
+	b = b.Watches(&hyperv1.User{}, botsOnForge(), builder.WithPredicates(botCreatedOrDeleted))
 	return b.Owns(&appsv1.StatefulSet{}).
 		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).

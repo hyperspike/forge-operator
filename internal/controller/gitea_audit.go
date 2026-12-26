@@ -76,9 +76,10 @@ func markAudit(gitea *hyperv1.Forge, feed *auditFeedState) {
 }
 
 // markChangeFeed sets AuditReady from anvil's report of a Forgejo's change
-// feed: Derived once anvil streams the slot, False while the schema
-// drifted from what anvil maps or the slot falls behind, and Unknown until
-// anvil has the replication role and the slot.
+// feed: Derived once anvil streams the slot and the access log, False
+// while the schema drifted from what anvil maps, the slot falls behind or
+// the access log is quiet, and Unknown until anvil has the replication
+// role and the slot.
 func markChangeFeed(gitea *hyperv1.Forge, feed *auditFeedState) {
 	if feed == nil {
 		markGitea(gitea, conditionAuditReady, metav1.ConditionUnknown, "Pending",
@@ -102,6 +103,11 @@ func markChangeFeed(gitea *hyperv1.Forge, feed *auditFeedState) {
 			msg = fmt.Sprintf("anvil's replication slot holds %d bytes of WAL, near spec.audit.walKeepSize", feed.LagBytes)
 		}
 		markGitea(gitea, conditionAuditReady, metav1.ConditionFalse, "SlotLagging", msg)
+	case "Degraded":
+		if msg == "" {
+			msg = "anvil streams the change feed, but no access-log lines arrive, so events have no actor"
+		}
+		markGitea(gitea, conditionAuditReady, metav1.ConditionFalse, "Degraded", msg)
 	default:
 		if msg == "" {
 			msg = "waiting for anvil to stream the database's change feed into the audit log"

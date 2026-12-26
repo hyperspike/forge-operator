@@ -210,7 +210,7 @@ func TestEvents(t *testing.T) {
 		{Table: tokenTable, Op: OpInsert, New: row},
 		{Table: tokenTable, Op: OpDelete, Old: row, Messages: []string{"EnsureOAuth2Source"}},
 	}}
-	evs := s.events(tx, names{}, feedAttributor{})
+	evs := s.events(tx, names{})
 	if len(evs) != 2 {
 		t.Fatalf("events %+v", evs)
 	}

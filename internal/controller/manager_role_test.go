@@ -169,8 +169,21 @@ var _ = Describe("Manager role", func() {
 		Expect(r.upsertAuditCredentials(ctx, gitea)).To(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db-audit", Namespace: DEFAULT}, secret)).To(Succeed())
 		Expect(secret.Data[PASSWORD]).To(Equal(password), "the password is made once")
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-audit-status", Namespace: DEFAULT},
-			&corev1.ConfigMap{})).To(Succeed())
+		status := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-audit-status", Namespace: DEFAULT}, status)).To(Succeed())
+		Expect(status.Data).To(HaveKeyWithValue("bots", ""))
+
+		// A bot User in the forge is listed for anvil's actor_kind.
+		bot := &hyperspikeiov1.User{
+			ObjectMeta: metav1.ObjectMeta{Name: "triage-bot", Namespace: DEFAULT},
+			Spec: hyperspikeiov1.UserSpec{Bot: true, Email: "triage-bot@example.invalid",
+				Instance: hyperspikeiov1.InstanceType{Name: name}},
+		}
+		Expect(k8sClient.Create(ctx, bot)).To(Succeed())
+		Expect(r.upsertAuditStatus(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-audit-status", Namespace: DEFAULT}, status)).To(Succeed())
+		Expect(status.Data).To(HaveKeyWithValue("bots", "triage-bot"))
+		cleanup(ctx, bot)
 
 		gitea.Spec.Audit.Enabled = false
 		Expect(r.upsertCNPG(ctx, gitea)).To(Succeed())

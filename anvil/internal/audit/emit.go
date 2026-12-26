@@ -28,24 +28,6 @@ import (
 	"github.com/jackc/pglogrepl"
 )
 
-// Attributor names the actor of a change's events. The change feed alone
-// can't tell who made a change, so its own attributor marks anvil's writes
-// and leaves the rest unattributed; the access log's correlator does
-// better.
-type Attributor interface {
-	// Attribute sets ev's actor, IP address, origin and attribution
-	// metadata for the change c, committed at t.
-	Attribute(ev *Event, c *Change, t time.Time)
-}
-
-// feedAttributor knows only anvil's own writes, from the messages anvil
-// emits beside them.
-type feedAttributor struct{}
-
-func (feedAttributor) Attribute(ev *Event, c *Change, _ time.Time) {
-	attributeFromFeed(ev, c)
-}
-
 // attributeFromFeed attributes what the feed alone can: a change in a
 // transaction anvil named is anvil's, and any other is no one's.
 func attributeFromFeed(ev *Event, c *Change) {
@@ -61,8 +43,11 @@ func attributeFromFeed(ev *Event, c *Change) {
 }
 
 // events are the audit events of a committed transaction, in commit order.
-func (s *Schema) events(tx *commit, names Names, a Attributor) []Event {
-	var out []Event
+//
+// Each comes with its change, for the correlator to attribute; until then
+// it is attributed as the feed alone can.
+func (s *Schema) events(tx *commit, names Names) []held {
+	var out []held
 	for _, c := range tx.Changes {
 		t := s.Table(c.Table)
 		if t == nil || t.Events == nil {
@@ -84,11 +69,17 @@ func (s *Schema) events(tx *commit, names Names, a Attributor) []Event {
 				md[k] = v
 			}
 			ev.Metadata = md
-			a.Attribute(&ev, c, tx.Time)
-			out = append(out, ev)
+			attributeFromFeed(&ev, c)
+			out = append(out, held{Event: ev, change: c})
 		}
 	}
 	return out
+}
+
+// held is an event with the change it came from.
+type held struct {
+	Event
+	change *Change
 }
 
 // rowValues is a row for JSON: NULL stays null.

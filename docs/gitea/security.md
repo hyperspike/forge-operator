@@ -256,7 +256,9 @@ spec:
   image: codeberg.org/forgejo/forgejo:17.0.5-rootless
   audit:
     enabled: true
-    walKeepSize: 4Gi   # default 2Gi
+    walKeepSize: 4Gi                  # default 2Gi
+    correlationWindowSeconds: 5       # default 5
+    trustedProxyCIDR: 10.244.0.0/16   # default spec.waf.podCIDR
 ```
 
 - **Where the events go.** anvil writes one JSON event per line to its
@@ -266,19 +268,54 @@ spec:
   only.
 
   ```json
-  {"action":"user:accesstoken:add","actor":{"type":"system","id":0,"name":""},
+  {"action":"user:accesstoken:add","actor":{"type":"user","id":7,"name":"triage-bot"},
    "scope":{"type":"user","id":7,"name":"triage-bot"},
    "message":"Added access token agent with scope write:repository.",
-   "metadata":{"attribution":"none","source":"changefeed","lsn":"0/3A1F2B8","forge":"forgejo",
-     "table":"access_token","token":"agent","token_scope":"write:repository","token_last_eight":"9f2c01ab"},
-   "time":"2026-12-04T15:02:11Z","ip_address":"","origin":""}
+   "metadata":{"attribution":"exact","actor_kind":"bot","source":"changefeed","lsn":"0/3A1F2B8",
+     "forge":"forgejo","table":"access_token","token":"agent","token_scope":"write:repository",
+     "token_last_eight":"9f2c01ab","request_id":"7d1e0c","user_agent":"agent/1.0"},
+   "time":"2026-12-04T15:02:11Z","ip_address":"10.0.4.17","origin":"api"}
   ```
 
-- **Who did it.** The change feed says what changed, not who changed it,
-  so for now events carry `attribution: none` and no actor, address or
-  origin. Changes anvil makes itself (resetting the admin, `Auth` login
-  sources) are attributed to the system actor `anvil`, with
-  `metadata.anvil_operation`.
+- **Who did it.** The change feed says what changed, not who. Forgejo
+  also sends its access log to anvil, one line per request over a Unix
+  socket in the pod, and anvil holds each change for
+  `correlationWindowSeconds` while it finds the request that made it:
+  one whose route can make that change, that ran when the change was
+  committed, and whose user could make it (their own account, unless
+  they are a site admin). `metadata.attribution` says how sure anvil is:
+
+  | `attribution` | Actor |
+  |---|---|
+  | `exact` | One request explains the change: its user, client address, origin (`api` or `ui`), `user_agent` and `request_id` (the ingress's `X-Request-ID`). |
+  | `inferred` | Several requests by one user: that user; the address only if they share it. |
+  | `ambiguous` | Requests by different users: no actor; up to five in `metadata.candidates`. |
+  | `system` | anvil's own change (resetting the admin, `Auth` login sources): the system actor `anvil`, with `metadata.anvil_operation`. |
+  | `none` | Nothing explains it: a cron job, `forgejo admin` in the pod, a direct database edit, or a lost log line. |
+
+  `metadata.actor_kind` is `bot` for a [bot User](agents.md) of this
+  forge and `human` otherwise.
+- **Sign-ins** change no audited row, so they come from the access log:
+  `forgejo:authentication:success`, `forgejo:authentication:fail` and
+  Gitea's `user:authentication:fail:twofactor`, for the sign-in form,
+  two-factor and WebAuthn, and OAuth2 callbacks. The forge signs the user
+  in while it serves the request, so the request itself is anonymous: a
+  success is attributed (`inferred`) to the user of the next request from
+  the same address and browser, and a failure has only the address. API
+  requests refused with 401 aren't sign-in failures here, since the log
+  can't tell bad credentials from none.
+- **The client's address.** Forgejo logs the proxy's address unless it
+  trusts the proxy's `X-Forwarded-For`. The operator can't discover the
+  range the ingress controller, Gateway, Anubis and WAF connect from, so
+  set `trustedProxyCIDR` (usually the pod CIDR), or `spec.waf.podCIDR`
+  which it defaults to; without either, `ip_address` is the proxy's.
+- **The forge's settings.** The operator adds an `anvil` writer to
+  `[log] LOGGER_ACCESS_MODE` (after any your `spec.config` sets) and owns
+  `[log] ACCESS_LOG_TEMPLATE`, `[log.anvil]` and
+  `[security] DISABLE_QUERY_AUTH_TOKEN`, which it turns on so tokens stay
+  out of URLs. Your own access-log output then uses anvil's line format.
+  anvil also drops the values of `token`, `access_token`, `code`, `state`
+  and `password` query parameters.
 - **What is never written.** Every column of the tables read is
   classified; password hashes, token hashes, 2FA secrets, key material,
   client secrets, webhook secrets and Actions secret values are never
@@ -298,13 +335,17 @@ spec:
   on restarts a Zalando cluster once; see
   [Postgres](database.md#postgres).
 - **Metrics.** anvil exports `anvil_audit_events_total`,
-  `anvil_audit_slot_lag_bytes` and `anvil_audit_gaps_total`.
+  `anvil_audit_slot_lag_bytes`, `anvil_audit_gaps_total` and
+  `anvil_audit_accesslog_lines_total` (`parsed`, `redacted` or
+  `malformed`).
 
 On Forgejo `AuditReady` is `Pending` (Unknown) until anvil streams the
 feed, then `Derived`. It is False with `SchemaDrift` when a table or
 column anvil maps is missing from the database (the condition names it;
-the feed runs without it), and with `SlotLagging` when the slot holds
-over 80% of `walKeepSize`.
+the feed runs without it), with `SlotLagging` when the slot holds over
+80% of `walKeepSize`, and with `Degraded` when no access-log line has
+arrived for five minutes, so events have no actor. The kubelet's probes
+alone log a line every few seconds.
 
 Turning audit off leaves the replication slot in Postgres, where it holds
 at most `walKeepSize` of WAL until Postgres invalidates it. Drop it with
