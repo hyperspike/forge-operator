@@ -45,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -295,6 +296,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		// Without the CRD there's nothing to watch; look again later.
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
+	// The policies, Services and routes stay as they are while suspended.
+	if gitea.Spec.Suspend {
+		return r.suspend(ctx, gitea)
+	}
+	r.resumed(gitea)
 	monitoring := r.monitoringServed(gitea)
 	if gitea.Spec.Postgres.Provider == Cnpg {
 		if err := r.upsertCNPG(ctx, gitea); err != nil {
@@ -665,6 +671,12 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 		return err
 	}
 	changed := false
+	// A suspension hibernated the cluster; CNPG starts its pods again on the
+	// same PVCs.
+	if _, ok := existing.Annotations[cnpgHibernation]; ok {
+		delete(existing.Annotations, cnpgHibernation)
+		changed = true
+	}
 	// CNPG grows its PVCs when storage.size grows and the StorageClass allows
 	// expansion.
 	if size, grow := growSize(r.Recorder, gitea, "database", existing.Spec.StorageConfiguration.Size, databaseSize(gitea)); grow {
@@ -815,7 +827,8 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 		existing.Spec.Size = size
 		changed = true
 	}
-	// The Zalando operator scales the StatefulSet online.
+	// The Zalando operator scales the StatefulSet online, and back up from
+	// the no instances a suspension left.
 	if existing.Spec.NumberOfInstances != pg.Spec.NumberOfInstances {
 		existing.Spec.NumberOfInstances = pg.Spec.NumberOfInstances
 		changed = true
@@ -856,13 +869,26 @@ func (r *ForgeReconciler) pgRunning(ctx context.Context, gitea *hyperv1.Forge) (
 		if err := r.Get(ctx, types.NamespacedName{Name: gitea.Name + "-db", Namespace: gitea.Namespace}, cnpg); err != nil {
 			return false, false, client.IgnoreNotFound(err)
 		}
-		return cnpg.Status.Phase == cnpgv1.PhaseHealthy, metav1.IsControlledBy(cnpg, gitea), nil
+		// The hibernation condition goes once CNPG has seen the annotation
+		// removed.
+		up := cnpg.Status.Phase == cnpgv1.PhaseHealthy &&
+			meta.FindStatusCondition(cnpg.Status.Conditions, cnpgHibernation) == nil
+		return up, metav1.IsControlledBy(cnpg, gitea), nil
 	}
 	pg := &zalandov1.Postgresql{}
 	if err := r.Get(ctx, types.NamespacedName{Name: gitea.Name + "-" + gitea.Name, Namespace: gitea.Namespace}, pg); err != nil {
 		return false, false, client.IgnoreNotFound(err)
 	}
-	return pg.Status.PostgresClusterStatus == "Running", metav1.IsControlledBy(pg, gitea), nil
+	if pg.Status.PostgresClusterStatus != "Running" {
+		return false, metav1.IsControlledBy(pg, gitea), nil
+	}
+	ready, err := r.zalandoPodsReady(ctx, gitea)
+	if err != nil || !ready {
+		// Zalando's StatefulSet isn't watched, so report the cluster as
+		// not controlled: the caller polls.
+		return false, false, err
+	}
+	return true, metav1.IsControlledBy(pg, gitea), nil
 }
 
 // }}}
@@ -914,8 +940,15 @@ func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge
 			logger.Error(err, "failed to create valkey")
 			return err
 		}
-	} else {
+		return nil
+	} else if err != nil {
 		return err
+	}
+	// A suspension hibernated it; the Valkey operator wakes it on the same
+	// volumes.
+	if _, ok := vk.Annotations[valkeyHibernation]; ok {
+		delete(vk.Annotations, valkeyHibernation)
+		return r.Update(ctx, vk)
 	}
 	return nil
 }
@@ -955,7 +988,10 @@ func (r *ForgeReconciler) valkeyRunning(ctx context.Context, gitea *hyperv1.Forg
 	if err := r.Get(ctx, types.NamespacedName{Name: gitea.Name + "-valkey", Namespace: gitea.Namespace}, vk); err != nil {
 		return false, false, client.IgnoreNotFound(err)
 	}
-	return vk.Status.Ready, metav1.IsControlledBy(vk, gitea), nil
+	// status.ready is the last health check, which can still be true just
+	// after a hibernated Valkey wakes.
+	up = vk.Status.Ready && !meta.IsStatusConditionTrue(vk.Status.Conditions, valkeyConditionHibernated)
+	return up, metav1.IsControlledBy(vk, gitea), nil
 }
 
 // }}}
@@ -2255,6 +2291,8 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 			Labels:    labels(gitea.Name),
 		},
 		Spec: appsv1.StatefulSetSpec{
+			// One replica; a suspension scales it to none.
+			Replicas: new(int32(1)),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: labels(gitea.Name),
 			},
@@ -2663,9 +2701,11 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	retentionChanged := !equality.Semantic.DeepEqual(existing.Spec.PersistentVolumeClaimRetentionPolicy,
 		sts.Spec.PersistentVolumeClaimRetentionPolicy)
 	templateDiffers := templateChanged(&existing.Spec.Template, &sts.Spec.Template)
-	if !retentionChanged && !templateDiffers {
+	scaled := ptr.Deref(existing.Spec.Replicas, 1) != *sts.Spec.Replicas
+	if !retentionChanged && !templateDiffers && !scaled {
 		return nil
 	}
+	existing.Spec.Replicas = sts.Spec.Replicas
 	existing.Spec.PersistentVolumeClaimRetentionPolicy = sts.Spec.PersistentVolumeClaimRetentionPolicy
 	existing.Spec.Template = sts.Spec.Template
 	if err := r.Update(ctx, existing); err != nil {

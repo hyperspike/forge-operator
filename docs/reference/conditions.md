@@ -48,9 +48,12 @@ reported on `MonitoringReady` and `GatewayReady`.
 | | False | `ConfigInvalid` | `config` or `configFrom` can't be applied; see `ConfigReady`. |
 | | False | `InstanceNotReady` | Waiting for the Gitea pod. |
 | | False | `APIUnavailable` | The pod is up but the API doesn't answer yet. |
+| | False | `Suspending` | `spec.suspend` is set and the pods are stopping; the message says what it waits for. See [Suspending a forge](../gitea/suspend.md). |
+| | False | `Suspended` | `spec.suspend` is set and every pod has stopped. |
 | `DatabaseReady` | True / False | `Running` / `Provisioning`, `PostgresOperatorMissing` | The Postgres cluster. |
 | `CacheReady` | True / False | `Running` / `Provisioning`, `ValkeyOperatorMissing` | Valkey, with `spec.valkey`. |
 | `InstanceReady` | True / False | `PodReady` / `PodNotReady` | The Gitea pod. |
+| `Suspended` | True / False | `Suspended` / `Suspending` | `spec.suspend`. Removed when the forge resumes. `DatabaseReady`, `CacheReady`, `InstanceReady` and `MCPReady` are False with reason `Suspended` while it holds. |
 | `ApiToken` | True | `Provisioned` | The admin API token is in `<name>-admin`. |
 | `ConfigReady` | True / False | `Applied` / `ConfigInvalid` | `config`, `configFrom` and `indexer`. False names the missing Secret or key; the pod keeps its last good settings. |
 | `MailerReady` | True / False | `Configured` / `InvalidCredentials` | `spec.smtp`. False runs Gitea without mail until the Secret is fixed. |
