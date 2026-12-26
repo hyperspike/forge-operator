@@ -35,12 +35,17 @@ import (
 // org whose home repository runs the agent on an agent Runner, and a main
 // org whose repository the agent works on, served by an ordinary Runner.
 const (
-	agentBot      = "e2e-bot"
-	agentOrg      = "e2e-agent"
-	agentHome     = "agent"
-	mainOrg       = "e2e-main"
-	mainRepo      = "api"
-	agentRunner   = "agent"
+	agentBot    = "e2e-bot"
+	agentOrg    = "e2e-agent"
+	agentHome   = "agent"
+	mainOrg     = "e2e-main"
+	mainRepo    = "api"
+	agentRunner = "agent"
+	// shortRunner is an agent Runner with the shortest deadline, whose job
+	// runs past it.
+	shortRunner   = "agent-short"
+	shortMaxMins  = 2
+	overrunFlow   = "overrun.yml"
 	ciRunner      = "ci"
 	agentMaxMins  = 10
 	gatewayPort   = 4000
@@ -206,8 +211,21 @@ spec:
   backend: Kubernetes
   mode: %[10]s
   labels: ["ubuntu:kubernetes://%[11]s"]
+---
+apiVersion: hyperspike.io/v1
+kind: Runner
+metadata:
+  name: %[17]s
+spec:
+  org: {name: %[3]s}
+  backend: Kubernetes
+  mode: %[10]s
+  labels: ["%[17]s:kubernetes://%[11]s"]
+  agent:%[12]s
+    maxDurationMinutes: %[18]d
 `, agentBot, forgeName, agentOrg, mainOrg, agentHome, mainRepo, ns, decoyPort,
-		agentRunner, mode, agentJobImage(), runtimeClass, agentMaxMins, gatewayNS, gatewayPort, ciRunner)
+		agentRunner, mode, agentJobImage(), runtimeClass, agentMaxMins, gatewayNS, gatewayPort, ciRunner,
+		shortRunner, shortMaxMins)
 }
 
 // homeProtection protects the home repository's main branch, as the guide
@@ -299,6 +317,17 @@ jobs:
           api -X POST "$FORGE/api/v1/repos/$repo/pulls" -d @- | jq -r .html_url
 `
 
+// overrunWorkflowYAML runs on the short agent Runner for longer than its
+// maxDurationMinutes, which must stop it.
+const overrunWorkflowYAML = `name: overrun
+on: [workflow_dispatch]
+jobs:
+  overrun:
+    runs-on: ` + shortRunner + `
+    steps:
+    - run: sleep 600
+`
+
 // actionRun is the part of a workflow run both forges report. Gitea names
 // the event in event, Forgejo in trigger_event; their status values differ
 // too, so ran lists every value that means started or finished.
@@ -308,6 +337,28 @@ type actionRun struct {
 	TriggerEvent string `json:"trigger_event"`
 	Status       string `json:"status"`
 	Conclusion   string `json:"conclusion"`
+	// Path (Gitea) and WorkflowID (Forgejo) name the workflow file.
+	Path       string `json:"path"`
+	WorkflowID string `json:"workflow_id"`
+}
+
+// overrun reports whether a run is of overrunFlow.
+func overrun(r actionRun) bool {
+	return strings.Contains(r.Path+" "+r.WorkflowID, overrunFlow)
+}
+
+// finished reports whether a run has ended, whatever its result.
+func finished(r actionRun) bool {
+	switch strings.ToLower(r.Status) {
+	case "success", "failure", "completed", "cancelled", "skipped":
+		return true
+	}
+	return r.Conclusion != ""
+}
+
+// succeeded reports whether a run ended in success.
+func succeeded(r actionRun) bool {
+	return strings.EqualFold(r.Status, "success") || strings.EqualFold(r.Conclusion, "success")
 }
 
 // event is what started the run, on either forge.
@@ -449,12 +500,13 @@ func agentSpecs(ns string, forgejo bool, base *string) {
 		} {
 			Expect(waitReady(ns, obj, 5*time.Minute)).To(Succeed(), obj)
 		}
-		for _, r := range []string{agentRunner, ciRunner} {
+		for _, r := range []string{agentRunner, ciRunner, shortRunner} {
 			Expect(waitReady(ns, runners+"/"+r, 10*time.Minute)).To(Succeed(), r)
 		}
 
 		By("adding the workflows, then protecting the home repository's main")
 		putFile(agentOrg, agentHome, ".gitea/workflows/"+agentWorkflow, agentWorkflowYAML)
+		putFile(agentOrg, agentHome, ".gitea/workflows/"+overrunFlow, overrunWorkflowYAML)
 		putFile(mainOrg, mainRepo, ".gitea/workflows/ci.yml", ciWorkflow)
 		_, err = kubectl("patch", repos+"/"+agentOrg+"-home", "-n", ns, "--type=merge", "-p", homeProtection)
 		Expect(err).NotTo(HaveOccurred())
@@ -561,4 +613,35 @@ func agentSpecs(ns string, forgejo bool, base *string) {
 			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
 		}, 2*time.Minute, 10*time.Second).Should(Succeed())
 	})
+
+	It("stops an agent job that runs past maxDurationMinutes", func() {
+		Eventually(func(g Gomega) {
+			code, body, err := as(http.MethodPost,
+				fmt.Sprintf("/api/v1/repos/%s/%s/actions/workflows/%s/dispatches", agentOrg, agentHome, overrunFlow),
+				map[string]any{"ref": "main"})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(code).To(BeNumerically("<", 300), body)
+		}, 2*time.Minute, 10*time.Second).Should(Succeed())
+
+		By("starting the job in a pod with the short deadline")
+		Eventually(func(g Gomega) {
+			out, err := jobPods(shortRunner, false)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).NotTo(BeEmpty())
+		}, 10*time.Minute, 5*time.Second).Should(Succeed())
+		started := time.Now()
+
+		By("ending the run unsuccessfully, well before its sleep would have")
+		Eventually(func(g Gomega) {
+			rs, err := runs(agentOrg, agentHome)
+			g.Expect(err).NotTo(HaveOccurred())
+			i := slices.IndexFunc(rs, func(r actionRun) bool { return r.event() == "workflow_dispatch" && overrun(r) })
+			g.Expect(i).NotTo(Equal(-1))
+			r := rs[i]
+			g.Expect(finished(r)).To(BeTrue(), "run %d: status %q, conclusion %q", r.ID, r.Status, r.Conclusion)
+			g.Expect(succeeded(r)).To(BeFalse(), "run %d ran to the end", r.ID)
+		}, time.Duration(shortMaxMins+3)*time.Minute, 10*time.Second).Should(Succeed())
+		Expect(time.Since(started)).To(BeNumerically("<", 8*time.Minute))
+	})
+
 }
