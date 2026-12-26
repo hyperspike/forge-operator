@@ -8,6 +8,10 @@ export SCRIPT_DIR=$( cd -- "$( dirname -- "$0" )" >/dev/null 2>&1 && pwd )
 # own memory setting is set, so it's passed to node add as MINIKUBE_MEMORY.
 # The ISO's root filesystem takes about 1GB of it.
 MEMORY=${MEMORY:-4g}
+# The Gateway API's standard CRDs, which Cilium serves its cilium
+# GatewayClass with, for Forges with spec.gateway. Cilium needs them
+# installed before it starts; 1.20 supports v1.6.
+GATEWAY_API_VERSION=${GATEWAY_API_VERSION:-v1.6.3}
 
 
 bootcluster_linux() {
@@ -58,6 +62,10 @@ data:
     #  - 192.168.39.0/24
 ---
 " > .cni-$name.yaml
+	# Before Cilium's chart is rendered: --validate checks its GatewayClass
+	# against the cluster's APIs.
+	minikube kubectl -p $name -- apply --server-side -f \
+		https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml
 	helm template cilium cilium --validate --version ${CILIUM_VERSION} --namespace kube-system \
 		--set cluster.name=$name \
 		--set cluster.id=$clusterid \
@@ -71,6 +79,8 @@ data:
 		--set kubeProxyReplacement=true \
 		--set k8sServiceHost=$(minikube ip -p $name) \
 		--set ingressController.enabled=true \
+		--set gatewayAPI.enabled=true \
+		--set gatewayAPI.gatewayClass.create=true \
 		--set ingressController.loadbalancerMode=dedicated \
 		--set ingressController.secretsNamespace.name=kube-system \
 		--set ingressController.secretsNamespace.create=false \
