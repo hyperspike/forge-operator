@@ -167,12 +167,37 @@ type RepoSpec struct {
 	// +optional
 	Teams []string `json:"teams,omitempty"`
 
+	// agents opts the repository in to ForgeAgents, which then work on
+	// its issues that carry one of their triggers' labels. Each agent must
+	// also admit the Repo's namespace in its allowedRepos, and be on the
+	// same forge. The operator gives each admitted agent's bot read access
+	// to the repository, beside collaborators, and removes it once the
+	// entry goes. The AgentsAdmitted condition reports whether every agent
+	// listed admits the Repo.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Agents []ForgeAgentRef `json:"agents,omitempty"`
+
 	// user owns the repository. Set user or org.
 	// +optional
 	User *UserRef `json:"user,omitempty"`
 	// org owns the repository. Set user or org.
 	// +optional
 	Org *OrgRef `json:"org,omitempty"`
+}
+
+// ForgeAgentRef refers to a ForgeAgent.
+type ForgeAgentRef struct {
+	// name of the ForgeAgent.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+	// namespace of the ForgeAgent. Defaults to the Repo's namespace.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // RepoSettings are a repository's units and pull request merge settings.
@@ -619,7 +644,9 @@ type RepoStatus struct {
 
 	// conditions report the repository's state. "Ready" is True once it exists in the forge and matches the spec,
 	// and False, with a reason, while it waits for its Gitea instance or
-	// the last attempt failed.
+	// the last attempt failed. "AgentsAdmitted", while spec.agents lists
+	// any, is True when every agent listed admits the Repo, and False with
+	// reason AgentNotFound or AgentNotAllowed otherwise.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

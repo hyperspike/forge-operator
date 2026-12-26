@@ -1,0 +1,413 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: forgeagents.hyperspike.io
+spec:
+  group: hyperspike.io
+  names:
+    kind: ForgeAgent
+    listKind: ForgeAgentList
+    plural: forgeagents
+    singular: forgeagent
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.homeRepo
+      name: Home
+      priority: 1
+      type: string
+    - jsonPath: .status.dispatched
+      name: Dispatched
+      priority: 1
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ForgeAgent is a standing AI agent. Issues labelled with one of its
+          triggers, in repositories that opt in through Repo.spec.agents, are
+          worked on by its command in a job on its agent Runner, which pushes to
+          the agent's fork and opens a pull request as its bot.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec is the desired state of the ForgeAgent.
+            properties:
+              allowedRepos:
+                description: |-
+                  allowedRepos says which namespaces' Repos may opt in to the agent.
+                  Defaults to the ForgeAgent's own namespace.
+                properties:
+                  from:
+                    default: Same
+                    description: |-
+                      from is Same (the ForgeAgent's namespace), All or Selector. Defaults
+                      to Same.
+                    enum:
+                    - Same
+                    - All
+                    - Selector
+                    type: string
+                  namespaceSelector:
+                    description: |-
+                      namespaceSelector selects the namespaces whose Repos may opt in,
+                      when from is Selector.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: namespaceSelector is set exactly when from is Selector
+                  rule: (has(self.from) && self.from == 'Selector') == has(self.namespaceSelector)
+              command:
+                description: |-
+                  command is the agent CLI and its arguments, from the runner's image,
+                  such as ["claude", "-p", "--dangerously-skip-permissions"]. It runs in
+                  a clone of the repository, with prompt as its last argument.
+                items:
+                  maxLength: 4096
+                  minLength: 1
+                  type: string
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              homeRepo:
+                description: |-
+                  homeRepo is the name of the home repository, in orgRef's Org.
+                  Defaults to agent. It can't be changed.
+                maxLength: 100
+                minLength: 1
+                pattern: ^[A-Za-z0-9_.-]+$
+                type: string
+              label:
+                description: |-
+                  label is the runner label the agent's job runs on: letters, digits,
+                  '.', '_' and '-'. Defaults to the name of the Runner's first label.
+                maxLength: 255
+                minLength: 1
+                pattern: ^[A-Za-z0-9._-]+$
+                type: string
+              orgRef:
+                description: |-
+                  orgRef is the agent's Org, in the ForgeAgent's namespace. It holds
+                  the home repository, where the agent's jobs run, and a fork of each
+                  repository the agent works on. Give each agent an Org of its own:
+                  two agents sharing one share each fork, and every Actions secret of
+                  the Org reaches the agent's jobs.
+                properties:
+                  name:
+                    description: name of the object.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              prompt:
+                description: |-
+                  prompt is the task given to command. The issue isn't part of it: the
+                  agent gets the issue's title and body in a file named by
+                  AGENT_ISSUE_FILE, so the issue's text is never part of a command
+                  line. Defaults to asking the agent to resolve the issue in that file,
+                  run the tests and commit its work.
+                maxLength: 8192
+                minLength: 1
+                type: string
+              runnerRef:
+                description: |-
+                  runnerRef is the Runner the agent's jobs run on, in the ForgeAgent's
+                  namespace: one with spec.agent, registered to orgRef's Org.
+                properties:
+                  name:
+                    description: name of the object.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              token:
+                description: |-
+                  token names one of the User's tokens (spec.tokens[].name). The
+                  agent's jobs read issues, push and open pull requests with it, so it
+                  needs write:repository and read:issue, and it must not be limited to
+                  repositories, since the forks are created after it.
+                maxLength: 255
+                minLength: 1
+                type: string
+              triggers:
+                description: |-
+                  triggers start the agent. An open issue that carries a trigger's
+                  label, in a repository that opted in, is worked on once.
+                items:
+                  description: ForgeAgentTrigger is something that starts the agent
+                    on an issue.
+                  properties:
+                    issueLabel:
+                      description: |-
+                        issueLabel is a label that starts the agent on an open issue. Only
+                        people with write access to a repository can label its issues.
+                      maxLength: 255
+                      minLength: 1
+                      type: string
+                  required:
+                  - issueLabel
+                  type: object
+                maxItems: 8
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - issueLabel
+                x-kubernetes-list-type: map
+              userRef:
+                description: |-
+                  userRef is the bot the agent acts as: a User with bot: true, in the
+                  ForgeAgent's namespace. The operator gives it read access to each
+                  repository that opts in, and write access to its fork.
+                properties:
+                  name:
+                    description: name of the object.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+            required:
+            - command
+            - orgRef
+            - runnerRef
+            - token
+            - triggers
+            - userRef
+            type: object
+            x-kubernetes-validations:
+            - message: homeRepo can't be changed
+              rule: '(has(self.homeRepo) ? self.homeRepo : ''agent'') == (has(oldSelf.homeRepo)
+                ? oldSelf.homeRepo : ''agent'')'
+          status:
+            description: status is the observed state of the ForgeAgent.
+            properties:
+              conditions:
+                description: |-
+                  conditions report the agent's state. "Ready" is True, with reason
+                  Synced, once the home repository, its workflow and the forks are in
+                  place and no runner outside the agent's sandbox can take its jobs;
+                  otherwise False, with the reason, and no tasks are started.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              dispatched:
+                description: |-
+                  dispatched is the number of tasks the operator started: issues it
+                  claimed and started the workflow for.
+                format: int64
+                type: integer
+              homeRepo:
+                description: homeRepo is the home repository, as owner/name.
+                maxLength: 512
+                type: string
+              lastDispatchTime:
+                description: lastDispatchTime is when the operator last started a
+                  task.
+                format: date-time
+                type: string
+              observedGeneration:
+                description: |-
+                  observedGeneration is the metadata.generation the controller last
+                  reconciled.
+                format: int64
+                type: integer
+              repos:
+                description: |-
+                  repos are the Repos that list the agent, admitted or not, and the
+                  ones whose forks are kept for open pull requests.
+                items:
+                  description: ForgeAgentRepoStatus is a Repo that lists the agent
+                    in spec.agents.
+                  properties:
+                    fork:
+                      description: fork is the agent's fork of the repository, as
+                        owner/name.
+                      maxLength: 512
+                      type: string
+                    message:
+                      description: message says more about reason.
+                      maxLength: 1024
+                      type: string
+                    name:
+                      description: name of the Repo.
+                      maxLength: 253
+                      type: string
+                    namespace:
+                      description: namespace of the Repo.
+                      maxLength: 63
+                      type: string
+                    reason:
+                      description: |-
+                        reason is Admitted, or why the agent doesn't serve the Repo:
+                        AgentNotAllowed, AgentOnOtherForge, RepoNotReady, ForkNameTaken, or
+                        ForkHasOpenPRs for a Repo that no longer opts in whose fork is kept
+                        for its open pull requests.
+                      maxLength: 64
+                      type: string
+                    repository:
+                      description: repository is the forge's owner/name of the repository.
+                      maxLength: 512
+                      type: string
+                    webhookID:
+                      description: |-
+                        webhookID is the repository webhook that tells the operator when an
+                        issue is labelled, when the operator's webhook server is on.
+                      format: int64
+                      type: integer
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - namespace
+                - name
+                x-kubernetes-list-type: map
+              workflowSHA:
+                description: |-
+                  workflowSHA is the blob of the workflow the operator last wrote to
+                  the home repository. A file that differs from the operator's is set
+                  back.
+                maxLength: 64
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

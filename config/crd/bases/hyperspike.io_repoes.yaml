@@ -143,6 +143,34 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                 type: object
+              agents:
+                description: |-
+                  agents opts the repository in to ForgeAgents, which then work on
+                  its issues that carry one of their triggers' labels. Each agent must
+                  also admit the Repo's namespace in its allowedRepos, and be on the
+                  same forge. The operator gives each admitted agent's bot read access
+                  to the repository, beside collaborators, and removes it once the
+                  entry goes. The AgentsAdmitted condition reports whether every agent
+                  listed admits the Repo.
+                items:
+                  description: ForgeAgentRef refers to a ForgeAgent.
+                  properties:
+                    name:
+                      description: name of the ForgeAgent.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: namespace of the ForgeAgent. Defaults to the Repo's
+                        namespace.
+                      maxLength: 63
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               archived:
                 description: |-
                   archived archives the repository in Gitea, making it read-only.
@@ -929,7 +957,9 @@ spec:
                 description: |-
                   conditions report the repository's state. "Ready" is True once it exists in the forge and matches the spec,
                   and False, with a reason, while it waits for its Gitea instance or
-                  the last attempt failed.
+                  the last attempt failed. "AgentsAdmitted", while spec.agents lists
+                  any, is True when every agent listed admits the Repo, and False with
+                  reason AgentNotFound or AgentNotAllowed otherwise.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

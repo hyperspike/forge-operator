@@ -1,0 +1,23 @@
+# An agent that works on issues labelled agent. It needs a bot User with a
+# token, an Org of its own and an agent Runner registered to that Org; see
+# docs/resources/agents.md. A Repo opts in with spec.agents.
+apiVersion: hyperspike.io/v1
+kind: ForgeAgent
+metadata:
+  labels:
+    app.kubernetes.io/name: forge-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: triage
+spec:
+  orgRef: {name: triage-agent}
+  userRef: {name: triage-bot}
+  token: agent
+  runnerRef: {name: triage}
+  command: ["claude", "-p", "--dangerously-skip-permissions"]
+  triggers:
+  - issueLabel: agent
+  # Repos in other namespaces may opt in too when their namespace has the
+  # label agents: "true".
+  # allowedRepos:
+  #   from: Selector
+  #   namespaceSelector: {matchLabels: {agents: "true"}}
