@@ -554,6 +554,16 @@ NetworkPolicy can't do:
   query, so a job can't send data out by looking up names under a domain
   someone else runs.
 
+  A job pod's DNS search list ends with the node's own search domains,
+  and the names they make match no rule, so Cilium refuses them. glibc
+  then tries the next name, but musl gives up, so on an Alpine-based job
+  image a name that reaches those domains doesn't resolve: the forge's
+  host, an `egress.fqdns` entry, or a cluster name with fewer than five
+  dots that isn't found earlier in the list. Use a glibc-based image, or
+  set Cilium's `dnsProxy.dnsRejectResponseCode` to `nameError`, which
+  answers refused names with NXDOMAIN, so musl carries on. Names written
+  with a trailing dot (`git.example.com.`) skip the search list.
+
 `host` takes Cilium's `matchName`, or `matchPattern` when it has a `*`:
 check how your Cilium version matches a `*` against several labels before
 relying on `*.example.com` for `a.b.example.com`.
