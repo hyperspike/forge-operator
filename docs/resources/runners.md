@@ -566,8 +566,16 @@ started.
 Jobs reach the forge at its `ROOT_URL`, the `Forge`'s external host. The
 policy allows the ingress controller's pods (the `Forge`'s
 `networkPolicy.ingressFrom`, or the default for its Ingress class), which
-works when the cluster routes traffic for the load balancer's address to
-those pods, as kube-proxy does for a LoadBalancer Service's addresses.
+works when the job's node sends the host's address straight to those
+pods. kube-proxy does that for a LoadBalancer Service's IPs, unless the
+load balancer sets `ipMode: Proxy`, and for its own node's address at a
+NodePort or `hostPort`, which is how a single-node cluster such as
+minikube's ingress addon works. It doesn't for a load balancer known only by
+host name, such as AWS's, for a Proxy-mode IP, or for another node's
+address. There, jobs can't reach the forge until you add the load
+balancer's addresses, or the nodes', to `egress.cidrs`. A CIDR allows
+every port, which on a node includes the kubelet's, so prefer the load
+balancer's.
 
 The operator writes the policy before the runner config that carries
 the agent settings, and before it starts any runner pod, so no job pod

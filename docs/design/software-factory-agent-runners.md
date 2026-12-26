@@ -251,7 +251,28 @@ If step 1 fails, the controller doesn't move on, and a Runner that already has r
 actions/checkout, and most agent tools, use the URL the forge gives the job (`github.server_url`), which is the forge's `ROOT_URL`. With an ingress or Gateway, that is the public host, so a job connects to the ingress's address, not to the forge's pods.
 
 - **On Cilium**, the `ROOT_URL` host is added to the FQDN and DNS rules, which covers wherever it resolves.
-- **Without Cilium**, the operator can't allow a host name. When the Forge has no ingress, `ROOT_URL` is the in-cluster Service and the forge-pods rule covers it. When it has one, the controller allows the ingress controller's pods (the same peers `ingressPeers` admits). That works only if the cluster routes traffic for the load balancer's address to those pods inside the cluster, which kube-proxy does for a LoadBalancer Service's `status.loadBalancer.ingress` IPs, but not for every cloud load balancer. The Phase 0 spike decides whether that is reliable enough. If it isn't, a Forge with an ingress and no Cilium also reports `CiliumRequired`.
+- **Without Cilium**, the operator can't allow a host name. When the Forge has no ingress, `ROOT_URL` is the in-cluster Service and the forge-pods rule covers it. When it has one, the controller allows the ingress controller's pods (the same peers `ingressPeers` admits). That works only if the cluster routes traffic for the load balancer's address to those pods inside the cluster, which kube-proxy does for a LoadBalancer Service's `status.loadBalancer.ingress` IPs, but not for every cloud load balancer. The Phase 0 spike decided whether that is reliable enough.
+
+#### Result: the ingress rule works where the node rewrites the address
+
+Done on 26 Dec 2026 (`hack/spikes/forge-url.sh`), on two-node kind clusters with Kubernetes 1.37, ingress-nginx 1.15.1 behind MetalLB 0.16.2, and Calico 3.33.1 with kube-proxy in iptables, ipvs and nftables mode, plus kindnet's own NetworkPolicy with iptables and nftables. All five agree. A job pod under the policy the operator writes (cluster DNS and the `ingress-nginx` namespace, with no port) tries the ingress host at each address it might resolve to. A control policy without the ingress rule blocks every case, so the rule is what lets traffic through. A third policy adds the address to `cidrs` (run with iptables on both CNIs).
+
+| The host resolves to | Job on the controller's node | Job on another node | With the address in `cidrs` |
+|---|---|---|---|
+| A LoadBalancer IP, `ipMode: VIP` or unset (MetalLB, kube-vip, most clouds' IP load balancers) | works | works | works |
+| A LoadBalancer IP with `ipMode: Proxy` | blocked | blocked | works |
+| A load balancer the Service lists only by host name (AWS ELB and NLB) | blocked | blocked | works |
+| A node, at the controller's `hostPort` (minikube's ingress addon) | works | blocked | works |
+| A node, at the controller's NodePort | works | blocked | works |
+
+The rule matches only when the job's own node rewrites the destination to the controller's pod before the CNI checks the policy. kube-proxy does that for a LoadBalancer IP in VIP mode in all three modes, and for its own node's address at a NodePort, as the CNI's portmap does for a `hostPort`. It does nothing for a Proxy-mode IP, a host name, or another node's address. The packet then leaves for an address outside the cluster, which no pod selector matches. A load balancer outside the cluster that forwards to NodePorts and isn't in the Service's status (a CDN, DNS pointing at the nodes, an externally managed load balancer) is the same case as a host name.
+
+**Decision.** A Forge with an ingress and no Cilium doesn't report `CiliumRequired`. The ingress rule stays: it never allows more than the ingress controller's pods. Where it doesn't match, jobs are blocked, not given wider egress. Two changes follow, for #964:
+
+- **Allow the Ingress's addresses as well.** The controller adds an `ipBlock` for each IP in the Forge's Ingress `status.loadBalancer.ingress`, on the `ROOT_URL`'s port only. That covers Proxy-mode IPs, and the other nodes when the status lists node addresses (a controller that reports its node's IP, such as ingress-nginx with `--report-node-internal-ip-address`). The `cidrs` column shows an `ipBlock` is enough. The port matters, since a node's address also serves the kubelet and every NodePort.
+- **Fail with a reason when the status names only host names.** On a cluster without Cilium, an Ingress whose status has no IP (AWS's load balancers) gives `CiliumRequired`. The message names the host and suggests `agent.egress.cidrs` for the load balancer's subnets. Today those jobs fail in actions/checkout, with no condition explaining why. With no status yet, the controller waits for one, since the Ingress is watched.
+
+Until then, `docs/resources/runners.md` says where the rule works, and that `cidrs` covers the rest.
 
 ### Model gateway
 
@@ -308,6 +329,6 @@ llm-d, vLLM and `InferencePool`s remain the user's to run.
 
 - **Escaping through another runner (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)).** This design limits the job pod, not what the bot can make other runners do by pushing a workflow. The spike showed that on both forges, so an agent runner alone must never be described as containing an agent that has write access. [`ForgeAgent`](software-factory-agent.md#security-keeping-the-agent-in-its-sandbox) closes it with a home repository and a fork.
 - **Cilium DNS rules and search paths.** Refusing names outside the allowlist breaks a resolver that gives up on the first REFUSED, rather than trying the next search domain. glibc and musl both carry on, but check the agent images in the e2e test.
-- **The forge's URL without Cilium (Phase 0 spike).** See [above](#the-forges-url-from-a-job). The answer decides whether plain NetworkPolicy can support a Forge with an ingress.
+- **The forge's URL without Cilium (settled by the Phase 0 spike, [#857](https://github.com/hyperspike/forge-operator/issues/857)).** Plain NetworkPolicy supports a Forge with an ingress when the host resolves to a VIP-mode LoadBalancer IP, or to the node a job runs on. Elsewhere, the Ingress's IPs are added as `ipBlock`s, and host-name-only load balancers report `CiliumRequired`. See [the result](#result-the-ingress-rule-works-where-the-node-rewrites-the-address).
 - **Services in other namespaces when watching a set of namespaces.** Should a gateway outside the watched namespaces be allowed? The simplest rule is no.
 - **A Runner on a forge the operator doesn't deploy** (`remote`, or `instance.connection`). There are no forge pods to select. The forge's URL becomes an FQDN rule, so this works only on Cilium.
