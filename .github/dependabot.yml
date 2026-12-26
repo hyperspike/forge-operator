@@ -27,6 +27,27 @@ updates:
   directory: "/"
   schedule:
     interval: "daily"
+  # Hold Kubernetes 0.38 until a controller-runtime release supports it:
+  # k8s.io 0.38 moves to structured-merge-diff v7 and controller-runtime
+  # v0.25 still builds against v6, so the bump alone breaks the build
+  # (#927, #942). Remove this with the controller-runtime bump that needs
+  # 0.38. Only the modules released in lockstep are named; k8s.io/klog,
+  # kube-openapi and utils version on their own.
+  ignore:
+  - dependency-name: "k8s.io/api"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apiextensions-apiserver"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apimachinery"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apiserver"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/client-go"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/component-base"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/streaming"
+    versions: [">= 0.38.0, < 0.39.0"]
   groups:
     # k8s.io and controller-runtime/controller-tools move in lockstep.
     kubernetes:
@@ -75,6 +96,22 @@ updates:
   - "/anvil/backends/gitea"
   schedule:
     interval: "weekly"
+  # Kubernetes 0.38 is held here too; see the root module above.
+  ignore:
+  - dependency-name: "k8s.io/api"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apiextensions-apiserver"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apimachinery"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/apiserver"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/client-go"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/component-base"
+    versions: [">= 0.38.0, < 0.39.0"]
+  - dependency-name: "k8s.io/streaming"
+    versions: [">= 0.38.0, < 0.39.0"]
   groups:
     kubernetes:
       patterns:
