@@ -105,6 +105,24 @@ var _ = Describe("Postgres pod RBAC", func() {
 		Expect(k8sClient.Get(ctx, pgKey, &zalandov1.Postgresql{})).To(Succeed())
 	})
 
+	It("gives the forge's role NOSUPERUSER, also on a cluster created with superuser", func() {
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		pg := &zalandov1.Postgresql{}
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.Spec.Users).To(HaveKeyWithValue(name, zalandov1.UserFlags{"nosuperuser", "createdb"}))
+
+		// A cluster from before: its role is a superuser.
+		pg.Spec.Users[name] = zalandov1.UserFlags{"superuser", "createdb"}
+		Expect(k8sClient.Update(ctx, pg)).To(Succeed())
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.Spec.Users).To(HaveKeyWithValue(name, zalandov1.UserFlags{"nosuperuser", "createdb"}))
+		rv := pg.ResourceVersion
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, pgKey, pg)).To(Succeed())
+		Expect(pg.ResourceVersion).To(Equal(rv), "a second reconcile should not update")
+	})
+
 	It("keeps the default resources until spec.postgres.resources is set, then applies them", func() {
 		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
 		pg := &zalandov1.Postgresql{}
