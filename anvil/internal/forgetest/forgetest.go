@@ -61,7 +61,9 @@ func MigratedDB(t *testing.T, image, extra string) string {
 }
 
 // MigratedDBContainer also returns the database container for restart tests.
-func MigratedDBContainer(t *testing.T, image, extra string) (string, testcontainers.Container) {
+// postgresArgs, when given, are Postgres's command-line arguments, such as
+// "-c", "wal_level=logical".
+func MigratedDBContainer(t *testing.T, image, extra string, postgresArgs ...string) (string, testcontainers.Container) {
 	t.Helper()
 	ctx := t.Context()
 
@@ -70,7 +72,11 @@ func MigratedDBContainer(t *testing.T, image, extra string) (string, testcontain
 	if err != nil {
 		t.Fatal(err)
 	}
-	pg, err := testcontainers.Run(ctx, Image("POSTGRES_IMAGE", postgresImage),
+	opts := []testcontainers.ContainerCustomizer{}
+	if len(postgresArgs) > 0 {
+		opts = append(opts, testcontainers.WithCmd(append([]string{"postgres"}, postgresArgs...)...))
+	}
+	pg, err := testcontainers.Run(ctx, Image("POSTGRES_IMAGE", postgresImage), append(opts,
 		network.WithNetwork([]string{"db"}, nw),
 		testcontainers.WithExposedPorts(postgresPort),
 		testcontainers.WithEnv(map[string]string{
@@ -84,7 +90,7 @@ func MigratedDBContainer(t *testing.T, image, extra string) (string, testcontain
 			wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 			wait.ForListeningPort(postgresPort),
 		),
-	)
+	)...)
 	testcontainers.CleanupContainer(t, pg)
 	if err != nil {
 		t.Fatal(err)

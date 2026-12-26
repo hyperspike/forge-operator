@@ -237,9 +237,78 @@ so `spec.config` can't set those two while `spec.audit` is on; changing
 The `AuditReady` condition reports the result: `Native` when Gitea
 records events, `Unsupported` on Gitea before 28, which has no audit log,
 and `UnknownVersion` while the image's tag names no release and the forge
-hasn't reported one yet. Forgejo has no audit log of its own yet, so on
-Forgejo `AuditReady` is `Unsupported`; the operator's derived log for
-Forgejo is planned ([design](../design/anvil-forgejo-audit.md)).
+hasn't reported one yet.
+
+### Forgejo
+
+Forgejo has no audit log of its own, so on Forgejo anvil derives one
+([design](../design/anvil-forgejo-audit.md)). It reads the database's
+logical replication change feed for the security tables (access tokens,
+two-factor and WebAuthn, users and their emails, organizations, teams and
+collaborators, branch and tag protection, SSH, deploy and GPG keys, OAuth2
+applications, authentication sources, Actions secrets, webhooks,
+repositories and authorized integrations), and turns each change into an
+event in Gitea 28's format, with Gitea's action names. Forgejo-only
+actions start with `forgejo:`.
+
+```yaml
+spec:
+  image: codeberg.org/forgejo/forgejo:17.0.5-rootless
+  audit:
+    enabled: true
+    walKeepSize: 4Gi   # default 2Gi
+```
+
+- **Where the events go.** anvil writes one JSON event per line to its
+  **stdout**; its own logs go to stderr. Collect the anvil container's
+  stdout stream with your log pipeline (Fluent Bit, Vector, Loki), which
+  keeps them: anvil stores nothing, and `retentionDays` applies to Gitea
+  only.
+
+  ```json
+  {"action":"user:accesstoken:add","actor":{"type":"system","id":0,"name":""},
+   "scope":{"type":"user","id":7,"name":"triage-bot"},
+   "message":"Added access token agent with scope write:repository.",
+   "metadata":{"attribution":"none","source":"changefeed","lsn":"0/3A1F2B8","forge":"forgejo",
+     "table":"access_token","token":"agent","token_scope":"write:repository","token_last_eight":"9f2c01ab"},
+   "time":"2026-12-04T15:02:11Z","ip_address":"","origin":""}
+  ```
+
+- **Who did it.** The change feed says what changed, not who changed it,
+  so for now events carry `attribution: none` and no actor, address or
+  origin. Changes anvil makes itself (resetting the admin, `Auth` login
+  sources) are attributed to the system actor `anvil`, with
+  `metadata.anvil_operation`.
+- **What is never written.** Every column of the tables read is
+  classified; password hashes, token hashes, 2FA secrets, key material,
+  client secrets, webhook secrets and Actions secret values are never
+  written. A change to one still makes an event (a password change is
+  `user:password`), and an authentication source's settings appear only
+  as a hash. A column a later Forgejo release adds is left out until it
+  is classified.
+- **Delivery.** Postgres keeps the changes in a replication slot while
+  anvil is down, and anvil writes them when it returns: delivery is at
+  least once, so a consumer can drop repeats by `metadata.lsn`, `table`
+  and `row.id`. The slot holds at most `walKeepSize` of WAL. Past that,
+  Postgres drops it, and anvil starts again with a `system:audit:gap`
+  event naming the last time it confirmed. The slot survives a failover:
+  Patroni keeps it on Zalando's replicas, and CloudNativePG synchronises
+  it (`synchronizeLogicalDecoding`).
+- **Postgres.** The change feed needs the operator's Postgres. Turning it
+  on restarts a Zalando cluster once; see
+  [Postgres](database.md#postgres).
+- **Metrics.** anvil exports `anvil_audit_events_total`,
+  `anvil_audit_slot_lag_bytes` and `anvil_audit_gaps_total`.
+
+On Forgejo `AuditReady` is `Pending` (Unknown) until anvil streams the
+feed, then `Derived`. It is False with `SchemaDrift` when a table or
+column anvil maps is missing from the database (the condition names it;
+the feed runs without it), and with `SlotLagging` when the slot holds
+over 80% of `walKeepSize`.
+
+Turning audit off leaves the replication slot in Postgres, where it holds
+at most `walKeepSize` of WAL until Postgres invalidates it. Drop it with
+`SELECT pg_drop_replication_slot('anvil_audit');`.
 
 An agent's actions are recorded under its bot user, so bots (see
 [AI agents](agents.md)) are told apart from people by their names.

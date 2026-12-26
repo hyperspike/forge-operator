@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,15 +50,15 @@ func auditConfig(gitea *hyperv1.Forge) (string, bool) {
 	return "RECORD_OUTPUT=database\nRETENTION_DAYS=" + strconv.Itoa(int(days)), true
 }
 
-// markAudit sets AuditReady for spec.audit, and removes it without.
-func markAudit(gitea *hyperv1.Forge) {
+// markAudit sets AuditReady for spec.audit, and removes it without. feed
+// is anvil's report of a Forgejo's change feed, nil before its first.
+func markAudit(gitea *hyperv1.Forge, feed *auditFeedState) {
 	if !auditEnabled(gitea) {
 		meta.RemoveStatusCondition(&gitea.Status.Conditions, conditionAuditReady)
 		return
 	}
 	if isForgejo(forgeImage(gitea)) {
-		markGitea(gitea, conditionAuditReady, metav1.ConditionFalse, "Unsupported",
-			"Forgejo has no audit log of its own, and the one anvil derives for it isn't built yet")
+		markChangeFeed(gitea, feed)
 		return
 	}
 	v, ok := auditVersion(gitea)
@@ -71,5 +72,40 @@ func markAudit(gitea *hyperv1.Forge) {
 	default:
 		markGitea(gitea, conditionAuditReady, metav1.ConditionTrue, "Native", fmt.Sprintf(
 			"Gitea %s records audit events in its database (Site Administration, Audit Logs)", v))
+	}
+}
+
+// markChangeFeed sets AuditReady from anvil's report of a Forgejo's change
+// feed: Derived once anvil streams the slot, False while the schema
+// drifted from what anvil maps or the slot falls behind, and Unknown until
+// anvil has the replication role and the slot.
+func markChangeFeed(gitea *hyperv1.Forge, feed *auditFeedState) {
+	if feed == nil {
+		markGitea(gitea, conditionAuditReady, metav1.ConditionUnknown, "Pending",
+			"waiting for anvil to stream the database's change feed into the audit log")
+		return
+	}
+	msg := feed.Message
+	switch feed.State {
+	case "Derived":
+		if msg == "" {
+			msg = "anvil derives the audit log from the database's change feed and writes it to its stdout"
+		}
+		markGitea(gitea, conditionAuditReady, metav1.ConditionTrue, "Derived", msg)
+	case "SchemaDrift":
+		if msg == "" {
+			msg = "the Forgejo schema has tables or columns anvil doesn't map: " + strings.Join(feed.Missing, ", ")
+		}
+		markGitea(gitea, conditionAuditReady, metav1.ConditionFalse, "SchemaDrift", msg)
+	case "SlotLagging":
+		if msg == "" {
+			msg = fmt.Sprintf("anvil's replication slot holds %d bytes of WAL, near spec.audit.walKeepSize", feed.LagBytes)
+		}
+		markGitea(gitea, conditionAuditReady, metav1.ConditionFalse, "SlotLagging", msg)
+	default:
+		if msg == "" {
+			msg = "waiting for anvil to stream the database's change feed into the audit log"
+		}
+		markGitea(gitea, conditionAuditReady, metav1.ConditionUnknown, "Pending", msg)
 	}
 }

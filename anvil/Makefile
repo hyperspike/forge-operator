@@ -163,6 +163,9 @@ $(addprefix image-binaries-,$(BACKENDS)): image-binaries-%: ## Build one backend
 .PHONY: check-forgejo
 check-forgejo: forgejo-src ## Check the Forgejo backend matches the Forgejo the sample deploys, and Forgejo's go.mod replaces.
 	hack/check-forgejo.sh $(FORGEJO_VERSION) $(FORGEJO_SRC) backends/forgejo/go.mod ../gitea.yaml
+	@# The audit allowlist classifies every column of the tables it
+	@# publishes; a release that adds one fails here until it is classified.
+	cd backends/forgejo && $(GO) test -count=1 -run 'TestAuditSchema' .
 
 # The modules reach the operator's root module through replace directives,
 # so a dependency bump there can leave their go.mod and go.sum untidy, and

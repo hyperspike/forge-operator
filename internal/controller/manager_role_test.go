@@ -27,6 +27,7 @@ import (
 	zalandov1 "github.com/zalando/postgres-operator/v2/pkg/apis/acid.zalan.do/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -133,5 +134,77 @@ var _ = Describe("Manager role", func() {
 		Expect(pg.Spec.Size).To(Equal("30Gi"))
 		Expect(pg.Spec.Resources.ResourceLimits.Memory).To(HaveValue(Equal("1Gi")))
 		Expect(pg.Spec.NumberOfInstances).To(Equal(int32(3)))
+	})
+
+	// auditOn turns spec.audit on for a Forgejo, whose audit log is
+	// anvil's change feed.
+	auditOn := func() {
+		gitea.Spec.Image = "codeberg.org/forgejo/forgejo:17.0.5-rootless"
+		keep := resource.MustParse("1Gi")
+		gitea.Spec.Audit = &hyperspikeiov1.AuditSpec{Enabled: true, WalKeepSize: &keep}
+	}
+
+	It("gives a CNPG Cluster the audit change feed's role, and takes it away", func() {
+		gitea.Spec.Postgres.Provider = Cnpg
+		Expect(r.upsertCNPG(ctx, gitea)).To(Succeed())
+		auditOn()
+		Expect(r.upsertAuditCredentials(ctx, gitea)).To(Succeed())
+		Expect(r.upsertAuditStatus(ctx, gitea)).To(Succeed())
+		Expect(r.upsertCNPG(ctx, gitea)).To(Succeed())
+
+		cluster := &cnpgv1.Cluster{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db", Namespace: DEFAULT}, cluster)).To(Succeed())
+		Expect(cluster.Spec.PostgresConfiguration.Parameters).To(HaveKeyWithValue("max_slot_wal_keep_size", "1024MB"))
+		Expect(cluster.Spec.Managed.Roles).To(ContainElement(SatisfyAll(
+			HaveField("Name", name+"_audit"), HaveField("Replication", true), HaveField("Login", true),
+			HaveField("PasswordSecret.Name", name+"-db-audit"))))
+		Expect(cluster.Spec.ReplicationSlots.HighAvailability.SynchronizeLogicalDecoding).To(BeTrue())
+
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db-audit", Namespace: DEFAULT}, secret)).To(Succeed())
+		Expect(secret.Type).To(Equal(corev1.SecretTypeBasicAuth))
+		Expect(string(secret.Data[USERNAME])).To(Equal(name + "_audit"))
+		password := secret.Data[PASSWORD]
+		Expect(password).NotTo(BeEmpty())
+		Expect(r.upsertAuditCredentials(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db-audit", Namespace: DEFAULT}, secret)).To(Succeed())
+		Expect(secret.Data[PASSWORD]).To(Equal(password), "the password is made once")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-audit-status", Namespace: DEFAULT},
+			&corev1.ConfigMap{})).To(Succeed())
+
+		gitea.Spec.Audit.Enabled = false
+		Expect(r.upsertCNPG(ctx, gitea)).To(Succeed())
+		Expect(r.upsertAuditStatus(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db", Namespace: DEFAULT}, cluster)).To(Succeed())
+		Expect(cluster.Spec.Managed.Roles).NotTo(ContainElement(HaveField("Name", name+"_audit")))
+		Expect(cluster.Spec.PostgresConfiguration.Parameters).To(HaveKey("max_slot_wal_keep_size"),
+			"a slot left behind stays bounded")
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-audit-status", Namespace: DEFAULT},
+			&corev1.ConfigMap{}))).To(BeTrue())
+		cleanup(ctx, secret)
+	})
+
+	It("gives a Zalando Postgresql the audit change feed's slot and role, and takes them away", func() {
+		Expect(k8sClient.Create(ctx, postgresPodBinding(gitea))).To(Succeed())
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		auditOn()
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+
+		pg := &zalandov1.Postgresql{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-" + name, Namespace: DEFAULT}, pg)).To(Succeed())
+		Expect(pg.Spec.Parameters).To(HaveKeyWithValue("wal_level", "logical"))
+		Expect(pg.Spec.Parameters).To(HaveKeyWithValue("max_slot_wal_keep_size", "1024MB"))
+		Expect(pg.Spec.Parameters).To(HaveKey("shared_preload_libraries"), "the other parameters stay")
+		Expect(pg.Spec.Users).To(HaveKeyWithValue(name+"_audit", ConsistOf("login", "replication")))
+		Expect(pg.Spec.Slots).To(HaveKey("anvil_audit"))
+		Expect(pg.Spec.Slots["anvil_audit"]).To(SatisfyAll(HaveKeyWithValue("plugin", "pgoutput"),
+			HaveKeyWithValue("database", name), HaveLen(3)))
+
+		gitea.Spec.Audit = nil
+		Expect(r.upsertPG(ctx, gitea)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-" + name, Namespace: DEFAULT}, pg)).To(Succeed())
+		Expect(pg.Spec.Users).NotTo(HaveKey(name + "_audit"))
+		Expect(pg.Spec.Slots).NotTo(HaveKey("anvil_audit"))
+		Expect(pg.Spec.Parameters).To(HaveKeyWithValue("wal_level", "logical"), "turning audit off doesn't restart Postgres")
 	})
 })

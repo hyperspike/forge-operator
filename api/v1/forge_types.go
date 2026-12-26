@@ -72,7 +72,10 @@ type ForgeSpec struct {
 	// membership, permissions, settings) in the forge's audit log. On Gitea
 	// 28 and later this is Gitea's own log, stored in its database and shown
 	// under Site Administration; the AuditReady condition reports whether
-	// it is on. Forgejo has no audit log yet. Changing it restarts the forge.
+	// it is on. Forgejo has no audit log of its own: anvil derives one from
+	// the database's logical replication change feed and writes it to its
+	// stdout, which needs the operator's managed Postgres (Zalando or
+	// CloudNativePG). Changing it restarts the forge.
 	// +optional
 	Audit *AuditSpec `json:"audit,omitempty"`
 
@@ -1235,6 +1238,14 @@ type AuditSpec struct {
 	// +kubebuilder:validation:Maximum=36500
 	// +optional
 	RetentionDays *int32 `json:"retentionDays,omitempty"`
+
+	// walKeepSize caps the write-ahead log Postgres keeps for anvil's audit
+	// replication slot while anvil is behind or down, so a stopped feed
+	// can't fill the database's disk. Past it Postgres drops the slot's WAL
+	// and anvil reports the lost changes as a gap event. Defaults to 2Gi.
+	// Forgejo only: Postgres max_slot_wal_keep_size.
+	// +optional
+	WalKeepSize *resource.Quantity `json:"walKeepSize,omitempty"`
 }
 
 // ForgeAddressType is the kind of a ForgeAddress.

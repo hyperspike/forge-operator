@@ -42,6 +42,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	"hyperspike.io/forge-operator/anvil/internal/audit"
 	"hyperspike.io/forge-operator/anvil/internal/backend"
 	"hyperspike.io/forge-operator/anvil/internal/backup"
 	"hyperspike.io/forge-operator/anvil/internal/controller"
@@ -265,6 +266,10 @@ func Run(b backend.Backend) {
 			os.Exit(1)
 		}
 	}
+	if err := addAuditFeed(mgr, b, namespace); err != nil {
+		setupLog.Error(err, "unable to set up the audit change feed")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -290,4 +295,41 @@ func Run(b backend.Backend) {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// AuditSource is a backend that knows its forge's audit schema.
+type AuditSource interface {
+	AuditSchema() *audit.Schema
+}
+
+// addAuditFeed runs the audit change feed when the operator turned it on
+// (spec.audit on a Forgejo). Its events go to stdout; everything else anvil
+// logs goes to stderr.
+func addAuditFeed(mgr ctrl.Manager, b backend.Backend, namespace string) error {
+	if !audit.Enabled() {
+		return nil
+	}
+	src, ok := b.(AuditSource)
+	if !ok {
+		setupLog.Info(audit.EnvAudit + " is set, but the " + b.Name() + " backend derives no audit log")
+		return nil
+	}
+	cfg, err := audit.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	feed := &audit.Feed{
+		Schema: src.AuditSchema(),
+		Config: cfg,
+		Sink:   audit.NewJSONSink(os.Stdout, audit.CountEvent),
+		Log:    ctrl.Log.WithName("audit"),
+	}
+	if cfg.StatusConfigMap != "" {
+		feed.Reporter = &audit.ConfigMapReporter{
+			Reader: mgr.GetAPIReader(),
+			Client: mgr.GetClient(),
+			Name:   types.NamespacedName{Namespace: namespace, Name: cfg.StatusConfigMap},
+		}
+	}
+	return mgr.Add(feed)
 }

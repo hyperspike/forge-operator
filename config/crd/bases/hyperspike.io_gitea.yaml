@@ -1044,7 +1044,10 @@ spec:
                   membership, permissions, settings) in the forge's audit log. On Gitea
                   28 and later this is Gitea's own log, stored in its database and shown
                   under Site Administration; the AuditReady condition reports whether
-                  it is on. Forgejo has no audit log yet. Changing it restarts the forge.
+                  it is on. Forgejo has no audit log of its own: anvil derives one from
+                  the database's logical replication change feed and writes it to its
+                  stdout, which needs the operator's managed Postgres (Zalando or
+                  CloudNativePG). Changing it restarts the forge.
                 properties:
                   enabled:
                     description: enabled turns the audit log on.
@@ -1058,6 +1061,18 @@ spec:
                     maximum: 36500
                     minimum: 0
                     type: integer
+                  walKeepSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      walKeepSize caps the write-ahead log Postgres keeps for anvil's audit
+                      replication slot while anvil is behind or down, so a stopped feed
+                      can't fill the database's disk. Past it Postgres drops the slot's WAL
+                      and anvil reports the lost changes as a gap event. Defaults to 2Gi.
+                      Forgejo only: Postgres max_slot_wal_keep_size.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                 required:
                 - enabled
                 type: object

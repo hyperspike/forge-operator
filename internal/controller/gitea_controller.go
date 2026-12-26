@@ -460,7 +460,17 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 	if audit, ok := auditConfig(gitea); ok {
 		inlineConfig[auditSection] = audit
 	}
-	markAudit(gitea)
+	if err := r.upsertAuditCredentials(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.upsertAuditStatus(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
+	feed, err := r.auditFeed(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	markAudit(gitea, feed)
 	if hosts := r.webhookHosts(gitea); len(hosts) > 0 {
 		section, lines, err := webhookAllowConfig(gitea, hosts, func(host string) ([]string, error) {
 			return r.webhookAddrs(ctx, host)
@@ -660,6 +670,7 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 			Resources: postgresResources(gitea),
 		},
 	}
+	applyCNPGAudit(gitea, &cnpg.Spec)
 
 	if err := controllerutil.SetControllerReference(gitea, cnpg, r.Scheme); err != nil {
 		return err
@@ -709,6 +720,10 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 	// otherwise upgrade in place, and an image its owner set is left alone.
 	if image := cnpgClusterImage(existing.Spec.ImageName); existing.Spec.ImageName != image {
 		existing.Spec.ImageName = image
+		changed = true
+	}
+	// spec.audit on a Forgejo: the change feed's role and settings.
+	if applyCNPGAudit(gitea, &existing.Spec) {
 		changed = true
 	}
 	if !changed {
@@ -763,6 +778,7 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 			},
 		},
 	}
+	applyZalandoAudit(gitea, &pg.Spec)
 	if gitea.Spec.Prometheus {
 		pg.Spec.Sidecars = []zalandov1.Sidecar{
 			{
@@ -853,6 +869,10 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 	// --image-registry; the Zalando operator rolls the instances onto it.
 	if !equality.Semantic.DeepEqual(existing.Spec.Sidecars, pg.Spec.Sidecars) {
 		existing.Spec.Sidecars = pg.Spec.Sidecars
+		changed = true
+	}
+	// spec.audit on a Forgejo: the change feed's slot, role and settings.
+	if applyZalandoAudit(gitea, &existing.Spec) {
 		changed = true
 	}
 	if !changed {
@@ -1419,6 +1439,13 @@ func giteaRoleRules(gitea *hyperv1.Forge) []rbacv1.PolicyRule {
 			APIGroups: []string{""},
 			Resources: []string{"secrets"},
 			Verbs:     []string{"get", "list", "watch"},
+		},
+		// anvil reports the audit change feed's state here.
+		{
+			APIGroups:     []string{""},
+			Resources:     []string{"configmaps"},
+			Verbs:         []string{verbGet, "patch"},
+			ResourceNames: []string{auditStatusName(gitea)},
 		},
 		// anvil writes the instance's Backups, reporting progress in their
 		// status.
@@ -2628,6 +2655,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	}
 	sts.Spec.Template.Spec.Containers[0].Env = append(sts.Spec.Template.Spec.Containers[0].Env, dbs...)
 	sts.Spec.Template.Spec.Containers[1].Env = append(sts.Spec.Template.Spec.Containers[1].Env, dbs...)
+	auditAnvil(gitea, sts)
 	envs := []corev1.EnvVar{
 		{
 			Name:  "GITEA__SERVER__START_SSH_SERVER",
@@ -2980,7 +3008,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Owns(&gwv1a2.TCPRoute{})
 	}
 	if gw.BackendTLSPolicy {
-		b = b.Owns(&gwv1.BackendTLSPolicy{}).Owns(&corev1.ConfigMap{})
+		b = b.Owns(&gwv1.BackendTLSPolicy{})
 	}
 	switch gw.ReferenceGrant {
 	case gatewayV1:
@@ -3002,6 +3030,9 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	b = b.Watches(&corev1.Service{}, r.webhookServiceForges())
+	// Owned ConfigMaps: the BackendTLSPolicy's CA bundle, and the audit
+	// change feed's status, which anvil reports.
+	b = b.Owns(&corev1.ConfigMap{}, builder.WithPredicates(auditStatusChanged))
 	return b.Owns(&appsv1.StatefulSet{}).
 		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
