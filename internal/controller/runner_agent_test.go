@@ -198,6 +198,25 @@ var _ = Describe("Agent runners", func() {
 			Expect(out).To(HaveKeyWithValue("cache", HaveKeyWithValue("port", float64(agentCachePort))))
 		})
 
+		It("gives job pods cluster DNS with only the cluster's search domains", func() {
+			r := runner(agentSpec(hyperspikeiov1.RunnerAgent{}))
+			Expect(parse(r)).To(HaveKeyWithValue("kubernetes", HaveKeyWithValue("pod_template",
+				HaveKeyWithValue("spec", Not(HaveKey("dnsConfig"))))), "no cluster DNS found")
+
+			withResolvConf(GinkgoT(), "search forge-operator-system.svc.cluster.north svc.cluster.north "+
+				"cluster.north lan\nnameserver 10.96.0.10\noptions ndots:5\n")
+			tmpl := parse(r)["kubernetes"].(map[string]any)["pod_template"].(map[string]any)
+			spec := tmpl["spec"].(map[string]any)
+			Expect(spec).To(HaveKeyWithValue("dnsPolicy", "None"))
+			dns, err := json.Marshal(spec["dnsConfig"])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dns).To(MatchJSON(`{
+				"nameservers": ["10.96.0.10"],
+				"searches": ["` + DEFAULT + `.svc.cluster.north", "svc.cluster.north", "cluster.north"],
+				"options": [{"name": "ndots", "value": "5"}]
+			}`))
+		})
+
 		It("keeps a shorter job timeout, and no cache port when the cache is off", func() {
 			spec := agentSpec(hyperspikeiov1.RunnerAgent{MaxDurationMinutes: 60})
 			spec.Config = &hyperspikeiov1.RunnerConfig{TimeoutMinutes: new(int32(20)),

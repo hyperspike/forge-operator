@@ -67,3 +67,27 @@ func searchListDomain(path string) (string, bool) {
 	}
 	return "", false
 }
+
+// clusterNameservers are the nameservers in the operator pod's resolv.conf
+// when it is on the cluster's DNS: when its search list names the cluster
+// domain, as the kubelet writes for a ClusterFirst pod. Every such pod gets
+// the same cluster DNS address. None for a workstation's resolv.conf, or a
+// pod on its node's DNS.
+func clusterNameservers(path string) []string {
+	if _, ok := searchListDomain(path); !ok {
+		return nil
+	}
+	f, err := os.Open(path) // #nosec G304 -- resolvConfPath, not user input
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var servers []string
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		if fields := strings.Fields(s.Text()); len(fields) == 2 && fields[0] == "nameserver" {
+			servers = append(servers, fields[1])
+		}
+	}
+	return servers
+}

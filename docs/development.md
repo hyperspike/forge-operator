@@ -110,6 +110,8 @@ It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
   is set. Before it works, the job checks that it can reach the gateway
   and not a decoy Service, the Kubernetes API or the internet. The pull
   request's CI waits for approval and never runs on the ordinary runner.
+  A second agent `Runner`, with the shortest `maxDurationMinutes`, stops
+  a job that sleeps past it.
 
 A run takes about 15–30 minutes, longer with the agent specs, whose job
 image is large. That is too heavy for CI's runners, so CI

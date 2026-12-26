@@ -19,6 +19,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -87,5 +88,26 @@ func TestFallbackClusterDomain(t *testing.T) {
 	t.Setenv("CLUSTER_DOMAIN", "corp.internal")
 	if got := fallbackClusterDomain(); got != "corp.internal" {
 		t.Errorf("$CLUSTER_DOMAIN: %q, want it over the search list", got)
+	}
+}
+
+func TestClusterNameservers(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+	}{
+		{name: "a pod's", content: "search ns.svc.cluster.local svc.cluster.local cluster.local\nnameserver 10.96.0.10\n",
+			want: []string{"10.96.0.10"}},
+		{name: "two", content: "nameserver 10.96.0.10\nnameserver fd00::a\nsearch ns.svc.cluster.local svc.cluster.local\n",
+			want: []string{"10.96.0.10", "fd00::a"}},
+		{name: "a workstation's", content: "search lan\nnameserver 192.168.1.1\n"},
+		{name: "a node's", content: "nameserver 169.254.169.253\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withResolvConf(t, tc.content)
+			if got := clusterNameservers(resolvConfPath); !slices.Equal(got, tc.want) {
+				t.Errorf("clusterNameservers() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
