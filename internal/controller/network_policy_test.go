@@ -102,7 +102,7 @@ var _ = Describe("NetworkPolicies", func() {
 		all := desiredNetworkPolicies(instance(), opNS, forgeClients{})
 		p := all["np"]
 		Expect(ruleFor(p, "http")[0].From).To(Equal([]netv1.NetworkPolicyPeer{nsPeer(nginxNamespace), nsPeer(opNS)}))
-		Expect(all["np-db"].Spec.Ingress[0].From).To(HaveLen(3), "Gitea, the cluster's pods and its operator only")
+		Expect(all["np-db"].Spec.Ingress[0].From).To(HaveLen(4), "Gitea, the cluster's pods, its operator and the pgaudit Job only")
 		Expect(ruleFor(p, "ssh")).To(BeEmpty(), "a rule with no peers would admit everyone")
 	})
 

@@ -1053,7 +1053,9 @@ spec:
                   it is on. Forgejo has no audit log of its own: anvil derives one from
                   the database's logical replication change feed and writes it to its
                   stdout, which needs the operator's managed Postgres (Zalando or
-                  CloudNativePG). Changing it restarts the forge.
+                  CloudNativePG). On both forges Postgres also logs schema and role
+                  changes through pgaudit; PGAuditReady reports it. Changing it
+                  restarts the forge.
                 properties:
                   correlationWindowSeconds:
                     description: |-
@@ -1068,6 +1070,16 @@ spec:
                     type: integer
                   enabled:
                     description: enabled turns the audit log on.
+                    type: boolean
+                  pgaudit:
+                    description: |-
+                      pgaudit also has Postgres log every write to the forge's database by
+                      a role other than the forge's, such as someone editing it with psql.
+                      With audit enabled Postgres always logs schema and role changes
+                      (pgaudit.log 'ddl, role') from every role. This needs a superuser
+                      connection once, through a <name>-pgaudit Job: Zalando's postgres
+                      user, or on CloudNativePG the Cluster's enableSuperuserAccess. The
+                      PGAuditReady condition reports it.
                     type: boolean
                   retentionDays:
                     description: |-

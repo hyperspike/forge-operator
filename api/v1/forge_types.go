@@ -75,7 +75,9 @@ type ForgeSpec struct {
 	// it is on. Forgejo has no audit log of its own: anvil derives one from
 	// the database's logical replication change feed and writes it to its
 	// stdout, which needs the operator's managed Postgres (Zalando or
-	// CloudNativePG). Changing it restarts the forge.
+	// CloudNativePG). On both forges Postgres also logs schema and role
+	// changes through pgaudit; PGAuditReady reports it. Changing it
+	// restarts the forge.
 	// +optional
 	Audit *AuditSpec `json:"audit,omitempty"`
 
@@ -1270,6 +1272,16 @@ type AuditSpec struct {
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a CIDR"
 	// +optional
 	TrustedProxyCIDR string `json:"trustedProxyCIDR,omitempty"`
+
+	// pgaudit also has Postgres log every write to the forge's database by
+	// a role other than the forge's, such as someone editing it with psql.
+	// With audit enabled Postgres always logs schema and role changes
+	// (pgaudit.log 'ddl, role') from every role. This needs a superuser
+	// connection once, through a <name>-pgaudit Job: Zalando's postgres
+	// user, or on CloudNativePG the Cluster's enableSuperuserAccess. The
+	// PGAuditReady condition reports it.
+	// +optional
+	PGAudit bool `json:"pgaudit,omitempty"`
 }
 
 // ForgeAddressType is the kind of a ForgeAddress.
