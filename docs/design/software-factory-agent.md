@@ -227,20 +227,20 @@ The operator creates it as a `Repo`, `<agent>-home`, owned by the ForgeAgent, so
 - Actions variables `FORGE` (the forge's URL as the Runner reaches it, from `Runner.status.url`), `BOT`, `AGENT_REPOS` (the admitted repositories, space separated), `AGENT_COMMAND` (`command` as JSON) and `AGENT_PROMPT`;
 - `main` protected, with pushes allowed only to the forge's admin account, which the operator writes the workflow as. The job's automatic token can't push to `main`, so a job can't change the workflow later jobs run.
 
-Variables carry the configuration, rather than text in the workflow, because the forge evaluates `${{ }}` in a workflow file but not in a variable's value. Nothing from the spec is written into the workflow.
+Variables carry the configuration, rather than text in the workflow, because the forge evaluates `${{ }}` in a workflow file but not in a variable's value. The one exception is the runner label, which `runs-on` must name before variables are read: the API limits it to letters, digits, `.`, `_` and `-`, and a Runner label that doesn't fit is refused with `LabelInvalid`.
 
 ### The workflow
 
-The operator writes one workflow, `.gitea/workflows/forgeagent.yml` (both forges read `.gitea/workflows`), through the contents API as the admin. It is the same for every agent, and embedded in the operator. When the file is missing or differs from it, the operator writes it again, records the blob in `status.workflowSHA`, and emits an event. Nobody else has a reason to edit it, unlike the [seeded templates](software-factory-agent-workflows.md).
+The operator writes one workflow, `.gitea/workflows/forgeagent.yml` (both forges read `.gitea/workflows`), through the contents API as the admin. It is embedded in the operator, the same for every agent but for its `runs-on` label. When the file is missing or differs from it, the operator writes it again, records the blob in `status.workflowSHA`, and emits an event. Nobody else has a reason to edit it, unlike the [seeded templates](software-factory-agent-workflows.md).
 
 It runs on `workflow_dispatch` with two inputs, `repo` and `issue`. Its one job runs on `label` and:
 
 1. **Checks its inputs.** `repo` must be in `AGENT_REPOS`, and `issue` a number. The inputs come from the operator, but anyone with write access to the home repository can dispatch it too.
 2. **Reads the issue** through the forge's MCP server when the job has `FORGE_MCP_URL` (the forge has `spec.mcp`), and through the API otherwise, and writes its title and body to a file, `$AGENT_ISSUE_FILE`. The issue's text is never substituted into a command line or a script.
-3. **Clones the main repository** with the bot's token, and checks out `agent/issue-<n>`. The clone's remote holds no token afterwards.
+3. **Clones the main repository** with the bot's token, and checks out `agent-issue-<n>`. The clone's remote holds no token afterwards.
 4. **Runs the agent:** `command`, then the prompt as its last argument, in the clone. It gets `AGENT_ISSUE_FILE`, `AGENT_REPO`, `AGENT_ISSUE`, `FORGE_URL`, `FORGE_TOKEN` (the bot's token, which MCP clients send as their bearer token), and the variables the agent runner sets: `MODEL_GATEWAY_URL`, `FORGE_MCP_URL` and the forge's CA. The command array is read from `AGENT_COMMAND` with `jq`, so an argument can hold any character.
 5. **Pushes** the branch to the fork if the agent made commits, committing what it left uncommitted first. If it made no change, the job fails with that message, and no PR opens.
-6. **Opens the PR** as the bot, from `<agent org>:agent/issue-<n>` to the repository's default branch, unless one is open from that branch already: through MCP's `pull_request_write` when the forge has MCP, otherwise through the API. Its body says `Closes #<n>` and that an AI agent wrote it.
+6. **Opens the PR** as the bot, from `<agent org>:agent-issue-<n>` to the repository's default branch, unless one is open from that branch already: through MCP's `pull_request_write` when the forge has MCP, otherwise through the API. Its body says `Closes #<n>` and that an AI agent wrote it.
 
 The job's image must have `bash`, `git`, `curl` and `jq`, and the agent CLI.
 
@@ -248,7 +248,7 @@ The job's image must have `bash`, `git`, `curl` and `jq`, and the agent CLI.
 
 1. Someone with write access labels an issue on an admitted repository.
 2. **The operator notices.** It lists each admitted repository's open issues with a trigger label on every reconcile of the ForgeAgent, and at least once a minute: a forge has no watch. When the operator's webhook server is on (`--runner-webhook-url`, which the Runner webhook already uses), it also adds a repository webhook for `issue_label` events to each admitted repository, delivered to `/agents/<namespace>/<name>` and signed with a secret of the ForgeAgent's own (`<agent>-webhook`). A delivery only has the ForgeAgent reconciled, as a Runner's does, so the payload isn't trusted, and a lost delivery costs at most a minute.
-3. **It claims the issue** by creating the branch `agent/issue-<n>` in the fork, as the admin. An issue whose branch exists is skipped: that is the record that it was taken, whether the run worked or not. It survives operator restarts and leader changes, so an issue is never dispatched twice. To run the agent on it again, delete the branch.
+3. **It claims the issue** by creating the branch `agent-issue-<n>` in the fork, as the admin. An issue whose branch exists is skipped: that is the record that it was taken, whether the run worked or not. It survives operator restarts and leader changes, so an issue is never dispatched twice. To run the agent on it again, delete the branch.
 4. **It starts the workflow** with `workflow_dispatch`, the repository and the issue as inputs. If the dispatch fails, it deletes the branch again, so the next reconcile retries.
 5. The job runs on the agent's Runner, pushes the branch and opens the PR as the bot.
 6. The bot is a restricted user, so the PR's CI waits for a person to approve it. Who reviews it then depends on its [blast radius](software-factory-review-tiers.md).
@@ -266,13 +266,13 @@ The operator starts at most 5 tasks per ForgeAgent per reconcile, oldest issue f
 
 ### Detecting other runners
 
-An agent doesn't start while another runner could take the home repository's jobs. On each reconcile the operator lists the runners registered to the agent's org and to the whole forge:
+An agent doesn't start while another runner could take the home repository's jobs. The home repository runs one job, on the agent's label, and the forks have Actions off, so what matters is the agent's org and any instance-wide runner with that label. On each reconcile the operator lists both:
 
-- A runner in the org is the agent's if one of the namespace's Runners with `spec.agent` registered it. The operator knows those by name: a Runner's pods register as `<pod>.<namespace>`, so `<runner>-<ordinal>` for a StatefulSet and `<runner>-e-<id>` for an Ephemeral Runner.
-- Any other runner in the org, and any instance-wide runner, gives `UnsandboxedRunners`, naming up to five of them.
-- If the operator can't list them, as with a `connection` whose token isn't a site admin's, the agent doesn't start either, with the same reason and the error. A forge-wide runner would take the home repository's jobs, and the operator can't tell that one isn't there.
+- **The agent's org.** Every runner registered to it must belong to one of the namespace's Runners with `spec.agent`. The operator knows those by name: a Runner's pods register as `<pod>.<namespace>`, so `<runner>-<ordinal>` for a StatefulSet and `<runner>-e-<id>` for an Ephemeral Runner. Any other runner in the org gives `UnsandboxedRunners`, whatever its labels: the org is the agent's alone. Both forges list an org's runners exactly.
+- **The whole forge.** An instance-wide runner with the agent's label gives `UnsandboxedRunners` too. Forgejo's admin list holds only instance-wide runners. Gitea's holds every runner on the forge and doesn't say which scope each is in, so on Gitea a runner in another org that carries the agent's label counts as well, unless an agent Runner registered it. The fix in both cases is a label of the agent's own.
+- If the operator can't list them, as with a `connection` whose token isn't a site admin's, the agent doesn't start either, with the same reason and the error. The operator can't tell that no such runner is there.
 
-Gitea returns pages of `{runners, total_count}` and Forgejo a bare list; the Runner controller already reads both.
+The reason's message names up to five runners. Gitea returns pages of `{runners, total_count}` with labels as objects, and Forgejo a bare list with labels as strings and each runner's owner.
 
 ### Both forges
 
@@ -280,7 +280,7 @@ The design uses only calls both forges have. Where they differ, `newForgeInfo` p
 
 | | Gitea | Forgejo |
 |---|---|---|
-| Runner listing | Paged | A bare list |
+| Runner listing | Paged; the admin list has every runner, without its scope | A bare list; the admin list has only instance-wide runners |
 | Webhook type | `gitea` | `forgejo` |
 | Runs in the home repository | `event: workflow_dispatch` | `trigger_event`, and the run waits for a runner |
 | The Runner | `Ephemeral` or `Persistent` | `Persistent` for the Kubernetes backend |
@@ -298,6 +298,8 @@ The design uses only calls both forges have. Where they differ, `newForgeInfo` p
 | `TokenNotFound` | `token` isn't one of the User's tokens, or its Secret doesn't exist yet. |
 | `RunnerNotAgent` | `runnerRef` isn't a `Runner` with `spec.agent`, so its jobs wouldn't be sandboxed. |
 | `RunnerNotInOrg` | The Runner isn't registered to `orgRef`. |
+| `LabelInvalid` | `label` is unset and the Runner's first label has characters a workflow's `runs-on` can't safely hold. |
+| `UserOnOtherForge` | The User isn't on the Org's forge. |
 | `NotReady` | The Org, User or Runner isn't Ready yet. These are watched. |
 | `UnsandboxedRunners` | Another runner can take the home repository's jobs: one registered to the agent's org by something else, or one registered to the whole forge. |
 | `HomeRepoNotReady` | The home repository's `Repo` isn't Ready. |
@@ -378,7 +380,7 @@ So a bot that works from a fork, but whose job runs in the main repository, stil
 
 - **Image per agent.** Deferred. One Runner per agent already gives each agent its image through the Runner's label, and whether gitea-runner's Kubernetes backend honours a workflow's `container.image` hasn't been checked. A later `image` field can follow if it does.
 - **Permissions.** The bot has read access to each main repository and write access to each fork. A repo-limited token isn't used: the forks are created after the token, and a token can't be widened. `AgentRun`'s per-run tokens will be limited to the one repository.
-- **Finding other runners.** Yes, on both forges, through the org and admin runner APIs, as above. A forge the operator reaches with an org owner's token can't list instance-wide runners, so agents don't start there.
+- **Finding other runners.** Yes, through the org and admin runner APIs, as above: exactly on Forgejo, and on Gitea counting any runner with the agent's label that an agent Runner didn't register, since Gitea's API doesn't give a runner's scope. A forge the operator reaches with an org owner's token can't list instance-wide runners, so agents don't start there.
 - **Missed webhooks.** Yes: the operator lists labelled issues at least once a minute whether or not the webhook is on, and the webhook only makes it sooner. A forge has nothing to watch, so this is the one place the ForgeAgent controller requeues.
 - **Runs per issue.** Once. The claim branch records that an issue was taken, and the agent isn't started on it again until someone deletes the branch. With read access the bot can't add labels, so it can't start itself.
 - **Instructions.** In the repository, read by the agent CLI from its usual file (`CLAUDE.md`, `AGENTS.md`), where changes are reviewed. `prompt` holds only the task, and the issue comes as a file.
