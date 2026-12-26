@@ -608,6 +608,41 @@ storage and backups.
 | `status` _[ForgeStatus](#forgestatus)_ | status is the observed state of the forge. |  | Optional: \{\} <br /> |
 
 
+#### ForgeAddress
+
+
+
+ForgeAddress is an address the forge's external host is served at.
+
+
+
+_Appears in:_
+- [ForgeStatus](#forgestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _[ForgeAddressType](#forgeaddresstype)_ | type is IPAddress or Hostname. |  | Enum: [IPAddress Hostname] <br />Required: \{\} <br /> |
+| `value` _string_ | value is the address. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### ForgeAddressType
+
+_Underlying type:_ _string_
+
+ForgeAddressType is the kind of a ForgeAddress.
+
+_Validation:_
+- Enum: [IPAddress Hostname]
+
+_Appears in:_
+- [ForgeAddress](#forgeaddress)
+
+| Field | Description |
+| --- | --- |
+| `IPAddress` | ForgeAddressIP is an IPv4 or IPv6 address.<br /> |
+| `Hostname` | ForgeAddressHostname is a DNS name, such as an AWS load balancer's.<br /> |
+
+
 #### ForgeMCPSpec
 
 
@@ -721,6 +756,7 @@ _Appears in:_
 | `image` _string_ | image is the image the forge's pod last ran ready. Changes to<br />spec.image are checked against it. |  | Optional: \{\} <br /> |
 | `version` _string_ | version is the forge release that image is: the one its tag names,<br />or for a tag that doesn't name one release (latest, nightly, 28,<br />a pre-release), the one the forge's API reports. |  | Optional: \{\} <br /> |
 | `host` _string_ | host is the external hostname the instance is served at, from<br />spec.gateway.host or spec.ingress.host. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `addresses` _[ForgeAddress](#forgeaddress) array_ | addresses are where host is served, as the forge's Ingress reports<br />in status.loadBalancer.ingress, or the Gateways in<br />spec.gateway.parentRefs report in status.addresses. An agent<br />Runner's job pods are allowed the IP addresses on host's port, since<br />a plain NetworkPolicy can't allow host names. Empty until the<br />ingress controller or Gateway reports one. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `clientScope` _[NetworkPolicyClientScope](#networkpolicyclientscope)_ | clientScope is the spec.networkPolicy.clientScope in effect when it is<br />unset: Forge for a Forge created with this release or later, Cluster<br />for one that existed before it, so upgrading doesn't cut off its<br />runners. Recorded once; set spec.networkPolicy.clientScope to change<br />it. |  | Enum: [Forge Cluster] <br />Optional: \{\} <br /> |
 | `waf` _[WAFStatus](#wafstatus)_ | waf reports spec.waf's firewall and the rule set it runs. |  | Optional: \{\} <br /> |
 

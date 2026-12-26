@@ -52,6 +52,8 @@ var (
 
 // gatewayAPI records which kinds spec.gateway uses the cluster serves.
 type gatewayAPI struct {
+	// Gateway is set when Gateway v1 is served.
+	Gateway bool
 	// HTTPRoute is set when HTTPRoute v1 is served.
 	HTTPRoute bool
 	// GRPCRoute is set when GRPCRoute v1 is served.
@@ -79,6 +81,7 @@ func detectGatewayAPI(mapper meta.RESTMapper) gatewayAPI {
 		return err == nil
 	}
 	api := gatewayAPI{
+		Gateway:          served(gatewayV1, "Gateway"),
 		HTTPRoute:        served(gatewayV1, "HTTPRoute"),
 		GRPCRoute:        served(gatewayV1, "GRPCRoute"),
 		BackendTLSPolicy: served(gatewayV1, "BackendTLSPolicy"),

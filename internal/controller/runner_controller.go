@@ -753,9 +753,11 @@ func (r *RunnerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&netv1.NetworkPolicy{}).
 		Watches(&hyperv1.Org{}, runnersForOrg(mgr.GetClient()), readinessChanged).
-		// A Forge's ingress decides an agent Runner's egress policy.
+		// A Forge's ingress, and the addresses it is served at, decide an
+		// agent Runner's egress policy.
 		Watches(&hyperv1.Forge{}, runnersOnGitea(mgr.GetClient()),
-			builder.WithPredicates(predicate.Or(readinessPredicate, predicate.GenerationChangedPredicate{}))).
+			builder.WithPredicates(predicate.Or(readinessPredicate, predicate.GenerationChangedPredicate{},
+				forgeAddressesChanged))).
 		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(runnersReferencing(mgr.GetClient(),
 			runnerGatewayField, func(o client.Object) string { return client.ObjectKeyFromObject(o).String() }))).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(runnersReferencing(mgr.GetClient(),

@@ -256,6 +256,34 @@ var _ = Describe("Agent runners", func() {
 			Expect(rules).To(ContainElement(HaveField("To", ConsistOf(namespacePeer(nginxNamespace)))))
 		})
 
+		It("allow the Ingress's IPs on the URL's port, as well as the ingress controller", func() {
+			f := forge()
+			f.Spec.Ingress.Host = forgeHost
+			f.Status.Addresses = []hyperspikeiov1.ForgeAddress{
+				{Type: hyperspikeiov1.ForgeAddressIP, Value: testLBIP},
+				{Type: hyperspikeiov1.ForgeAddressIP, Value: "2001:db8::7"},
+				{Type: hyperspikeiov1.ForgeAddressHostname, Value: "lb.example.net"},
+			}
+			rules, blocked := agentEgressRules(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), f, nil)
+			Expect(blocked).To(BeNil())
+			Expect(rules).To(ContainElement(HaveField("To", ConsistOf(namespacePeer(nginxNamespace)))))
+			Expect(rules).To(ContainElement(SatisfyAll(
+				HaveField("Ports", Equal(numberedPort(defaultFQDNPort))),
+				HaveField("To", ConsistOf(
+					netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: testLBIP + "/32"}},
+					netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: "2001:db8::7/128"}},
+				)),
+			)))
+		})
+
+		It("leave out the addresses of a Forge without an external host", func() {
+			f := forge()
+			f.Status.Addresses = []hyperspikeiov1.ForgeAddress{{Type: hyperspikeiov1.ForgeAddressIP, Value: testLBIP}}
+			rules, blocked := agentEgressRules(runner(agentSpec(hyperspikeiov1.RunnerAgent{})), f, nil)
+			Expect(blocked).To(BeNil())
+			Expect(rules).NotTo(ContainElement(HaveField("To", ContainElement(HaveField("IPBlock", Not(BeNil()))))))
+		})
+
 		DescribeTable("need Cilium for what a NetworkPolicy can't express",
 			func(egress hyperspikeiov1.RunnerAgentEgress, f func() *hyperspikeiov1.Forge, want string) {
 				var forge *hyperspikeiov1.Forge
@@ -275,6 +303,24 @@ var _ = Describe("Agent runners", func() {
 				f.Spec.Gateway = &hyperspikeiov1.GatewaySpec{Host: forgeHost}
 				return f
 			}, "Gateway"),
+			Entry("an Ingress served only from host names", hyperspikeiov1.RunnerAgentEgress{},
+				func() *hyperspikeiov1.Forge {
+					f := forge()
+					f.Spec.Ingress.Host = forgeHost
+					f.Status.Addresses = []hyperspikeiov1.ForgeAddress{
+						{Type: hyperspikeiov1.ForgeAddressHostname, Value: "a1.elb.amazonaws.com"}}
+					return f
+				}, "a1.elb.amazonaws.com"),
+			Entry("a Gateway served only from host names", hyperspikeiov1.RunnerAgentEgress{},
+				func() *hyperspikeiov1.Forge {
+					f := forge()
+					f.Spec.Gateway = &hyperspikeiov1.GatewaySpec{Host: forgeHost}
+					f.Spec.NetworkPolicy = &hyperspikeiov1.NetworkPolicySpec{IngressFrom: []netv1.NetworkPolicyPeer{
+						namespacePeer("envoy-gateway-system")}}
+					f.Status.Addresses = []hyperspikeiov1.ForgeAddress{
+						{Type: hyperspikeiov1.ForgeAddressHostname, Value: "gw.elb.amazonaws.com"}}
+					return f
+				}, "gw.elb.amazonaws.com"),
 		)
 	})
 

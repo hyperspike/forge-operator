@@ -266,6 +266,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 	gitea.Status.Host = statusHost(gitea)
+	if err := r.observeAddresses(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	// Before the policies, Ingress and routes, which send traffic through
 	// Anubis once it is available.
 	if err := r.observeAnubis(ctx, gitea); err != nil {
@@ -2961,6 +2964,14 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	gw := detectGatewayAPI(mgr.GetRESTMapper())
 	if gw.HTTPRoute {
 		b = b.Owns(&gwv1.HTTPRoute{})
+	}
+	// The Gateways' addresses go into status.addresses.
+	if gw.Gateway {
+		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &hyperv1.Forge{}, gatewayParentsField,
+			gatewayParents); err != nil {
+			return err
+		}
+		b = b.Watches(&gwv1.Gateway{}, r.gatewayForges(), builder.WithPredicates(gatewayAddressesChanged))
 	}
 	switch gw.TCPRoute {
 	case gatewayV1:
