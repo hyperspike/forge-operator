@@ -18,6 +18,19 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 )
 
+// kubeContext is the kubeconfig context the suite checked in BeforeSuite.
+// Every kubectl call names it, so switching the current context while the
+// suite runs doesn't send its namespaces and deletes to another cluster.
+var kubeContext string
+
+// withContext puts --context kubeContext before args, once it is set.
+func withContext(args []string) []string {
+	if kubeContext == "" {
+		return args
+	}
+	return append([]string{"--context", kubeContext}, args...)
+}
+
 // kubectl runs kubectl and returns its stdout; stderr goes to the error.
 func kubectl(args ...string) (string, error) {
 	return kubectlIn("", args...)
@@ -25,7 +38,8 @@ func kubectl(args ...string) (string, error) {
 
 // kubectlIn runs kubectl with stdin.
 func kubectlIn(stdin string, args ...string) (string, error) {
-	cmd := exec.Command("kubectl", args...)
+	args = withContext(args)
+	cmd := exec.Command("kubectl", args...) // #nosec G204 -- test input
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -103,8 +117,8 @@ func portForward(ns, svc string) (string, func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// kubectl takes the port as [LOCAL]:REMOTE; an empty LOCAL picks a free
 	// port, and the address is a flag of its own.
-	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", ns, "--address", "127.0.0.1",
-		"svc/"+svc, ":80") // #nosec G204 -- test input
+	cmd := exec.CommandContext(ctx, "kubectl", withContext([]string{"port-forward", "-n", ns, "--address", "127.0.0.1",
+		"svc/" + svc, ":80"})...) // #nosec G204 -- test input
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()

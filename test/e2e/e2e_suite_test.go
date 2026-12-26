@@ -59,6 +59,7 @@ var _ = BeforeSuite(func() {
 	}
 	Expect(want).To(ContainElement(current), fmt.Sprintf(
 		"the current context is %q; run make minikube, or set E2E_CONTEXT=%s to use this cluster", current, current))
+	kubeContext = current
 
 	By("waiting for the operator to be available")
 	_, err = kubectl("wait", "deployment/"+operatorDeployment, "-n", operatorNamespace,
