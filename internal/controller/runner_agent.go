@@ -165,6 +165,10 @@ func agentPodTemplate(runner *hyperv1.Runner, t runnerTarget) map[string]any {
 	if agent.RuntimeClassName != "" {
 		spec["runtimeClassName"] = agent.RuntimeClassName
 	}
+	if dns := agentDNSConfig(runner, t); dns != nil {
+		spec["dnsPolicy"] = string(corev1.DNSNone)
+		spec["dnsConfig"] = dns
+	}
 	vars := [][2]string{{modelGatewayEnv, modelGatewayURL(runner)}, {forgeMCPEnv, t.mcpURL}}
 	var env []corev1.EnvVar
 	for _, v := range vars {
@@ -177,6 +181,37 @@ func agentPodTemplate(runner *hyperv1.Runner, t runnerTarget) map[string]any {
 	}
 	spec["containers"] = []any{map[string]any{"name": "job", "env": unstructuredList(env)}}
 	return spec
+}
+
+// agentDNSConfig is the DNS of an agent Runner's job pods: cluster DNS
+// with only the cluster's search domains, nil when the operator can't tell
+// cluster DNS's address. The kubelet would add the node's own search
+// domains, for which the CiliumNetworkPolicy's DNS rules have Cilium
+// answer REFUSED; musl's resolver then gives up on the name rather than
+// trying the next candidate, so an Alpine-based agent image couldn't
+// resolve the forge's host. Without Cilium they would only send the job's
+// lookups to the node's resolvers.
+func agentDNSConfig(runner *hyperv1.Runner, t runnerTarget) map[string]any {
+	servers := clusterNameservers(resolvConfPath)
+	if len(servers) == 0 {
+		return nil
+	}
+	domain := t.clusterDomain
+	if domain == "" {
+		domain = fallbackClusterDomain()
+	}
+	ndots := "5"
+	cfg := corev1.PodDNSConfig{
+		Nameservers: servers,
+		Searches:    []string{runner.Namespace + ".svc." + domain, "svc." + domain, domain},
+		Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndots}},
+	}
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&cfg)
+	if err != nil {
+		// Only fails for values that aren't structs.
+		panic(err)
+	}
+	return m
 }
 
 // unstructuredList converts Kubernetes API values to the JSON-shaped data

@@ -234,6 +234,10 @@ type runnerTarget struct {
 	// mcpURL is the MCP server of that Forge, empty when it runs none.
 	// Agent Runners' job pods find it in FORGE_MCP_URL.
 	mcpURL string
+	// clusterDomain is the domain the cluster's Services resolve under, as
+	// the agent Runner's DNS rules name it; empty means
+	// fallbackClusterDomain.
+	clusterDomain string
 }
 
 // managedTarget is the target of a forge the operator talks to: the URL
@@ -258,8 +262,11 @@ func managedTarget(runner *hyperv1.Runner, m *managedRunner) runnerTarget {
 		t.caPEM = m.h.CA
 		t.addRegistry(registryHost(t.url), m.h.CA)
 	}
-	if f := m.h.Instance; f != nil && mcpEnabled(f) {
-		t.mcpURL = mcpURL(f)
+	if f := m.h.Instance; f != nil {
+		if mcpEnabled(f) {
+			t.mcpURL = mcpURL(f)
+		}
+		t.clusterDomain = agentClusterDomain(f)
 	}
 	return t
 }
