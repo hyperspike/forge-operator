@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	gitea.dev v1.28.0-dev.0.20261217191701-e8593fc0200c
 	hyperspike.io/forge-operator/anvil v0.0.0
-	xorm.io/xorm v1.4.3
+	xorm.io/xorm v1.6.0
 )
 
 require (
@@ -138,7 +138,7 @@ require (
 	github.com/google/gnostic-models v0.7.3 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
-	github.com/google/pprof v0.0.0-20261211224611-a146631e369a // indirect
+	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gopherjs/gopherjs v0.0.0-20190910122728-9d188e94fb99 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
