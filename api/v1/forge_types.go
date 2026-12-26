@@ -68,6 +68,14 @@ type ForgeSpec struct {
 	// +optional
 	Signing *SigningSpec `json:"signing,omitempty"`
 
+	// audit records security-relevant events (sign-ins, tokens, keys,
+	// membership, permissions, settings) in the forge's audit log. On Gitea
+	// 28 and later this is Gitea's own log, stored in its database and shown
+	// under Site Administration; the AuditReady condition reports whether
+	// it is on. Forgejo has no audit log yet. Changing it restarts the forge.
+	// +optional
+	Audit *AuditSpec `json:"audit,omitempty"`
+
 	// config sets app.ini values the operator doesn't model, one entry per
 	// section, e.g. {section: service, settings: {DISABLE_REGISTRATION:
 	// "true"}}. The root section, before any [section], is DEFAULT. Keys
@@ -1201,6 +1209,21 @@ type ForgeStatus struct {
 	// waf reports spec.waf's firewall and the rule set it runs.
 	// +optional
 	WAF *WAFStatus `json:"waf,omitempty"`
+}
+
+// AuditSpec configures the forge's audit log.
+type AuditSpec struct {
+	// enabled turns the audit log on.
+	// +required
+	Enabled bool `json:"enabled"`
+
+	// retentionDays is how long events are kept before the forge deletes
+	// them, once a day; 0 keeps them forever. Defaults to 30, Gitea's own
+	// default. Gitea: [audit] RETENTION_DAYS.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=36500
+	// +optional
+	RetentionDays *int32 `json:"retentionDays,omitempty"`
 }
 
 // GiteaBackupStatus reports a Gitea's backups.

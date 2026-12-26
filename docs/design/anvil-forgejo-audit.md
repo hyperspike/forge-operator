@@ -233,7 +233,7 @@ kind: Gitea
 spec:
   audit:
     enabled: true
-    retention: 720h          # Gitea: [audit] RETENTION_DAYS. Forgejo: unused until stored retention (v2)
+    retentionDays: 30        # Gitea: [audit] RETENTION_DAYS; 0 keeps events forever. Forgejo: unused until stored retention (v2)
     pgaudit: true            # log non-forge roles' writes and DDL in Postgres
     walKeepSize: 2Gi         # Forgejo: max_slot_wal_keep_size cap
     correlationWindow: 5s    # Forgejo
@@ -303,7 +303,7 @@ Each step is its own PR, and each one is useful on its own.
   - Every event has `attribution: none` at this stage.
 - **B. Access log.** The `app.ini` writer (`RECONNECT_ON_MSG`, trusted proxies, `DISABLE_QUERY_AUTH_TOKEN`), the socket and parser, correlation, sign-in events, and the `Degraded` reason.
 - **C. pgaudit.** The cluster-wide `ddl, role` level on both providers, then the optional write level. Before this, a separate PR drops `superuser` from the Zalando forge role.
-- **D. Gitea native.** `spec.audit` on Gitea 28 and later, the `Native` reason, and docs. This can ship in parallel with A, since it is small.
+- **D. Gitea native.** `spec.audit` on Gitea 28 and later, the `Native` reason, and docs. This can ship in parallel with A, since it is small. Built for #899: `enabled` and `retentionDays` write `[audit] RECORD_OUTPUT=database` and `RETENTION_DAYS`, and `AuditReady` is `Native`, `Unsupported` (Gitea before 28, and Forgejo until A) or `UnknownVersion`. The other fields wait for A and C.
 - **E. Later.** Stored events and retention for Forgejo, then possibly the derived path for Gitea below 28 through the Gitea backend.
 
 User docs go in `docs/gitea/security.md` (a new "Audit log" section) alongside A or D, whichever lands first. A draw.io diagram goes in `hack/diagrams/generate.py`.

@@ -107,6 +107,8 @@ func ownedKey(gitea *hyperv1.Forge, section, key string) string {
 		return fmt.Sprintf("spec.smtp sets [%s] %s", section, key)
 	case gitea.Spec.Signing != nil && section == signingSection && slices.Contains(signingOwnedKeys, key):
 		return fmt.Sprintf("spec.signing sets [%s] %s", section, key)
+	case auditEnabled(gitea) && section == auditSection && slices.Contains(auditOwnedKeys, key):
+		return fmt.Sprintf("spec.audit sets [%s] %s", section, key)
 	case gitea.Spec.Prometheus && section == "metrics" && (key == "ENABLED" || key == "TOKEN"):
 		// The ServiceMonitor scrapes without a token.
 		return fmt.Sprintf("spec.prometheus sets [metrics] %s", key)
@@ -336,6 +338,11 @@ func (r *ForgeReconciler) heldUserConfig(ctx context.Context, gitea *hyperv1.For
 			k, v, found := strings.Cut(line, "=")
 			k = strings.TrimSpace(k)
 			if !found || k == "" || ownedKey(gitea, section, strings.ToUpper(k)) != "" {
+				continue
+			}
+			if section == auditSection && slices.Contains(auditOwnedKeys, strings.ToUpper(k)) {
+				// Without spec.audit these can be its leftovers, which would
+				// keep the log on; the user's own come back from spec.config.
 				continue
 			}
 			if section == signingSection && slices.Contains(signingOwnedKeys, strings.ToUpper(k)) {
