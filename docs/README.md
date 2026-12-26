@@ -35,7 +35,7 @@ Kubernetes resources.
 | [Monitoring](gitea/monitoring.md) | ServiceMonitors for Gitea, anvil, Postgres and Valkey, the operator's own metrics, Grafana dashboards and alerts |
 | [Forgejo](gitea/forgejo.md) | Running Forgejo, and where it differs from Gitea |
 | [MCP server](gitea/mcp.md) | `spec.mcp`: gitea-mcp next to the forge, for agents' tools, with no stored token |
-| [AI agents](gitea/agents.md) | A bot, an agent runner and a model gateway (agentgateway or LiteLLM) that turn labelled issues into pull requests |
+| [AI agents](gitea/agents.md) | A `ForgeAgent`, its bot, an agent runner and a model gateway (agentgateway or LiteLLM) that turn labelled issues into pull requests |
 | [Suspending](gitea/suspend.md) | `spec.suspend`: stopping every pod and keeping the data, and resuming |
 | [Upgrading](gitea/upgrading.md) | Upgrading the forge and the operator, and moving from `Gitea` to `Forge` |
 
@@ -48,6 +48,7 @@ Kubernetes resources.
 | [Repositories](resources/repos.md) | `Repo`, `MigrateRepo` |
 | [Actions secrets and variables](resources/actions.md) | `Repo`, `Org` and `User` `spec.actions` |
 | [Actions runners](resources/runners.md) | `Runner` |
+| [AI agents](resources/agents.md) | `ForgeAgent`, `Repo` `spec.agents` |
 | [Single sign-on](resources/auth.md): Keycloak, authentik, Zitadel, Entra ID, Google, Okta, Auth0, GitLab, GitHub and other OIDC/OAuth2 providers | `Auth` |
 | [Woodpecker CI](resources/woodpecker.md) | `Woodpecker`, `WoodpeckerAgent` |
 | [OAuth2 applications](resources/oauthapps.md) | `OAuthApp` |
