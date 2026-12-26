@@ -378,6 +378,19 @@ type ForgeSpec struct {
 	// +optional
 	Upgrade *ForgeUpgradeSpec `json:"upgrade,omitempty"`
 
+	// suspend stops every pod of the instance and keeps its data, so a forge
+	// that isn't needed for a while costs only its storage. The operator
+	// waits for running backups to finish, scales the forge, the MCP server,
+	// Anubis and the WAF to zero, then hibernates Valkey and Postgres. The
+	// volumes, Secrets, Services, Ingress or routes and certificates are
+	// kept, and no scheduled backups run. Setting it back to false starts the
+	// database and cache first and then the forge, on the same volumes.
+	// While suspended the Ready condition is False with reason Suspended and
+	// the Suspended condition is True. Runners and Woodpecker that use the
+	// instance aren't stopped: scale them separately.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
+
 	// mcp runs an MCP server next to the forge, so AI agents reach its
 	// issues, pull requests and repositories through tools rather than raw
 	// API calls. The server holds no credentials: each request carries the

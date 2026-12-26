@@ -36,6 +36,7 @@ Kubernetes resources.
 | [Forgejo](gitea/forgejo.md) | Running Forgejo, and where it differs from Gitea |
 | [MCP server](gitea/mcp.md) | `spec.mcp`: gitea-mcp next to the forge, for agents' tools, with no stored token |
 | [AI agents](gitea/agents.md) | A bot, an agent runner and a model gateway (agentgateway or LiteLLM) that turn labelled issues into pull requests |
+| [Suspending](gitea/suspend.md) | `spec.suspend`: stopping every pod and keeping the data, and resuming |
 | [Upgrading](gitea/upgrading.md) | Upgrading the forge and the operator, and moving from `Gitea` to `Forge` |
 
 ## Managing what's inside
