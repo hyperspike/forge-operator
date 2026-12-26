@@ -213,6 +213,56 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
     app.kubernetes.io/name: forge-operator
+  name: forge-operator-forgeagent-editor-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - forgeagents
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - forgeagents/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
+  name: forge-operator-forgeagent-viewer-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - forgeagents
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - forgeagents/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
   name: forge-operator-gitea-editor-role
 rules:
 - apiGroups:
@@ -341,6 +391,7 @@ rules:
   resourceNames:
   - auths.hyperspike.io
   - backups.hyperspike.io
+  - forgeagents.hyperspike.io
   - forges.hyperspike.io
   - gitea.hyperspike.io
   - migraterepoes.hyperspike.io
@@ -474,6 +525,7 @@ rules:
   resources:
   - auths/finalizers
   - backups/finalizers
+  - forgeagents/finalizers
   - forges/finalizers
   - gitea/finalizers
   - migraterepoes/finalizers
@@ -491,6 +543,7 @@ rules:
   resources:
   - auths/status
   - backups/status
+  - forgeagents/status
   - forges/status
   - gitea/status
   - migraterepoes/status
@@ -508,6 +561,7 @@ rules:
 - apiGroups:
   - hyperspike.io
   resources:
+  - forgeagents
   - gitea
   verbs:
   - get

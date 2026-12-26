@@ -46,6 +46,9 @@ type repoSettings struct {
 	repo        *hyperv1.Repo
 	// missingTeams are spec.teams that don't exist in the org.
 	missingTeams []string
+	// agentBots are the bots of the ForgeAgents that serve the
+	// repository, which get read access beside spec.collaborators.
+	agentBots []string
 }
 
 // sync applies every setting, recording what the operator created in the
@@ -146,8 +149,8 @@ func collaboratorPermission(c hyperv1.RepoCollaborator) g.AccessMode {
 // lists any, with the permission each is given, and removes the ones the
 // operator added once it lists none.
 func (s *repoSettings) syncCollaborators(m *hyperv1.RepoManagedStatus) error {
-	spec := s.repo.Spec.Collaborators
-	if len(spec) == 0 && len(m.Collaborators) == 0 {
+	spec := slices.Clone(s.repo.Spec.Collaborators)
+	if len(spec) == 0 && len(m.Collaborators) == 0 && len(s.agentBots) == 0 {
 		return nil
 	}
 	var current []string
@@ -170,6 +173,20 @@ func (s *repoSettings) syncCollaborators(m *hyperv1.RepoManagedStatus) error {
 		names = append(names, c.User)
 	}
 	want := authoritative(names, current, m.Collaborators)
+	// An agent's bot is added beside the spec's collaborators, whether or
+	// not the spec lists any, and recorded with them so it is removed once
+	// the agent no longer serves the repository. A bot the spec lists
+	// keeps the spec's permission.
+	for _, bot := range s.agentBots {
+		if containsFold(names, bot) {
+			continue
+		}
+		names = append(names, bot)
+		spec = append(spec, hyperv1.RepoCollaborator{User: bot, Permission: string(g.AccessModeRead)})
+		if !containsFold(want, bot) {
+			want = append(want, bot)
+		}
+	}
 
 	var errs []error
 	managed := slices.Clone(names)
