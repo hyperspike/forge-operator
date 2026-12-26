@@ -112,6 +112,13 @@ It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
   request's CI waits for approval and never runs on the ordinary runner.
   A second agent `Runner`, with the shortest `maxDurationMinutes`, stops
   a job that sleeps past it.
+- a [`ForgeAgent`](resources/agents.md) (label `forgeagent`) turns a
+  labelled issue into a pull request through the forge's MCP server
+  (`spec.mcp`), with a stand-in agent command and its own bot, orgs and
+  agent `Runner`. The pull request comes from the agent's fork, by the
+  bot, and the issue's text reaches the agent only as data. On Gitea,
+  `spec.audit` is on, and the bot's `pr:create` must be in the audit log;
+  on Forgejo that check is skipped until `AuditReady` is True.
 
 A run takes about 15–30 minutes, longer with the agent specs, whose job
 image is large. That is too heavy for CI's runners, so CI
@@ -122,6 +129,7 @@ make test-e2e                    # both forges
 make test-e2e E2E_FOCUS=forgejo  # one of them: gitea or forgejo
 make test-e2e E2E_KEEP=1         # leave the e2e-gitea and e2e-forgejo namespaces
 make test-e2e E2E_FOCUS='!agent' # skip the agent specs
+make test-e2e E2E_FOCUS='!agent && !waf'  # the forge's specs and the ForgeAgent's only
 ```
 
 The suite creates and deletes namespaces, so it refuses any kubeconfig
