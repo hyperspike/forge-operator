@@ -42,7 +42,7 @@ const (
 	// bucket's own, for a backup in another provider than the forge's
 	// storage.
 	restoreAccessKeyEnv = "ANVIL_RESTORE_ACCESS_KEY"
-	restoreSecretKeyEnv = "ANVIL_RESTORE_SECRET_KEY"
+	restoreSecretKeyEnv = "ANVIL_RESTORE_SECRET_KEY" // #nosec G101 -- an environment variable name, not a credential
 )
 
 // restoreCommand is the argument that runs a restore instead of the sidecar.
