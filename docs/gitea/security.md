@@ -354,6 +354,48 @@ at most `walKeepSize` of WAL until Postgres invalidates it. Drop it with
 An agent's actions are recorded under its bot user, so bots (see
 [AI agents](agents.md)) are told apart from people by their names.
 
+### Changes made in Postgres
+
+The forge's log only sees what goes through the forge. With `spec.audit`
+on, on both forges and both Postgres providers, Postgres also logs schema
+and role changes (`CREATE`, `ALTER`, `DROP`, `GRANT`, new roles) from
+every role through [pgaudit](https://github.com/pgaudit/pgaudit):
+`pgaudit.log = 'ddl, role'`, with the table named and statement
+parameters left out. These are server parameters on the `postgresql` or
+CloudNativePG `Cluster`, which the operator owns; your other parameters
+stay. The first one restarts a CloudNativePG cluster once, as it then
+preloads pgaudit; Zalando's Spilo already preloads it, and Patroni reloads
+the settings. The lines go to the Postgres server log (`AUDIT: SESSION,...`),
+so collect them with the cluster's other logs.
+
+`pgaudit: true` also logs every write to the forge's database by a role
+other than the forge's, such as someone editing it with `psql` through
+the `postgres` user:
+
+```yaml
+spec:
+  audit:
+    enabled: true
+    pgaudit: true
+```
+
+That setting is per database and role (`ALTER DATABASE ... SET` and
+`ALTER ROLE ... IN DATABASE ... SET`), which only a superuser can run, so
+a Job, `<name>-pgaudit`, runs it once with the superuser's credentials and
+is deleted when it has; turning `pgaudit` off runs it again to reset the
+settings. On Zalando it uses the `postgres` user's Secret. On
+CloudNativePG, set `enableSuperuserAccess: true` on the `<name>-db`
+`Cluster` first: until then the condition says so, and nothing runs. The
+Job's pod is admitted to the database by its NetworkPolicy.
+
+The `PGAuditReady` condition reports it: `DDLAndRoles` with the
+cluster-wide level, `Writes` once other roles' writes are logged,
+`Applying` while the Job runs, `Failed` when it gave up (it is kept, for
+its log), and `SuperuserAccessOff` on CloudNativePG without superuser
+access. The forge's role isn't a superuser, so it can't turn pgaudit off
+for its own session; a superuser can, so pgaudit can't vouch for what one
+does.
+
 ## The operator's permissions
 
 The manager's ClusterRole is generated from the controllers' RBAC markers

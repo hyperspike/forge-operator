@@ -66,6 +66,7 @@ import (
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	valkeyv1 "hyperspike.io/valkey-operator/api/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -371,6 +372,9 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 			"DatabaseUp", "Postgres %s is running", postgresName(gitea))
 	}
 	markGitea(gitea, conditionDatabaseReady, metav1.ConditionTrue, "Running", "database ready")
+	if err := r.reconcilePGAudit(ctx, gitea); err != nil {
+		return ctrl.Result{}, err
+	}
 	if gitea.Spec.TLS {
 		if err := r.upsertCertificate(ctx, gitea); err != nil {
 			return ctrl.Result{}, err
@@ -670,6 +674,9 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 				},
 			},
 			Resources: postgresResources(gitea),
+			// CloudNativePG adds pgaudit to shared_preload_libraries once a
+			// pgaudit.* parameter is set, and creates the extension.
+			PostgresConfiguration: cnpgv1.PostgresConfiguration{Parameters: pgauditParameters(gitea)},
 		},
 	}
 	applyCNPGAudit(gitea, &cnpg.Spec)
@@ -701,6 +708,11 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 	// expansion.
 	if size, grow := growSize(r.Recorder, gitea, "database", existing.Spec.StorageConfiguration.Size, databaseSize(gitea)); grow {
 		existing.Spec.StorageConfiguration.Size = size
+		changed = true
+	}
+	// spec.audit's pgaudit settings. The first one restarts Postgres, as
+	// CloudNativePG then preloads pgaudit; later changes reload.
+	if syncPGAuditParameters(&existing.Spec.PostgresConfiguration.Parameters, pgauditParameters(gitea)) {
 		changed = true
 	}
 	// CNPG scales online, adding or removing replicas.
@@ -739,6 +751,17 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 }
 
 // }}}
+
+// zalandoParameters are a new Zalando cluster's server parameters. Spilo's
+// own shared_preload_libraries, which pgaudit is already in, plus
+// spec.audit's pgaudit settings.
+func zalandoParameters(gitea *hyperv1.Forge) map[string]string {
+	params := map[string]string{
+		"shared_preload_libraries": "bg_mon,pg_stat_statements,pgextwlist,pg_auth_mon,set_user,timescaledb,pg_cron,pg_stat_kcache,pgaudit",
+	}
+	maps.Copy(params, pgauditParameters(gitea))
+	return params
+}
 
 // zalandoForgeRoleFlags are the Zalando flags of the forge's role: the
 // owner of its database, without SUPERUSER, as on CloudNativePG. Nothing
@@ -781,10 +804,8 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 			PostgresqlParam: zalandov1.PostgresqlParam{
 				// Only a new cluster takes this: the update below leaves an
 				// existing cluster's version alone.
-				PgVersion: postgresMajorVersion,
-				Parameters: map[string]string{
-					"shared_preload_libraries": "bg_mon,pg_stat_statements,pgextwlist,pg_auth_mon,set_user,timescaledb,pg_cron,pg_stat_kcache,pgaudit",
-				},
+				PgVersion:  postgresMajorVersion,
+				Parameters: zalandoParameters(gitea),
 			},
 		},
 	}
@@ -861,6 +882,10 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 			existing.Spec.Users = map[string]zalandov1.UserFlags{}
 		}
 		existing.Spec.Users[gitea.Name] = want
+		changed = true
+	}
+	// spec.audit's pgaudit settings; Patroni reloads them without a restart.
+	if syncPGAuditParameters(&existing.Spec.Parameters, pgauditParameters(gitea)) {
 		changed = true
 	}
 	// The Zalando operator grows its PVCs when volume.size grows and the
@@ -3056,6 +3081,7 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// A bot User's coming and going changes the audit log's bot list.
 	b = b.Watches(&hyperv1.User{}, botsOnForge(), builder.WithPredicates(botCreatedOrDeleted))
 	return b.Owns(&appsv1.StatefulSet{}).
+		Owns(&batchv1.Job{}).
 		Owns(&appsv1.Deployment{}).
 		Watches(&hyperv1.Backup{}, backupsToGitea()).
 		Owns(&netv1.Ingress{}).

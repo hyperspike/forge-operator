@@ -416,7 +416,7 @@ func desiredNetworkPoliciesFor(gitea *hyperv1.Forge, operatorNamespace string, c
 	}
 	pods, opNS := databasePods(gitea)
 	add(backendNetworkPolicy(gitea, gitea.Name+"-db", pods, opNS, postgresMetricsPort,
-		forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers)...))
+		append(forgeClientPeer(gitea, roleWoodpecker, clients.woodpeckers), pgauditPeer(gitea))...))
 	if gitea.Spec.Valkey {
 		add(backendNetworkPolicy(gitea, gitea.Name+"-valkey", map[string]string{
 			appNameLabel:                 "valkey",

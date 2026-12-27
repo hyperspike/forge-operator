@@ -90,6 +90,7 @@ test: manifests generate fmt vet envtest ## Run tests.
 .PHONY: test-integration
 test-integration: manifests generate envtest ## Run the integration tests against containerised forges and object stores.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" $(GO) test -tags integration ./test/integration/ -timeout 30m -v -ginkgo.v
+	$(GO) test -tags integration -count 1 -run '^TestPGAudit' -v ./internal/controller/
 
 # The e2e suite runs Gitea and Forgejo for real on the current kubeconfig
 # context, which must be make minikube's (or E2E_CONTEXT), with the operator
