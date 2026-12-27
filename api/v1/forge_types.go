@@ -30,8 +30,9 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer) || has(self.certIssuer)",message="ingress.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls) && self.tls)",message="trustCertIssuer needs tls"
 // +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook', 'b2'])",message="backup needs objectStorage of type s3, gcs, azure, rook or b2"
+// +kubebuilder:validation:XValidation:rule="!has(self.backup) || !has(self.backup.offsite) || !has(self.objectStorage) || !has(self.objectStorage.type) || self.objectStorage.type != self.backup.offsite.type",message="backup.offsite is for another provider than objectStorage's; backups already go to objectStorage's"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook', 'b2'])",message="restore needs objectStorage of type s3, gcs, azure, rook or b2"
-// +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && self.restore.source.type == self.objectStorage.type)",message="restore.source must be in the instance's objectStorage type"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && (self.restore.source.type == self.objectStorage.type || self.restore.source.type == 'b2'))",message="restore.source must be in the instance's objectStorage type, or b2"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(oldSelf.restore) && self.restore == oldSelf.restore)",message="restore can only be set when the Gitea is created, and can't change"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'mailer' && (c.section.lowerAscii() != 'service' || c.settings.all(k, k.upperAscii() != 'ENABLE_NOTIFY_MAIL')))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'mailer' && (e.section.lowerAscii() != 'service' || e.key.upperAscii() != 'ENABLE_NOTIFY_MAIL'))))",message="with smtp set, the operator owns [mailer] and [service] ENABLE_NOTIFY_MAIL"
 // +kubebuilder:validation:XValidation:rule="!has(self.prometheus) || !self.prometheus || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'metrics' || c.settings.all(k, !(k.upperAscii() in ['ENABLED', 'TOKEN'])))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'metrics' || !(e.key.upperAscii() in ['ENABLED', 'TOKEN']))))",message="with prometheus set, the operator owns [metrics] ENABLED and TOKEN"
@@ -378,9 +379,11 @@ type ForgeSpec struct {
 	// only be set when the Gitea is created, and the instance's database must
 	// be empty. Once restored the Gitea reports the Restored condition, and
 	// removing restore has no effect. Needs objectStorage of type s3, gcs,
-	// azure or rook, with the backup in the same provider; for rook, on the
-	// same Ceph object store, with its bucket's ObjectBucketClaim in the
-	// operator's namespace, where the operator claims backup buckets.
+	// azure, rook or b2, with the backup in the same provider; for rook, on
+	// the same Ceph object store, with its bucket's ObjectBucketClaim in the
+	// operator's namespace, where the operator claims backup buckets. A b2
+	// backup, such as an offsite one, restores into any of them: the
+	// operator gives the restore a B2 key of its own.
 	// +optional
 	Restore *GiteaRestoreSpec `json:"restore,omitempty"`
 
@@ -607,6 +610,8 @@ type GiteaRestoreSpec struct {
 // backup bucket is claimed by an ObjectBucketClaim of the same name in the
 // operator's namespace, out of the Gitea's reach, and a bucket policy lets
 // the Gitea's gateway user write it.
+//
+// offsite adds a second series of backups, in another provider.
 type GiteaBackupSpec struct {
 	// schedule is a cron expression for when to take backups, in UTC unless
 	// it starts with CRON_TZ=<zone>, e.g. "0 3 * * *". Empty means backups
@@ -623,8 +628,51 @@ type GiteaBackupSpec struct {
 	Keep int32 `json:"keep,omitempty"`
 
 	// suspend stops scheduling backups, leaving existing ones in place.
+	// It suspends offsite backups too.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+
+	// offsite writes a second series of Backups, with spec.offsite set, to
+	// object storage of another provider than objectStorage's, so that
+	// losing the forge's provider or cluster doesn't lose its backups.
+	// +optional
+	Offsite *OffsiteBackupSpec `json:"offsite,omitempty"`
+}
+
+// OffsiteBackupSpec is where and when a forge's offsite backups are
+// written. The operator creates the bucket
+// forge-operator-backup-<name>-<namespace>-<uid> in the offsite provider,
+// and an identity of the forge there that can write and read the bucket but
+// not delete from it, whose key, rotated weekly, it keeps in the
+// <name>-offsite-key Secret for anvil. The bucket and its backups are kept
+// when the forge is deleted; the identity isn't.
+type OffsiteBackupSpec struct {
+	// type of the offsite object storage: b2, Backblaze B2, with the
+	// operator's B2 key (see docs/object-storage/b2.md).
+	// +kubebuilder:validation:Enum=b2
+	// +required
+	Type string `json:"type"`
+
+	// region of the offsite bucket: for b2 the B2 account's region, such as
+	// us-west-004.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Region string `json:"region"`
+
+	// schedule is a cron expression for offsite backups, as
+	// spec.backup.schedule. Empty means spec.backup.schedule's; with both
+	// empty, offsite backups are only taken when you create a Backup with
+	// spec.offsite set.
+	// +optional
+	Schedule string `json:"schedule,omitempty"`
+
+	// keep is how many scheduled offsite backups to keep, counting
+	// completed ones, as spec.backup.keep.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default:=7
+	// +optional
+	Keep int32 `json:"keep,omitempty"`
 }
 
 // ProxySpec is the egress proxy a forge's outbound HTTP goes through. The
@@ -1352,6 +1400,30 @@ type GiteaBackupStatus struct {
 	LastScheduleTime *metav1.Time `json:"lastScheduleTime,omitempty"`
 
 	// lastSuccessfulBackup is the most recent Backup that completed.
+	// +optional
+	LastSuccessfulBackup string `json:"lastSuccessfulBackup,omitempty"`
+
+	// lastSuccessfulTime is when it completed.
+	// +optional
+	LastSuccessfulTime *metav1.Time `json:"lastSuccessfulTime,omitempty"`
+
+	// offsite is the state of the offsite backups, while spec.backup.offsite
+	// is set.
+	// +optional
+	Offsite *GiteaOffsiteBackupStatus `json:"offsite,omitempty"`
+}
+
+// GiteaOffsiteBackupStatus is the state of a forge's offsite backups.
+type GiteaOffsiteBackupStatus struct {
+	// bucket is the offsite bucket backups are written to.
+	// +optional
+	Bucket string `json:"bucket,omitempty"`
+
+	// lastScheduleTime is when the offsite schedule last created a Backup.
+	// +optional
+	LastScheduleTime *metav1.Time `json:"lastScheduleTime,omitempty"`
+
+	// lastSuccessfulBackup is the most recent offsite Backup that completed.
 	// +optional
 	LastSuccessfulBackup string `json:"lastSuccessfulBackup,omitempty"`
 

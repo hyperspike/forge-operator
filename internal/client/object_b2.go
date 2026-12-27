@@ -75,7 +75,15 @@ type B2ObjectClient struct {
 var (
 	_ WorkloadIdentity = (*B2ObjectClient)(nil)
 	_ BackupAccess     = (*B2ObjectClient)(nil)
+	_ Users            = (*B2ObjectClient)(nil)
 )
+
+// Users is a client that makes bare IAM users, which BackupAccess then
+// grants buckets: the identity a forge writes offsite backups as, in a
+// provider other than its own storage's.
+type Users interface {
+	EnsureUser(userName string) error
+}
 
 // B2Clients are the clients a B2ObjectClient uses.
 type B2Clients struct {
@@ -256,14 +264,8 @@ func (b *B2ObjectClient) deletePolicy(who Principal, name string) error {
 // the bucket, and returns a new access key for it, after deleting the keys
 // it had (NewKey): the operator has none of them stored.
 func (b *B2ObjectClient) Credentials(userName, bucketName string) (string, string, error) {
-	found, err := b.userExists(userName)
-	if err != nil {
+	if err := b.EnsureUser(userName); err != nil {
 		return "", "", err
-	}
-	if !found {
-		if _, err := b.iam.CreateUser(b.ctx, &iam.CreateUserInput{UserName: &userName}); err != nil {
-			return "", "", err
-		}
 	}
 	doc, err := bucketAccess(bucketName, "")
 	if err != nil {
@@ -276,6 +278,17 @@ func (b *B2ObjectClient) Credentials(userName, bucketName string) (string, strin
 }
 
 // deleteAccessKeys deletes userName's keys but keep.
+// EnsureUser creates the IAM user userName, with no policies, unless it
+// exists.
+func (b *B2ObjectClient) EnsureUser(userName string) error {
+	found, err := b.userExists(userName)
+	if err != nil || found {
+		return err
+	}
+	_, err = b.iam.CreateUser(b.ctx, &iam.CreateUserInput{UserName: &userName})
+	return err
+}
+
 func (b *B2ObjectClient) deleteAccessKeys(userName, keep string) error {
 	out, err := b.iam.ListAccessKeys(b.ctx, &iam.ListAccessKeysInput{UserName: &userName})
 	if err != nil {

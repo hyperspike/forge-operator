@@ -4,7 +4,8 @@ Backups need [object storage](../object-storage/README.md) of type `s3`,
 `gcs`, `azure`, `rook` or `b2`: they go to a second bucket in the same cloud,
 Ceph object store or B2 account, which outlives the instance. On Rook the backup bucket is
 claimed in the operator's namespace and granted through a bucket policy; see
-[Rook](../object-storage/rook.md#backups-and-restores).
+[Rook](../object-storage/rook.md#backups-and-restores). [Offsite
+backups](#offsite-backups) add a second series in Backblaze B2.
 
 ![The operator creates Backups on schedule, anvil writes them to the backup bucket, and a new Gitea's restore init container reads them back](../img/backup-restore.png)
 
@@ -31,6 +32,44 @@ On each tick of `schedule` the operator creates a `Backup` named
 `<name>-<YYYYMMDD>-<HHMM>`. Without a schedule (`backup: {}`), backups are
 only taken when you create one, and before upgrades. The `BackupScheduled` condition is False with reason
 `InvalidSchedule` if the cron expression doesn't parse.
+
+## Offsite backups
+
+Backups in the same provider or cluster as the forge go down with it.
+`offsite` adds a second series of backups, written to
+[Backblaze B2](../object-storage/b2.md) whatever the forge's own storage is:
+
+```yaml
+spec:
+  objectStorage:
+    type: rook
+    storageClassName: rook-ceph-bucket
+  backup:
+    schedule: "0 3 * * *"
+    keep: 7
+    offsite:
+      type: b2
+      region: us-west-004    # your B2 account's region
+      schedule: "0 4 * * 0"  # weekly; empty means backup.schedule
+      keep: 4
+```
+
+- The operator needs its [B2 key](../object-storage/b2.md#the-operators-key).
+  It creates the offsite bucket, `forge-operator-backup-<name>-<namespace>-<uid>`
+  in the B2 account, and a B2 IAM user for the forge, `<prefix>-<name>-<namespace>-offsite`,
+  that can list, read and write that bucket but not delete from it.
+- The user's key is in the `<name>-offsite-key` Secret, which anvil reads
+  when it writes an offsite backup. The operator replaces it every week and
+  deletes the old one a day later, so a backup that started on it can finish.
+- Offsite `Backup`s are named `<name>-offsite-<YYYYMMDD>-<HHMM>` and have
+  `spec.offsite: true`. They're kept to `offsite.keep` apart from the regular
+  ones, and `status.backup.offsite` reports the latest. `suspend` stops both
+  series.
+- An on-demand offsite backup is a `Backup` with `spec.offsite: true`.
+- Removing `offsite`, or deleting the `Forge`, deletes the B2 user and the
+  Secret. The offsite bucket and its backups are kept.
+- `offsite.type` must differ from `objectStorage.type`: a forge on B2
+  already backs up to B2.
 
 ## What a backup holds
 
@@ -150,7 +189,11 @@ Constraints:
 - anvil refuses to restore into a database that already has tables.
 - The backup must be in the same cloud as the new instance's object storage;
   on Rook, the same Ceph object store, with its bucket's claim in the
-  operator's namespace.
+  operator's namespace. A backup in B2, such as an offsite one, restores
+  into any type: the operator creates the new instance's offsite B2 user,
+  grants it read access to the backup's bucket, and gives the restore its key
+  from `<name>-offsite-key`. Without `backup.offsite`, the user goes once the
+  restore is done.
 
 ### Restoring in place
 

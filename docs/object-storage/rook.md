@@ -91,5 +91,6 @@ bucket already is. `spec.restore.source` takes a backup's
 `status.destination`, with `type: rook` and the gateway's host and port as
 `endpoint`.
 
-Backups on the same Ceph cluster as the forge go down with it, so keep a
-copy of the backup bucket somewhere else as well.
+Backups on the same Ceph cluster as the forge go down with it, so add
+[offsite backups](../gitea/backup-restore.md#offsite-backups) to Backblaze
+B2 as well.

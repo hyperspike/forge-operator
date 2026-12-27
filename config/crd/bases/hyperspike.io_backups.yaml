@@ -206,9 +206,18 @@ spec:
                 - message: set either name and namespace, or connection
                   rule: '!has(self.connection) || ((!has(self.name) || size(self.name)
                     == 0) && !has(self.namespace))'
+              offsite:
+                description: |-
+                  offsite writes the backup to the instance's offsite storage,
+                  spec.backup.offsite, instead of its backup bucket.
+                type: boolean
             required:
             - instance
             type: object
+            x-kubernetes-validations:
+            - message: offsite is immutable
+              rule: (has(self.offsite) && self.offsite) == (has(oldSelf.offsite) &&
+                oldSelf.offsite)
           status:
             description: status is the observed state of the Backup.
             properties:

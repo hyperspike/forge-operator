@@ -452,6 +452,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `instance` _[InstanceType](#instancetype)_ | instance is the Gitea to back up. It must be in the Backup's namespace<br />and have spec.backup set. |  | Required: \{\} <br /> |
+| `offsite` _boolean_ | offsite writes the backup to the instance's offsite storage,<br />spec.backup.offsite, instead of its backup bucket. |  | Optional: \{\} <br /> |
 
 
 #### BackupStatus
@@ -893,7 +894,7 @@ _Appears in:_
 | `networkPolicy` _[NetworkPolicySpec](#networkpolicyspec)_ | networkPolicy creates NetworkPolicies that only let expected clients<br />reach Gitea, its database and its cache. |  | Optional: \{\} <br /> |
 | `storage` _[GiteaStorageSpec](#giteastoragespec)_ | storage sets the size of the Gitea and database volumes. |  | Optional: \{\} <br /> |
 | `postgres` _[PostgresSpec](#postgresspec)_ | postgres configures the Postgres operator that runs the database. |  | Optional: \{\} <br /> |
-| `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs,<br />azure or rook, with the backup in the same provider; for rook, on the<br />same Ceph object store, with its bucket's ObjectBucketClaim in the<br />operator's namespace, where the operator claims backup buckets. |  | Optional: \{\} <br /> |
+| `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs,<br />azure, rook or b2, with the backup in the same provider; for rook, on<br />the same Ceph object store, with its bucket's ObjectBucketClaim in the<br />operator's namespace, where the operator claims backup buckets. A b2<br />backup, such as an offsite one, restores into any of them: the<br />operator gives the restore a B2 key of its own. |  | Optional: \{\} <br /> |
 | `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs, azure, rook or b2. |  | Optional: \{\} <br /> |
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
 | `suspend` _boolean_ | suspend stops every pod of the instance and keeps its data, so a forge<br />that isn't needed for a while costs only its storage. The operator<br />waits for running backups to finish, scales the forge, the MCP server,<br />Anubis and the WAF to zero, then hibernates Valkey and Postgres. The<br />volumes, Secrets, Services, Ingress or routes and certificates are<br />kept, and no scheduled backups run. Setting it back to false starts the<br />database and cache first and then the forge, on the same volumes.<br />While suspended the Ready condition is False with reason Suspended and<br />the Suspended condition is True. Runners and Woodpecker that use the<br />instance aren't stopped: scale them separately. |  | Optional: \{\} <br /> |
@@ -1042,6 +1043,8 @@ backup bucket is claimed by an ObjectBucketClaim of the same name in the
 operator's namespace, out of the Gitea's reach, and a bucket policy lets
 the Gitea's gateway user write it.
 
+offsite adds a second series of backups, in another provider.
+
 
 
 _Appears in:_
@@ -1051,7 +1054,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `schedule` _string_ | schedule is a cron expression for when to take backups, in UTC unless<br />it starts with CRON_TZ=<zone>, e.g. "0 3 * * *". Empty means backups<br />are only taken when you create a Backup. |  | Optional: \{\} <br /> |
 | `keep` _integer_ | keep is how many scheduled backups to keep, counting completed ones:<br />older scheduled Backups, and their files, are deleted. Backups you<br />create yourself aren't counted or deleted. | 7 | Minimum: 1 <br />Optional: \{\} <br /> |
-| `suspend` _boolean_ | suspend stops scheduling backups, leaving existing ones in place. |  | Optional: \{\} <br /> |
+| `suspend` _boolean_ | suspend stops scheduling backups, leaving existing ones in place.<br />It suspends offsite backups too. |  | Optional: \{\} <br /> |
+| `offsite` _[OffsiteBackupSpec](#offsitebackupspec)_ | offsite writes a second series of Backups, with spec.offsite set, to<br />object storage of another provider than objectStorage's, so that<br />losing the forge's provider or cluster doesn't lose its backups. |  | Optional: \{\} <br /> |
 
 
 #### GiteaBackupStatus
@@ -1071,6 +1075,7 @@ _Appears in:_
 | `lastScheduleTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | lastScheduleTime is when the schedule last created a Backup. |  | Optional: \{\} <br /> |
 | `lastSuccessfulBackup` _string_ | lastSuccessfulBackup is the most recent Backup that completed. |  | Optional: \{\} <br /> |
 | `lastSuccessfulTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | lastSuccessfulTime is when it completed. |  | Optional: \{\} <br /> |
+| `offsite` _[GiteaOffsiteBackupStatus](#giteaoffsitebackupstatus)_ | offsite is the state of the offsite backups, while spec.backup.offsite<br />is set. |  | Optional: \{\} <br /> |
 
 
 #### GiteaConnection
@@ -1091,6 +1096,25 @@ _Appears in:_
 | `tokenSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecretRef is the key of a Secret holding an access token. An<br />org owner's token with write:organization and write:repository<br />covers an Org and its Repos and org Runners; a User, a User's Repo<br />and an instance-wide Runner need a site administrator's, with<br />write:admin, write:user and write:repository (all, to manage<br />everything the operator can). A change applies on the next<br />reconcile, so it can be rotated in place. |  | Required: \{\} <br /> |
 | `caSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecretRef is the key of a Secret holding the PEM CA certificates<br />that signed the forge's certificate, when they aren't publicly<br />trusted. |  | Optional: \{\} <br /> |
 | `adminPasswordSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | adminPasswordSecretRef is the key of a Secret holding the password<br />of the site administrator that tokenSecretRef's token belongs to.<br />Gitea, and Forgejo before v16, mint a bot User's tokens only for an<br />admin signed in with a password, so without it a bot's tokens aren't<br />created there and the User reports AdminPasswordRequired. The<br />account must sign in with a local password and have no two-factor<br />authentication or security keys enrolled: give the operator an admin<br />account of its own. A change applies on the next reconcile. |  | Optional: \{\} <br /> |
+
+
+#### GiteaOffsiteBackupStatus
+
+
+
+GiteaOffsiteBackupStatus is the state of a forge's offsite backups.
+
+
+
+_Appears in:_
+- [GiteaBackupStatus](#giteabackupstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `bucket` _string_ | bucket is the offsite bucket backups are written to. |  | Optional: \{\} <br /> |
+| `lastScheduleTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | lastScheduleTime is when the offsite schedule last created a Backup. |  | Optional: \{\} <br /> |
+| `lastSuccessfulBackup` _string_ | lastSuccessfulBackup is the most recent offsite Backup that completed. |  | Optional: \{\} <br /> |
+| `lastSuccessfulTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | lastSuccessfulTime is when it completed. |  | Optional: \{\} <br /> |
 
 
 #### GiteaRestoreSpec
@@ -1455,6 +1479,31 @@ _Appears in:_
 | `kmsKey` _string_ | kmsKey is the customer-managed key that encrypts the bucket the operator<br />creates: for s3 a KMS key ID, ARN or alias in the bucket's region, for gcs<br />a Cloud KMS key name (projects/P/locations/L/keyRings/R/cryptoKeys/K) in<br />the bucket's location, for azure a Key Vault key identifier<br />(https://V.vault.azure.net/keys/K, optionally with a version to pin).<br />When empty the operator creates a key for the bucket, and schedules it<br />for deletion when the bucket is deleted. A gcs key you supply must grant<br />the project's Cloud Storage service agent<br />roles/cloudkms.cryptoKeyEncrypterDecrypter; an azure key's vault must<br />grant the operator's encryption identity Key Vault Crypto Service<br />Encryption User. It applies to buckets created after it is set; minio<br />ignores it. |  | Optional: \{\} <br /> |
 | `credentials` _string_ | credentials is how Gitea authenticates to the bucket. accessKey gives it<br />an IAM user (s3), a service account (gcs) or a storage account key<br />(azure) in the <name>-object Secret, rotated weekly; for rook, the key<br />of the gateway user Rook made for the claim, in the Secret named for<br />the bucket, which Rook doesn't rotate; for b2, a B2 IAM user's key,<br />rotated weekly. irsa and podIdentity (s3 only) instead let Gitea's<br />ServiceAccount assume an IAM role, through IRSA or EKS Pod Identity,<br />so no key exists; podIdentity needs the operator's<br />--eks-cluster-name. webIdentity (b2 only, and Gitea only, not<br />Forgejo) lets Gitea trade its ServiceAccount token at B2's STS for a<br />B2 IAM role's credentials; the cluster's OIDC issuer must be<br />reachable from the internet. | accessKey | Enum: [accessKey irsa podIdentity webIdentity] <br />Optional: \{\} <br /> |
 | `roleArn` _string_ | roleArn is an existing IAM role for irsa, podIdentity or webIdentity<br />(a B2 IAM role). When empty the<br />operator creates a role that can use only this Gitea's bucket and key,<br />and deletes it with the bucket. A role you supply must trust Gitea's<br />ServiceAccount and grant the bucket itself. |  | Pattern: `^arn:aws[a-z-]*:iam::[0-9]\{12\}:role/.+$` <br />Optional: \{\} <br /> |
+
+
+#### OffsiteBackupSpec
+
+
+
+OffsiteBackupSpec is where and when a forge's offsite backups are
+written. The operator creates the bucket
+forge-operator-backup-<name>-<namespace>-<uid> in the offsite provider,
+and an identity of the forge there that can write and read the bucket but
+not delete from it, whose key, rotated weekly, it keeps in the
+<name>-offsite-key Secret for anvil. The bucket and its backups are kept
+when the forge is deleted; the identity isn't.
+
+
+
+_Appears in:_
+- [GiteaBackupSpec](#giteabackupspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `type` _string_ | type of the offsite object storage: b2, Backblaze B2, with the<br />operator's B2 key (see docs/object-storage/b2.md). |  | Enum: [b2] <br />Required: \{\} <br /> |
+| `region` _string_ | region of the offsite bucket: for b2 the B2 account's region, such as<br />us-west-004. |  | MaxLength: 63 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `schedule` _string_ | schedule is a cron expression for offsite backups, as<br />spec.backup.schedule. Empty means spec.backup.schedule's; with both<br />empty, offsite backups are only taken when you create a Backup with<br />spec.offsite set. |  | Optional: \{\} <br /> |
+| `keep` _integer_ | keep is how many scheduled offsite backups to keep, counting<br />completed ones, as spec.backup.keep. | 7 | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### Org

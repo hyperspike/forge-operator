@@ -132,6 +132,13 @@ func (r *ForgeReconciler) upsertRestoreAccess(ctx context.Context, gitea *hyperv
 	if err != nil {
 		return r.restoreBlocked(gitea, err)
 	}
+	if restoresOffsite(gitea, src) {
+		// Read with the offsite identity upsertOffsite grants.
+		if c := apimeta.FindStatusCondition(gitea.Status.Conditions, conditionRestored); c == nil || c.Reason != "Restoring" {
+			markGitea(gitea, conditionRestored, metav1.ConditionFalse, "Restoring", "restoring "+src.Bucket+"/"+src.Path)
+		}
+		return nil
+	}
 	if src.Type != objectStorageType(gitea) {
 		return r.restoreBlocked(gitea, &restoreError{"SourceMismatch",
 			fmt.Sprintf("the backup is in %s object storage, and the instance uses %s", src.Type, objectStorageType(gitea))})
@@ -201,6 +208,9 @@ func addRestoreContainer(gitea *hyperv1.Forge, spec *corev1.PodSpec, src *hyperv
 		}
 		endpoint = hclient.Azure.ContainerURL(src.Bucket, own)
 	}
+	if restoresOffsite(gitea, src) && endpoint == "" {
+		endpoint = hclient.B2S3Host(src.Region)
+	}
 	vars := env(map[string]string{
 		homeEnv:                  gitHome,
 		"TMPDIR":                 "/tmp/gitea",
@@ -225,6 +235,23 @@ func addRestoreContainer(gitea *hyperv1.Forge, spec *corev1.PodSpec, src *hyperv
 				Optional:             new(true),
 			}},
 		})
+	}
+	if restoresOffsite(gitea, src) {
+		// The forge's own credentials are for another provider; the restore
+		// reads with the offsite key, optional for the same reason as the
+		// Azure token.
+		for _, v := range [][2]string{
+			{"ANVIL_RESTORE_ACCESS_KEY", offsiteAccessKey}, {"ANVIL_RESTORE_SECRET_KEY", offsiteSecretKey},
+		} {
+			vars = append(vars, corev1.EnvVar{
+				Name: v[0],
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: offsiteKeySecret(gitea)},
+					Key:                  v[1],
+					Optional:             new(true),
+				}},
+			})
+		}
 	}
 	c := corev1.Container{
 		Name:         restoreContainer,
