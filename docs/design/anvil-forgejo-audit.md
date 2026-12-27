@@ -1,6 +1,6 @@
 # Design: an audit log for Forgejo, derived by anvil
 
-Status: draft · Phase 2 of the [software factory plan](software-factory.md)
+Status: A (change feed) built · Phase 2 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -80,7 +80,7 @@ ALTER TABLE access_token REPLICA IDENTITY FULL;  -- each published table
 
 - **When the slot advances.** anvil confirms an LSN only after every event up to it has been written to the sink, so delivery is at least once. The dedup key is `(lsn, table, primary key)`.
 - **Failover.** Both providers run PG17 with two instances (Zalando `PgVersion: "17"`; CNPG `ghcr.io/cloudnative-pg/postgresql:17`). A logical slot is lost on failover unless it is kept on the standby, and each provider has its own way to do that:
-  - **Zalando:** a Patroni permanent slot, `patroni.slots: {anvil_audit: {type: logical, database: <db>, plugin: pgoutput}}` (the `Patroni.Slots` field in v1.15.1). Patroni then creates the slot and keeps it on replicas, so anvil must not create it.
+  - **Zalando:** a Patroni permanent slot, `patroni.slots: {anvil_audit: {type: logical, database: <db>, plugin: pgoutput}}` (the `Patroni.Slots` field in v1.15.1). Patroni then creates the slot and keeps it on replicas. anvil creates it only if it isn't there when anvil starts, which can happen before Patroni's next loop; a slot Patroni created first (`42710`, duplicate object) is used as it is.
   - **CNPG:** `replicationSlots.highAvailability.synchronizeLogicalDecoding: true` (v1.30.2, PG17 or later). PG17 synchronises only slots created with `failover = true`, so anvil creates the slot with that option.
 - **To test:** neither path has been tested through a real failover. The end-to-end test must check that the slot survives and that its confirmed position doesn't go backwards.
 - **Gap events.** If the slot is missing or has been invalidated (`wal_status = lost`), anvil recreates it and emits a `system:audit:gap` event. The event carries the last confirmed time and the new start time, so a reader can see exactly where coverage stopped.
@@ -250,7 +250,14 @@ spec:
 | `Unsupported` | Gitea below 28 (v1) |
 | `SchemaDrift` | An allowlisted column is missing. The feed keeps running without it, and the condition names the column. |
 
-How the condition gets from anvil to the operator is the same question the existing anvil work raises: anvil already reports through Kubernetes objects in its namespace. Phase A should choose between an annotation on the pod and a status field.
+**Decided in A: anvil reports through a ConfigMap, `<forge>-audit-status`.** The operator creates and owns it while audit is on for a Forgejo, and deletes it when audit goes off. anvil's Role may `get` and `patch` that one name. anvil patches `data.status` with a JSON object: `state` (`Pending`, `Derived`, `SchemaDrift`, `SlotLagging` or `Error`), `message`, `missing`, `lastConfirmed`, `lastConfirmedLSN` and `lagBytes`. It also repeats `state` in the annotation `hyperspike.io/audit-state`. The operator's cache keeps ConfigMaps without their data, so its watch reconciles only when that annotation changes, not on anvil's minutely progress report. It then reads the data through the API reader and sets `AuditReady`: `Derived` is True, `SchemaDrift` and `SlotLagging` are False with that reason, and anything else, or no report yet, is Unknown with reason `Pending`.
+
+The alternatives were rejected:
+
+- **An annotation on the pod:** it is lost with the pod, and the operator doesn't watch pods.
+- **A field in the Forge's status:** only the operator writes the Forge's status (`markGitea`, written once per reconcile).
+
+The ConfigMap outlives the pod. That is how anvil knows, after a restart, the last position it confirmed, which a gap event names.
 
 ### pgaudit
 
@@ -301,6 +308,11 @@ Each step is its own PR, and each one is useful on its own.
   - Postgres setup: `wal_level` on Zalando, `max_slot_wal_keep_size` on both, the audit role, and the failover slot (a Patroni permanent slot on Zalando; CNPG `synchronizeLogicalDecoding` with a `failover` slot).
   - anvil: the publication, the allowlist, action mapping, JSONL and metrics, and gap events.
   - Every event has `attribution: none` at this stage.
+  - **Built:**
+    - **Operator** (`internal/controller/gitea_audit_postgres.go`): `spec.audit.walKeepSize` (default 2Gi, written as `max_slot_wal_keep_size` in whole MB). On Zalando, `wal_level: logical`, the user `<name>_audit` (`login`, `replication`) and the permanent slot. On CNPG, the managed role `<name>_audit` with a `kubernetes.io/basic-auth` Secret `<name>-db-audit` that the operator creates once, and `synchronizeLogicalDecoding`. Turning audit off removes the role and the Zalando slot, but keeps `wal_level` and `max_slot_wal_keep_size`: that avoids a second restart, and it keeps a slot left behind bounded. anvil gets the role's Secret as an optional volume at `/etc/anvil/audit`, so the forge never waits for it, and the `ANVIL_AUDIT*` environment.
+    - **anvil** (`anvil/internal/audit`, using [`jackc/pglogrepl`](https://github.com/jackc/pglogrepl), MIT, pure Go and so built with `CGO_ENABLED=0`): the feed, the publication and replica-identity repair, the decoder, the JSONL sink, metrics, gap events and the status reporter.
+    - **Forgejo backend** (`anvil/backends/forgejo/audit.go`): the allowlist and the mapping. Every column of a published table is classified as `Keep`, `Hash`, `Secret` (never written, but a change makes an event) or `Ignore` (bookkeeping; a change only to these makes no event). `TestAuditSchema*`, run by `make check-forgejo`, fails when a Forgejo release adds a column that isn't classified. The integration test checks the classification against a database migrated by the Forgejo image.
+    - **anvil's own writes:** `ResetAdmin`, `EnsureOAuth2Source` and `DeleteOAuth2Source` emit `pg_logical_emit_message(true, 'anvil', <operation>)` in their transaction, when the feed is on and the forge's role may call it. `EnsureAdmin` runs in an init container, before anvil's feed, and stays unattributed.
 - **B. Access log.** The `app.ini` writer (`RECONNECT_ON_MSG`, trusted proxies, `DISABLE_QUERY_AUTH_TOKEN`), the socket and parser, correlation, sign-in events, and the `Degraded` reason.
 - **C. pgaudit.** The cluster-wide `ddl, role` level on both providers, then the optional write level. Before this, a separate PR drops `superuser` from the Zalando forge role.
 - **D. Gitea native.** `spec.audit` on Gitea 28 and later, the `Native` reason, and docs. This can ship in parallel with A, since it is small. Built for #899: `enabled` and `retentionDays` write `[audit] RECORD_OUTPUT=database` and `RETENTION_DAYS`, and `AuditReady` is `Native`, `Unsupported` (Gitea before 28, and Forgejo until A) or `UnknownVersion`. The other fields wait for A and C.
@@ -319,7 +331,11 @@ User docs go in `docs/gitea/security.md` (a new "Audit log" section) alongside A
 ## Open questions
 
 1. **Stored events.** Should v1 also store events in an `anvil` schema in the forge database, for retention and a future API, or leave storage to the log pipeline?
+   *Decided (A): no stored events in v1. Events go to stdout only, and retention belongs to the log pipeline. `retentionDays` stays Gitea's.*
 2. **Older Gitea.** Should the derived path cover Gitea below 28 through the Gitea backend, or should older Gitea stay `Unsupported` until the default image moves to 28?
+   *Decided (A): Gitea before 28 stays `Unsupported`.*
 3. **Superuser.** Should `superuser` be dropped from the Zalando forge role? Nothing found needs it (see pgaudit), and it limits how far pgaudit can be trusted.
 4. **Restart window.** Turning audit on for Zalando restarts Postgres once to change `wal_level`. Is that acceptable, or should Zalando clusters get `wal_level: logical` by default at creation, so audit can be turned on later without a restart?
+   *Decided (A): the restart is acceptable, and `docs/gitea/database.md` says so. Turning audit off keeps `wal_level`, so turning it on again doesn't restart Postgres.*
 5. **Consumer format.** Does anyone downstream need a type field beyond the stdout/stderr split, for example `"stream":"audit"` at the top level? Gitea's format has none.
+   *Decided (A): no extra top-level field. The stdout/stderr split and `metadata.source` are enough, and the event stays Gitea's format.*

@@ -48,6 +48,7 @@ func (backend) InitDB(ctx context.Context) error {
 	if dbInit.ready {
 		return nil
 	}
+	logToStderr()
 	setting.InitCfgProvider(anvil.AppIni())
 	setting.LoadDBSetting()
 
@@ -63,7 +64,18 @@ If this is the intended configuration file complete the [database] section`, set
 	return nil
 }
 
-func (backend) EnsureOAuth2Source(ctx context.Context, src anvil.OAuth2Source) (int64, anvil.SourceChange, error) {
+func (backend) EnsureOAuth2Source(ctx context.Context, src anvil.OAuth2Source) (
+	id int64, change anvil.SourceChange, err error,
+) {
+	err = audited(ctx, "EnsureOAuth2Source", func(ctx context.Context) error {
+		var err error
+		id, change, err = ensureOAuth2Source(ctx, src)
+		return err
+	})
+	return id, change, err
+}
+
+func ensureOAuth2Source(ctx context.Context, src anvil.OAuth2Source) (int64, anvil.SourceChange, error) {
 	// Checked before the lookup: oauth2SourceMatches ignores settings
 	// Forgejo doesn't have, so an existing source would look in sync and
 	// the setting would be silently dropped.
@@ -111,7 +123,16 @@ func (backend) EnsureOAuth2Source(ctx context.Context, src anvil.OAuth2Source) (
 	return existing.ID, anvil.SourceChange{Written: true, NeedsRestart: needsRestart}, nil
 }
 
-func (backend) DeleteOAuth2Source(ctx context.Context, name string) (anvil.SourceChange, error) {
+func (backend) DeleteOAuth2Source(ctx context.Context, name string) (change anvil.SourceChange, err error) {
+	err = audited(ctx, "DeleteOAuth2Source", func(ctx context.Context) error {
+		var err error
+		change, err = deleteOAuth2Source(ctx, name)
+		return err
+	})
+	return change, err
+}
+
+func deleteOAuth2Source(ctx context.Context, name string) (anvil.SourceChange, error) {
 	existing, has, err := getSourceByName(ctx, name)
 	if err != nil {
 		return anvil.SourceChange{}, fmt.Errorf("unable to look up login source %q: %w", name, err)

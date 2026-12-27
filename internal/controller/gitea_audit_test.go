@@ -19,7 +19,10 @@ package controller
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
@@ -57,7 +60,7 @@ var _ = Describe("Audit log", func() {
 
 	DescribeTable("reports AuditReady",
 		func(f *hyperv1.Forge, status metav1.ConditionStatus, reason string) {
-			markAudit(f)
+			markAudit(f, nil)
 			c := meta.FindStatusCondition(f.Status.Conditions, conditionAuditReady)
 			Expect(c).NotTo(BeNil())
 			Expect(c.Status).To(Equal(status))
@@ -65,8 +68,8 @@ var _ = Describe("Audit log", func() {
 		},
 		Entry("Native on Gitea 28", forge("gitea/gitea:28.5.0-rootless", on), metav1.ConditionTrue, "Native"),
 		Entry("Unsupported on Gitea 1.27", forge("gitea/gitea:1.27.3-rootless", on), metav1.ConditionFalse, "Unsupported"),
-		Entry("Unsupported on Forgejo", forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on),
-			metav1.ConditionFalse, "Unsupported"),
+		Entry("Pending on Forgejo until anvil reports", forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on),
+			metav1.ConditionUnknown, "Pending"),
 		Entry("from the API's version for a tag that names none", func() *hyperv1.Forge {
 			f := forge("gitea/gitea:nightly-rootless", on)
 			f.Status.Version = "28.6.0+dev-12-gabcdef"
@@ -75,14 +78,67 @@ var _ = Describe("Audit log", func() {
 		Entry("Unknown until then", forge("gitea/gitea:nightly-rootless", on), metav1.ConditionUnknown, "UnknownVersion"),
 	)
 
+	DescribeTable("reports a Forgejo's change feed",
+		func(feed *auditFeedState, status metav1.ConditionStatus, reason string) {
+			f := forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on)
+			markAudit(f, feed)
+			c := meta.FindStatusCondition(f.Status.Conditions, conditionAuditReady)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Status).To(Equal(status))
+			Expect(c.Reason).To(Equal(reason))
+			Expect(c.Message).NotTo(BeEmpty())
+		},
+		Entry("Derived while streaming", &auditFeedState{State: "Derived"}, metav1.ConditionTrue, "Derived"),
+		Entry("SchemaDrift", &auditFeedState{State: "SchemaDrift", Missing: []string{"user.is_admin"}},
+			metav1.ConditionFalse, "SchemaDrift"),
+		Entry("SlotLagging", &auditFeedState{State: "SlotLagging", LagBytes: 1 << 30}, metav1.ConditionFalse, "SlotLagging"),
+		Entry("Pending on an error", &auditFeedState{State: "Error", Message: "connection refused"},
+			metav1.ConditionUnknown, "Pending"),
+	)
+
+	It("gives anvil the change feed's settings and the replication role's Secret", func() {
+		f := forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on)
+		f.Name = "audited"
+		f.Spec.Postgres.Provider = Cnpg
+		sts := &appsv1.StatefulSet{}
+		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: Gitea}, {Name: anvilContainer}}
+		auditAnvil(f, sts)
+		anvil := sts.Spec.Template.Spec.Containers[1]
+		Expect(anvil.Env).To(ContainElements(
+			corev1.EnvVar{Name: "ANVIL_AUDIT", Value: "changefeed"},
+			corev1.EnvVar{Name: "ANVIL_AUDIT_WAL_KEEP_BYTES", Value: "2147483648"},
+			corev1.EnvVar{Name: "ANVIL_AUDIT_STATUS", Value: "audited-audit-status"},
+			corev1.EnvVar{Name: "ANVIL_AUDIT_SLOT_FAILOVER", Value: labelTrue},
+		))
+		Expect(sts.Spec.Template.Spec.Containers[0].Env).To(BeEmpty())
+		Expect(sts.Spec.Template.Spec.Volumes).To(ConsistOf(HaveField("Secret.SecretName", "audited-db-audit")))
+		Expect(*sts.Spec.Template.Spec.Volumes[0].Secret.Optional).To(BeTrue(), "the forge mustn't wait for the role")
+
+		f.Spec.Postgres.Provider = ""
+		Expect(auditCredentialsSecret(f)).To(Equal("audited-audit.audited-audited.credentials.postgresql.acid.zalan.do"))
+
+		sts = &appsv1.StatefulSet{}
+		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: Gitea}, {Name: anvilContainer}}
+		auditAnvil(forge("gitea/gitea:28.5.0-rootless", on), sts)
+		Expect(sts.Spec.Template.Spec.Containers[1].Env).To(BeEmpty(), "Gitea records its own")
+	})
+
+	It("rounds walKeepSize up to whole megabytes", func() {
+		f := forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on)
+		Expect(auditWALKeepSetting(f)).To(Equal("2048MB"))
+		q := resource.MustParse("1500k")
+		f.Spec.Audit = &hyperv1.AuditSpec{Enabled: true, WalKeepSize: &q}
+		Expect(auditWALKeepSetting(f)).To(Equal("2MB"))
+	})
+
 	It("removes AuditReady with spec.audit, and owns [audit]'s keys only with it", func() {
 		f := forge("gitea/gitea:28.5.0-rootless", on)
-		markAudit(f)
+		markAudit(f, nil)
 		Expect(ownedKey(f, auditSection, "RECORD_OUTPUT")).NotTo(BeEmpty())
 		Expect(ownedKey(f, auditSection, "RETENTION_DAYS")).NotTo(BeEmpty())
 
 		f.Spec.Audit = nil
-		markAudit(f)
+		markAudit(f, nil)
 		Expect(meta.FindStatusCondition(f.Status.Conditions, conditionAuditReady)).To(BeNil())
 		Expect(ownedKey(f, auditSection, "RECORD_OUTPUT")).To(BeEmpty())
 	})

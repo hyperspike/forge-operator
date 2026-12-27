@@ -80,6 +80,10 @@ func (backend) EnsureAdmin(ctx context.Context, a anvil.Admin) error {
 // forge's settings would change global state the sidecar's other
 // goroutines read.
 func (backend) ResetAdmin(ctx context.Context, a anvil.Admin) error {
+	return audited(ctx, "ResetAdmin", func(ctx context.Context) error { return resetAdmin(ctx, a) })
+}
+
+func resetAdmin(ctx context.Context, a anvil.Admin) error {
 	u, err := findAdmin(ctx, a)
 	if err != nil {
 		return err
