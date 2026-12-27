@@ -227,7 +227,9 @@ spec:
                   endpoint:
                     description: |-
                       endpoint of the object storage. For azure it is the URL of the bucket's
-                      blob container, derived from bucket when empty.
+                      blob container, derived from bucket when empty. For rook it is the
+                      gateway's host and port; the bucket's ObjectBucketClaim, of the
+                      bucket's name in the operator's namespace, holds its owner's keys.
                     type: string
                   path:
                     description: path is the prefix of the backup's files in the bucket,
@@ -237,7 +239,7 @@ spec:
                     description: region of the bucket.
                     type: string
                   type:
-                    description: 'type of object storage: s3, gcs or azure.'
+                    description: 'type of object storage: s3, gcs, azure or rook.'
                     type: string
                 required:
                 - bucket

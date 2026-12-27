@@ -198,7 +198,7 @@ var _ = Describe("Gitea object storage against fake clouds", func() {
 		g := newGitea("objcloud-config", "git.example.com", hyperspikeiov1.ObjectSpec{Type: GCS})
 		access, secret, err := upsertKeys(ctx, r, g)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.Split(storageSvc(g, access, secret), "\n")).To(ContainElement("MINIO_BUCKET=" + objectBucketName(g)))
+		Expect(strings.Split(storageSvc(g, objectAccess{access: access, secret: secret}), "\n")).To(ContainElement("MINIO_BUCKET=" + objectBucketName(g)))
 	})
 
 	It("fails, and stores nothing, when the bucket can't be created", func() {

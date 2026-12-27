@@ -170,7 +170,11 @@ module through `replace` directives, so after changing the root `go.mod` run
   buckets are created hardened and tagged with `BucketConfigVersion`; raise
   it when that configuration changes. Access keys rotate weekly; IRSA and
   Pod Identity bind a role to Gitea's ServiceAccount instead. Gitea and
-  Forgejo use minio-go's credential chain when no key is set.
+  Forgejo use minio-go's credential chain when no key is set. `type: rook`
+  claims buckets with ObjectBucketClaims instead (`gitea_rook.go`,
+  `internal/client/object_rgw.go`): the forge's in its namespace, backup
+  buckets' in the operator's, where the forge's ServiceAccount can't read
+  the owner keys; bucket policies grant them to the forge's gateway user.
 - Images are published for `linux/amd64` and `linux/arm64` without QEMU:
   Go cross-compiles each architecture and the Dockerfiles only `COPY` the
   binary for `TARGETARCH`. Keep them free of `RUN` steps and keep both

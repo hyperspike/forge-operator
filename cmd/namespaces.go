@@ -14,8 +14,10 @@ const certManagerNamespace = "cert-manager"
 
 // cacheNamespaces turns a comma-separated namespace list into the manager
 // cache's DefaultNamespaces. An empty list returns nil, which watches every
-// namespace. A restricted list always includes the cert-manager namespace.
-func cacheNamespaces(list string) map[string]cache.Config {
+// namespace. A restricted list always includes the cert-manager namespace,
+// and the operator's own (operator, when known), where it claims rook
+// backup buckets.
+func cacheNamespaces(list, operator string) map[string]cache.Config {
 	var namespaces map[string]cache.Config
 	for ns := range strings.SplitSeq(list, ",") {
 		ns = strings.TrimSpace(ns)
@@ -29,6 +31,9 @@ func cacheNamespaces(list string) map[string]cache.Config {
 	}
 	if namespaces != nil {
 		namespaces[certManagerNamespace] = cache.Config{}
+		if operator != "" {
+			namespaces[operator] = cache.Config{}
+		}
 	}
 	return namespaces
 }

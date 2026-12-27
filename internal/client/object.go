@@ -206,6 +206,9 @@ const (
 // allow is a policy statement's Allow effect.
 const allow = "Allow"
 
+// s3ListBucket is the action that lists a bucket's objects.
+const s3ListBucket = "s3:ListBucket"
+
 // policyVersion is the IAM policy language version.
 const policyVersion = "2012-10-17"
 

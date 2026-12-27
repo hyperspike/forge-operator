@@ -114,6 +114,15 @@ var forgeDependencies = []dependency{
 			return field + " is set, but cert-manager's Certificate CRD isn't installed"
 		},
 	},
+	{
+		wanted: func(g *hyperv1.Forge) bool { return objectStorageType(g) == Rook },
+		gvk:    func(*hyperv1.Forge) schema.GroupVersionKind { return obcGVK },
+		reason: reasonObjectBucketClaimMissing,
+		action: "ObjectStorage",
+		message: func(*hyperv1.Forge) string {
+			return "spec.objectStorage.type is rook, but the ObjectBucketClaim CRD of Rook's bucket provisioner isn't installed"
+		},
+	},
 }
 
 // missingDependency checks every operator the Forge's spec needs. Each one

@@ -25,6 +25,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -72,6 +76,66 @@ var _ = Describe("Object storage clients", Ordered, func() {
 			Expect(obj.ListBuckets()).To(ContainElement("gitea-minio"))
 			Expect(obj.DeleteBucket("gitea-minio")).To(Succeed())
 			Expect(obj.ListBuckets()).NotTo(ContainElement("gitea-minio"))
+		})
+	})
+
+	// Moto stands in for the Ceph gateway a rook bucket is on: the client
+	// uses only the S3 calls its owner may make.
+	Context("rook gateway", func() {
+		It("secures a bucket and keeps each user's grant in its policy", func() {
+			ctx := context.Background()
+			opts := hclient.RGWOpts{
+				Endpoint: strings.TrimPrefix(endpoint, "http://"), Region: "us-east-1",
+				AccessKey: "test", SecretKey: "test",
+			}
+			svc := s3.New(s3.Options{
+				Region: "us-east-1", BaseEndpoint: aws.String(opts.URL()), UsePathStyle: true,
+				Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+			})
+			bucket := "forge-operator-backup-rook"
+			_, err := svc.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+
+			rgw := hclient.NewRGW(ctx, opts)
+			Expect(rgw.Owner()).NotTo(BeEmpty())
+			Expect(rgw.Secure(bucket)).To(Succeed())
+			v, err := svc.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(v.Status).To(Equal(s3types.BucketVersioningStatusEnabled))
+			lc, err := svc.GetBucketLifecycleConfiguration(ctx,
+				&s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lc.Rules).To(HaveLen(2))
+
+			policy := func() string {
+				GinkgoHelper()
+				out, err := svc.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{Bucket: aws.String(bucket)})
+				Expect(err).NotTo(HaveOccurred())
+				return aws.ToString(out.Policy)
+			}
+			Expect(rgw.Grant(bucket, "obc-git", hclient.RGWBackup)).To(Succeed())
+			Expect(rgw.Grant(bucket, "obc-restored", hclient.RGWRestore)).To(Succeed())
+			Expect(policy()).To(And(ContainSubstring("user/obc-git"), ContainSubstring("user/obc-restored")))
+			Expect(rgw.Grant(bucket, "obc-git", hclient.RGWBackup)).To(Succeed(), "granting again replaces the grant")
+			Expect(strings.Count(policy(), "user/obc-git")).To(Equal(2), "one list and one write statement")
+
+			Expect(rgw.Grant(bucket, "obc-restored", hclient.RGWNone)).To(Succeed())
+			Expect(policy()).To(And(ContainSubstring("user/obc-git"), Not(ContainSubstring("obc-restored"))))
+			Expect(rgw.Grant(bucket, "obc-git", hclient.RGWNone)).To(Succeed())
+			_, err = svc.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{Bucket: aws.String(bucket)})
+			Expect(err).To(MatchError(ContainSubstring("NoSuchBucketPolicy")), "the last grant's removal removes the policy")
+			Expect(rgw.Grant("no-such-bucket", "obc-git", hclient.RGWNone)).To(Succeed())
+
+			for _, key := range []string{"b1/database.sql.gz", "b1/manifest.json", "b2/manifest.json"} {
+				_, err := svc.PutObject(ctx, &s3.PutObjectInput{
+					Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader("x"),
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(rgw.DeletePrefix(bucket, "b1/")).To(Succeed())
+			list, err := svc.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(list.Contents).To(ConsistOf(HaveField("Key", HaveValue(Equal("b2/manifest.json")))))
 		})
 	})
 

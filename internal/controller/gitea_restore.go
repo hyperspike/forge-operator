@@ -111,7 +111,7 @@ func (r *ForgeReconciler) upsertRestoreAccess(ctx context.Context, gitea *hyperv
 		return err
 	}
 	granted := sa.Annotations[restoreBucketAnnotation]
-	who, managed := backupPrincipal(gitea)
+	who, managed := backupPrincipal(gitea, ba)
 
 	if !restoring(gitea) {
 		if granted == "" {
@@ -257,7 +257,7 @@ func (r *ForgeReconciler) revokeRestoreAccess(ctx context.Context, gitea *hyperv
 		return client.IgnoreNotFound(err)
 	}
 	bucket := sa.Annotations[restoreBucketAnnotation]
-	who, managed := backupPrincipal(gitea)
+	who, managed := backupPrincipal(gitea, ba)
 	if bucket == "" || !managed {
 		return nil
 	}

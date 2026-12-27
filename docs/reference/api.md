@@ -411,8 +411,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `type` _string_ | type of object storage: s3, gcs or azure. |  | Required: \{\} <br /> |
-| `endpoint` _string_ | endpoint of the object storage. For azure it is the URL of the bucket's<br />blob container, derived from bucket when empty. |  | Optional: \{\} <br /> |
+| `type` _string_ | type of object storage: s3, gcs, azure or rook. |  | Required: \{\} <br /> |
+| `endpoint` _string_ | endpoint of the object storage. For azure it is the URL of the bucket's<br />blob container, derived from bucket when empty. For rook it is the<br />gateway's host and port; the bucket's ObjectBucketClaim, of the<br />bucket's name in the operator's namespace, holds its owner's keys. |  | Optional: \{\} <br /> |
 | `region` _string_ | region of the bucket. |  | Optional: \{\} <br /> |
 | `bucket` _string_ | bucket the backup is written to. |  | Required: \{\} <br /> |
 | `path` _string_ | path is the prefix of the backup's files in the bucket, ending in "/". |  | Required: \{\} <br /> |
@@ -893,8 +893,8 @@ _Appears in:_
 | `networkPolicy` _[NetworkPolicySpec](#networkpolicyspec)_ | networkPolicy creates NetworkPolicies that only let expected clients<br />reach Gitea, its database and its cache. |  | Optional: \{\} <br /> |
 | `storage` _[GiteaStorageSpec](#giteastoragespec)_ | storage sets the size of the Gitea and database volumes. |  | Optional: \{\} <br /> |
 | `postgres` _[PostgresSpec](#postgresspec)_ | postgres configures the Postgres operator that runs the database. |  | Optional: \{\} <br /> |
-| `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs or azure,<br />with the backup in the same provider. |  | Optional: \{\} <br /> |
-| `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs or azure. |  | Optional: \{\} <br /> |
+| `restore` _[GiteaRestoreSpec](#gitearestorespec)_ | restore creates the instance from a backup, before the forge first<br />starts: its database, data directory (keeping this instance's app.ini<br />but the backup's secret keys), repositories and object storage. It can<br />only be set when the Gitea is created, and the instance's database must<br />be empty. Once restored the Gitea reports the Restored condition, and<br />removing restore has no effect. Needs objectStorage of type s3, gcs,<br />azure or rook, with the backup in the same provider; for rook, on the<br />same Ceph object store, with its bucket's ObjectBucketClaim in the<br />operator's namespace, where the operator claims backup buckets. |  | Optional: \{\} <br /> |
+| `backup` _[GiteaBackupSpec](#giteabackupspec)_ | backup enables backups: the operator creates a backup bucket next to<br />the instance's bucket, lets Gitea write to it, and creates a Backup on<br />schedule. Needs objectStorage of type s3, gcs, azure or rook. |  | Optional: \{\} <br /> |
 | `upgrade` _[ForgeUpgradeSpec](#forgeupgradespec)_ | upgrade configures how a change to image is applied. |  | Optional: \{\} <br /> |
 | `suspend` _boolean_ | suspend stops every pod of the instance and keeps its data, so a forge<br />that isn't needed for a while costs only its storage. The operator<br />waits for running backups to finish, scales the forge, the MCP server,<br />Anubis and the WAF to zero, then hibernates Valkey and Postgres. The<br />volumes, Secrets, Services, Ingress or routes and certificates are<br />kept, and no scheduled backups run. Setting it back to false starts the<br />database and cache first and then the forge, on the same volumes.<br />While suspended the Ready condition is False with reason Suspended and<br />the Suspended condition is True. Runners and Woodpecker that use the<br />instance aren't stopped: scale them separately. |  | Optional: \{\} <br /> |
 | `mcp` _[ForgeMCPSpec](#forgemcpspec)_ | mcp runs an MCP server next to the forge, so AI agents reach its<br />issues, pull requests and repositories through tools rather than raw<br />API calls. The server holds no credentials: each request carries the<br />caller's own forge token, whose scopes and repository limits the forge<br />enforces. Changing it rolls the MCP server, not the forge. |  | Optional: \{\} <br /> |
@@ -1037,7 +1037,10 @@ Backups go to the bucket forge-operator-backup-<name>-<namespace>-<uid>
 (gitea-operator-backup-... for a Gitea whose storage predates the rename
 to forge-operator), encrypted like the instance's bucket. Gitea can write and read it but not
 delete from it; the operator deletes the files of Backups past keep. The
-bucket and its backups are kept when the Gitea is deleted.
+bucket and its backups are kept when the Gitea is deleted. On rook the
+backup bucket is claimed by an ObjectBucketClaim of the same name in the
+operator's namespace, out of the Gitea's reach, and a bucket policy lets
+the Gitea's gateway user write it.
 
 
 
@@ -1445,11 +1448,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `type` _string_ | type of object storage. azure is Azure Blob Storage, which only Gitea<br />supports, not Forgejo. | minio | Enum: [minio gcs s3 azure] <br />Optional: \{\} <br /> |
-| `endpoint` _string_ | endpoint of the object storage, when not the provider's default. For<br />azure it is the storage account's full blob endpoint URL, for clouds<br />other than Azure's public one. |  | Optional: \{\} <br /> |
+| `type` _string_ | type of object storage. azure is Azure Blob Storage, which only Gitea<br />supports, not Forgejo. rook is a Ceph RADOS Gateway bucket, claimed<br />through an ObjectBucketClaim of storageClassName. | minio | Enum: [minio gcs s3 azure rook] <br />Optional: \{\} <br /> |
+| `endpoint` _string_ | endpoint of the object storage, when not the provider's default. For<br />azure it is the storage account's full blob endpoint URL, for clouds<br />other than Azure's public one. rook can't set it: the gateway's host<br />and port come from the ObjectBucketClaim's ConfigMap. |  | Optional: \{\} <br /> |
+| `storageClassName` _string_ | storageClassName is the StorageClass of the ObjectBucketClaims the<br />operator makes for type rook: one whose provisioner is Rook's bucket<br />provisioner, <operator namespace>.ceph.rook.io/bucket. Its<br />reclaimPolicy decides whether deleting the Gitea deletes its bucket.<br />Required for rook, and only taken by it; it can't be changed. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `region` _string_ | region of the bucket. For azure it is the storage account's location,<br />such as westeurope, and is required. |  | Optional: \{\} <br /> |
 | `kmsKey` _string_ | kmsKey is the customer-managed key that encrypts the bucket the operator<br />creates: for s3 a KMS key ID, ARN or alias in the bucket's region, for gcs<br />a Cloud KMS key name (projects/P/locations/L/keyRings/R/cryptoKeys/K) in<br />the bucket's location, for azure a Key Vault key identifier<br />(https://V.vault.azure.net/keys/K, optionally with a version to pin).<br />When empty the operator creates a key for the bucket, and schedules it<br />for deletion when the bucket is deleted. A gcs key you supply must grant<br />the project's Cloud Storage service agent<br />roles/cloudkms.cryptoKeyEncrypterDecrypter; an azure key's vault must<br />grant the operator's encryption identity Key Vault Crypto Service<br />Encryption User. It applies to buckets created after it is set; minio<br />ignores it. |  | Optional: \{\} <br /> |
-| `credentials` _string_ | credentials is how Gitea authenticates to the bucket. accessKey gives it<br />an IAM user (s3), a service account (gcs) or a storage account key<br />(azure) in the <name>-object Secret, rotated weekly. irsa and<br />podIdentity (s3 only)<br />instead let Gitea's ServiceAccount assume an IAM role, through IRSA or<br />EKS Pod Identity, so no key exists; podIdentity needs the operator's<br />--eks-cluster-name. | accessKey | Enum: [accessKey irsa podIdentity] <br />Optional: \{\} <br /> |
+| `credentials` _string_ | credentials is how Gitea authenticates to the bucket. accessKey gives it<br />an IAM user (s3), a service account (gcs) or a storage account key<br />(azure) in the <name>-object Secret, rotated weekly; for rook, the key<br />of the gateway user Rook made for the claim, in the Secret named for<br />the bucket, which Rook doesn't rotate. irsa and<br />podIdentity (s3 only)<br />instead let Gitea's ServiceAccount assume an IAM role, through IRSA or<br />EKS Pod Identity, so no key exists; podIdentity needs the operator's<br />--eks-cluster-name. | accessKey | Enum: [accessKey irsa podIdentity] <br />Optional: \{\} <br /> |
 | `roleArn` _string_ | roleArn is an existing IAM role for irsa or podIdentity. When empty the<br />operator creates a role that can use only this Gitea's bucket and key,<br />and deletes it with the bucket. A role you supply must trust Gitea's<br />ServiceAccount and grant the bucket itself. |  | Pattern: `^arn:aws[a-z-]*:iam::[0-9]\{12\}:role/.+$` <br />Optional: \{\} <br /> |
 
 

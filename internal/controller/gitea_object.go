@@ -61,6 +61,14 @@ type objectAccess struct {
 	// created is when the access key was made, for a key the operator
 	// rotates. Zero otherwise.
 	created time.Time
+	// endpoint, region and insecure, when set, are where the bucket is,
+	// for storage whose address the operator learns rather than is given:
+	// a rook bucket's gateway.
+	endpoint, region string
+	insecure         bool
+	// pending says what the bucket waits on before Gitea can use it, such
+	// as Rook binding its claim. The wait is watched.
+	pending string
 }
 
 func objectCredentials(gitea *hyperv1.Forge) string {
@@ -90,6 +98,9 @@ func (r *ForgeReconciler) objectClient(ctx context.Context, opts *hclient.Object
 func (r *ForgeReconciler) upsertObject(ctx context.Context, gitea *hyperv1.Forge) (objectAccess, error) {
 	logger := log.FromContext(ctx)
 
+	if objectStorageType(gitea) == Rook {
+		return r.upsertRookObject(ctx, gitea)
+	}
 	// Forgejo has no Azure Blob storage, and Azure no S3 API.
 	if objectStorageType(gitea) == Azure && isForgejo(forgeImage(gitea)) {
 		return objectAccess{}, errors.New("forgejo can't use object storage of type azure")
@@ -166,6 +177,15 @@ func (r *ForgeReconciler) upsertObject(ctx context.Context, gitea *hyperv1.Forge
 		return access, err
 	}
 
+	if err := r.recordObjectFinalizer(ctx, gitea, recordPrefix); err != nil {
+		return access, err
+	}
+	return access, nil
+}
+
+// recordObjectFinalizer stores the object finalizer, and with recordPrefix
+// the name prefix setObjectPrefix gave the Gitea in memory.
+func (r *ForgeReconciler) recordObjectFinalizer(ctx context.Context, gitea *hyperv1.Forge, recordPrefix bool) error {
 	if !controllerutil.ContainsFinalizer(gitea, objectFinalizer) || recordPrefix {
 		// Patched, not updated: a held upgrade has replaced spec.image in
 		// memory (guardImage), and only the finalizer and the prefix
@@ -182,11 +202,11 @@ func (r *ForgeReconciler) upsertObject(ctx context.Context, gitea *hyperv1.Forge
 		err := r.Patch(ctx, gitea, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 		gitea.Spec, gitea.Status = *spec, *status
 		if err != nil {
-			logger.Error(err, "failed to add finalizers")
-			return access, err
+			log.FromContext(ctx).Error(err, "failed to add finalizers")
+			return err
 		}
 	}
-	return access, nil
+	return nil
 }
 
 // objectSecret returns the data of the <name>-object Secret, or nil.
@@ -428,6 +448,9 @@ func (r *ForgeReconciler) dropObjectRole(ctx context.Context, gitea *hyperv1.For
 
 func (r *ForgeReconciler) deleteObject(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
+	if objectStorageType(gitea) == Rook {
+		return r.deleteRookObject(ctx, gitea)
+	}
 	bucketName := objectBucketName(gitea)
 	userName := objectUserName(gitea)
 

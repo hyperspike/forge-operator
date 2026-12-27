@@ -4,15 +4,17 @@ With `spec.objectStorage` set to a cloud type, the operator creates the
 Gitea's bucket, its encryption key and the credentials Gitea uses, rotates
 those credentials, and deletes them with the Gitea. To do that, the operator
 needs an identity in the cloud with the permissions listed on these pages, and
-no more.
+no more. In a cluster running [Rook](rook.md), `type: rook` claims a bucket
+on its Ceph object store instead, with no cloud identity.
 
 | `type`  | Cloud                | Gitea | Forgejo | Gitea authenticates with                       | Backups |
 |---------|----------------------|-------|---------|------------------------------------------------|---------|
 | `s3`    | [AWS](aws.md)        | yes   | yes     | an IAM user's access key, IRSA or Pod Identity | yes     |
 | `gcs`   | [Google Cloud](gcp.md) | yes | yes     | an HMAC key of a service account                | yes     |
 | `azure` | [Azure](azure.md)    | yes   | no      | a storage account key                          | yes     |
+| `rook`  | [Rook / Ceph RGW](rook.md) | yes | yes   | the key of the claim's gateway user, not rotated | yes   |
 
-Whichever cloud you use:
+Whichever cloud you use (Rook differs; see [its page](rook.md)):
 
 - The operator authenticates with the cloud's workload identity: IRSA or EKS
   Pod Identity, GKE Workload Identity, or AKS workload identity. Static keys
