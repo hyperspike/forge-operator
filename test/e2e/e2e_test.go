@@ -164,7 +164,8 @@ var _ = Describe("Forgejo", Ordered, Label("forgejo"), func() {
 // up, the admin and a managed user can sign in, the User, Org and Repo
 // controllers create what they describe, and anvil adds a login source and
 // restarts the forge when the source's settings change. Then agentSpecs
-// runs an agent on it (label agent).
+// runs an agent on it (label agent), and forgeAgentSpecs one defined by a
+// ForgeAgent (label forgeagent).
 func forgeSpecs(ns, image string, forgejo bool) {
 	var base string
 	var stopForward func()
@@ -288,6 +289,16 @@ func forgeSpecs(ns, image string, forgejo bool) {
 
 	Context("agent", Label("agent"), func() {
 		agentSpecs(ns, forgejo, &base)
+	})
+
+	Context("forgeagent", Label("forgeagent"), func() {
+		forgeAgentSpecs(ns, forgejo, &base, func() {
+			GinkgoHelper()
+			stopForward()
+			var err error
+			base, stopForward, err = portForward(ns, forgeName)
+			Expect(err).NotTo(HaveOccurred())
+		})
 	})
 
 	// Last, since it rolls the pod and blocks what its rules match.
