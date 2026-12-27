@@ -740,6 +740,17 @@ func (r *ForgeReconciler) upsertCNPG(ctx context.Context, gitea *hyperv1.Forge) 
 
 // }}}
 
+// zalandoForgeRoleFlags are the Zalando flags of the forge's role: the
+// owner of its database, without SUPERUSER, as on CloudNativePG. Nothing
+// the forges' migrations or anvil run needs superuser, and a superuser can
+// turn pgaudit off for its own session. The Zalando operator only ever adds
+// flags, so an existing superuser loses it only through an explicit
+// NOSUPERUSER; with it listed, every sync issues an ALTER ROLE that changes
+// nothing once applied.
+func zalandoForgeRoleFlags() zalandov1.UserFlags {
+	return zalandov1.UserFlags{"nosuperuser", "createdb"}
+}
+
 // upsertPG - Create or update a postgres cluster {{{
 func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
@@ -762,10 +773,7 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 			NumberOfInstances: postgresInstances(gitea),
 			Resources:         zalandoResources(postgresResources(gitea)),
 			Users: map[string]zalandov1.UserFlags{
-				gitea.Name: {
-					"superuser",
-					"createdb",
-				},
+				gitea.Name: zalandoForgeRoleFlags(),
 			},
 			Databases: map[string]string{
 				gitea.Name: gitea.Name,
@@ -846,6 +854,15 @@ func (r *ForgeReconciler) upsertPG(ctx context.Context, gitea *hyperv1.Forge) er
 		return err
 	}
 	changed := false
+	// Clusters created before the forge's role dropped SUPERUSER still list
+	// it; the Zalando operator then runs ALTER ROLE ... NOSUPERUSER.
+	if want := zalandoForgeRoleFlags(); !equality.Semantic.DeepEqual(existing.Spec.Users[gitea.Name], want) {
+		if existing.Spec.Users == nil {
+			existing.Spec.Users = map[string]zalandov1.UserFlags{}
+		}
+		existing.Spec.Users[gitea.Name] = want
+		changed = true
+	}
 	// The Zalando operator grows its PVCs when volume.size grows and the
 	// StorageClass allows expansion.
 	if size, grow := growSize(r.Recorder, gitea, "database", existing.Spec.Size, databaseSize(gitea)); grow {

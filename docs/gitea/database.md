@@ -83,6 +83,15 @@ spec:
   off takes the role out of the cluster's spec (the provider leaves the
   database role in place) but keeps `wal_level`, so turning audit on
   again doesn't restart Postgres either.
+- **The forge's role** owns the forge's database and isn't a superuser, on
+  both providers: no forge migration or anvil operation needs it. On
+  `zalando`, clusters created by operator releases before this one gave
+  the role `SUPERUSER`. On upgrade the operator lists `nosuperuser` in the
+  `postgresql`'s `users`, and the Zalando operator runs `ALTER ROLE <name>
+  NOSUPERUSER` at its next sync, with no restart. It then repeats that
+  statement on each sync, since it can't read a "no" flag back, which
+  changes nothing. If you rely on the role being a superuser, for your
+  own maintenance, use the `postgres` user's credentials Secret instead.
 - **Changing provider** on an existing instance creates an empty database
   with the other operator. To move, [back up](backup-restore.md) and restore
   into a new `Forge`.

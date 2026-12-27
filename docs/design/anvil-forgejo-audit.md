@@ -275,7 +275,7 @@ pgaudit's settings can only be changed by a superuser. That rules out the obviou
 - anvil's restore uses no `session_replication_role` or `DISABLE TRIGGER`.
 - The CNPG path already runs the forge as a plain database owner.
 
-Dropping it is a separate change, ideally made before Phase C. Check first that the Zalando operator applies `NOSUPERUSER` to an existing role when the flag is removed.
+Dropped, before Phase C. The Zalando operator (v2.0.3, `pkg/util/users`) only ever adds flags, so removing `superuser` from `spec.users` would leave existing roles superusers. The operator therefore lists `nosuperuser`: Zalando's own sync code then runs `ALTER ROLE ... NOSUPERUSER` on an existing superuser role, checked by running `ProduceSyncRequests` and `ExecuteSyncRequests` against Postgres 18. It repeats that statement on every sync, because it reads only positive flags back, which changes nothing. anvil's integration suites now run the forge as a `NOSUPERUSER` database owner: Gitea 1.20.0 and 28.5, and Forgejo 11.0.0 and 17.0.5, migrate, and admin, init, backup and restore work.
 
 ## Failure modes
 
@@ -345,7 +345,7 @@ User docs go in `docs/gitea/security.md` (a new "Audit log" section) alongside A
    *Decided (A): no stored events in v1. Events go to stdout only, and retention belongs to the log pipeline. `retentionDays` stays Gitea's.*
 2. **Older Gitea.** Should the derived path cover Gitea below 28 through the Gitea backend, or should older Gitea stay `Unsupported` until the default image moves to 28?
    *Decided (A): Gitea before 28 stays `Unsupported`.*
-3. **Superuser.** Should `superuser` be dropped from the Zalando forge role? Nothing found needs it (see pgaudit), and it limits how far pgaudit can be trusted.
+3. ~~**Superuser.** Should `superuser` be dropped from the Zalando forge role?~~ Dropped (see pgaudit).
 4. **Restart window.** Turning audit on for Zalando restarts Postgres once to change `wal_level`. Is that acceptable, or should Zalando clusters get `wal_level: logical` by default at creation, so audit can be turned on later without a restart?
    *Decided (A): the restart is acceptable, and `docs/gitea/database.md` says so. Turning audit off keeps `wal_level`, so turning it on again doesn't restart Postgres.*
 5. **Consumer format.** Does anyone downstream need a type field beyond the stdout/stderr split, for example `"stream":"audit"` at the top level? Gitea's format has none.

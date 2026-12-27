@@ -24,10 +24,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -37,7 +39,19 @@ const (
 	postgresPort  = "5432/tcp"
 	// dbName is the database, user and password.
 	dbName = "forge"
+	// Superuser is the image's bootstrap Superuser, whose password is its
+	// name. The helpers use it only to create the forge's role and check
+	// it; a suite uses it for what the Postgres operator does, such as
+	// creating the audit replication role.
+	Superuser = "postgres"
 )
+
+// initSQL gives the forge a role without SUPERUSER that owns its database,
+// as the operator's Postgres clusters do, so every migration and anvil
+// operation the suites run is shown to work without superuser.
+const initSQL = `CREATE ROLE ` + dbName + ` LOGIN CREATEDB NOSUPERUSER PASSWORD '` + dbName + `';
+CREATE DATABASE ` + dbName + ` OWNER ` + dbName + `;
+`
 
 // Image returns the forge image to test against: the image named by the
 // environment variable env, or def. Setting it to another release checks
@@ -80,9 +94,13 @@ func MigratedDBContainer(t *testing.T, image, extra string, postgresArgs ...stri
 		network.WithNetwork([]string{"db"}, nw),
 		testcontainers.WithExposedPorts(postgresPort),
 		testcontainers.WithEnv(map[string]string{
-			"POSTGRES_DB":       dbName,
-			"POSTGRES_USER":     dbName,
-			"POSTGRES_PASSWORD": dbName,
+			"POSTGRES_USER":     Superuser,
+			"POSTGRES_PASSWORD": Superuser,
+		}),
+		testcontainers.WithFiles(testcontainers.ContainerFile{
+			Reader:            strings.NewReader(initSQL),
+			ContainerFilePath: "/docker-entrypoint-initdb.d/forge.sql",
+			FileMode:          0o644,
 		}),
 		// The image's entrypoint starts Postgres once to initialise the
 		// database, then again to serve it.
@@ -94,6 +112,17 @@ func MigratedDBContainer(t *testing.T, image, extra string, postgresArgs ...stri
 	testcontainers.CleanupContainer(t, pg)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Fail loudly if the role somehow is a superuser: the point of the
+	// role is that it isn't.
+	code, out, err := pg.Exec(ctx, []string{"psql", "-U", Superuser, "-tAc",
+		"SELECT rolsuper FROM pg_roles WHERE rolname = '" + dbName + "'"}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(out); code != 0 || strings.TrimSpace(string(b)) != "f" {
+		t.Fatalf("the forge role must exist without SUPERUSER: psql exited %d: %s", code, b)
 	}
 
 	migrate, err := testcontainers.Run(ctx, image,
