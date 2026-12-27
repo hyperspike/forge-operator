@@ -69,8 +69,9 @@ Commit these with the change that causes them:
 ## Local cluster
 
 ```sh
-make minikube              # minikube with Cilium, a registry and ingress
-                           # TLS=1 VALKEY=1 PROMETHEUS=1 CNPG=1 add the backing operators
+make minikube              # minikube with Cilium, its Gateway API, a registry and CloudNativePG
+                           # POSTGRES=zalando installs the Zalando operator instead
+                           # TLS=1 VALKEY=1 PROMETHEUS=1 add the backing operators
 make registry-proxy        # in another shell: the in-cluster registry on :5000
 
 TAG=latest
@@ -81,7 +82,7 @@ kubectl apply -f dist/install.yaml
 kubectl -n forge-operator-system rollout status deployment/forge-operator-controller-manager
 
 kubectl apply -f config/samples/v1_forge.yaml
-make tunnel                # in another shell: reach the ingress
+make tunnel                # in another shell: reach the shared Gateway
 ```
 
 A build without `VERSION=` is a development build, whose instances use the
@@ -94,7 +95,9 @@ EKS or GKE clusters with OpenTofu.
 `make test-e2e` runs a Gitea and a Forgejo for real on the cluster from
 `make minikube`, with the operator already installed (above). Each forge
 gets its own namespace and the smallest useful setup: the forge pod (forge
-and anvil), Zalando Postgres and the operator, so 3 pods and 4 containers.
+and anvil), its Postgres and the operator. Postgres is CloudNativePG, which
+`make minikube` installs; `E2E_POSTGRES=zalando` uses Zalando, on a cluster
+made with `POSTGRES=zalando`.
 It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
 
 - the Forge becomes Ready, with anvil in the forge pod

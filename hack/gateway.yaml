@@ -1,0 +1,29 @@
+# The shared Gateway make minikube adds on Linux, of Cilium's cilium
+# GatewayClass. A Forge attaches to it with
+#
+#   gateway:
+#     host: git.local.net
+#     parentRefs:
+#     - {name: shared, namespace: gateway-system}
+#
+# The HTTP listener takes routes from every namespace; add an HTTPS
+# listener with a certificate (TLS=1 installs cert-manager) for TLS.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shared
+  namespace: gateway-system
+spec:
+  gatewayClassName: cilium
+  listeners:
+  - name: http
+    protocol: HTTP
+    port: 80
+    allowedRoutes:
+      namespaces:
+        from: All

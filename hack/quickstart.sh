@@ -4,7 +4,9 @@
 # them works. sed sticks to POSIX (-E, no \+) for macOS's BSD sed.
 export SCRIPT_DIR=$( cd -- "$( dirname -- "$0" )" >/dev/null 2>&1 && pwd )
 
-if [ ! -z ${CNPG} ] ; then
+# CloudNativePG unless POSTGRES=zalando. CNPG=1, from before CloudNativePG
+# was the default, still means CloudNativePG.
+if [ "${POSTGRES:-cnpg}" != "zalando" ] ; then
 	LATEST=$(curl -sL https://api.github.com/repos/cloudnative-pg/cloudnative-pg/releases/latest | jq -cr .tag_name | sed -e 's/^v//')
 	kubectl apply --server-side -f \
 		https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-$(echo $LATEST|sed -E 's/\.[0-9]+$//')/releases/cnpg-$LATEST.yaml

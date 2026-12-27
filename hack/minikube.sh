@@ -10,7 +10,9 @@ export SCRIPT_DIR=$( cd -- "$( dirname -- "$0" )" >/dev/null 2>&1 && pwd )
 MEMORY=${MEMORY:-4g}
 # The Gateway API's standard CRDs, which Cilium serves its cilium
 # GatewayClass with, for Forges with spec.gateway. Cilium needs them
-# installed before it starts; 1.20 supports v1.6.
+# installed before it starts; 1.20 supports v1.6. On Linux the Gateway API
+# is how the cluster exposes forges: Cilium's ingress controller and the
+# ingress-nginx addon are off, and hack/gateway.yaml adds a shared Gateway.
 GATEWAY_API_VERSION=${GATEWAY_API_VERSION:-v1.6.3}
 
 
@@ -78,12 +80,8 @@ data:
 		--set socketLB.enabled=true \
 		--set kubeProxyReplacement=true \
 		--set k8sServiceHost=$(minikube ip -p $name) \
-		--set ingressController.enabled=true \
 		--set gatewayAPI.enabled=true \
 		--set gatewayAPI.gatewayClass.create=true \
-		--set ingressController.loadbalancerMode=dedicated \
-		--set ingressController.secretsNamespace.name=kube-system \
-		--set ingressController.secretsNamespace.create=false \
 		--set localRedirectPolicy=true \
 		--set loadBalancer.l7.backend=envoy \
 		--set-string extraConfig.enable-envoy-config=true \
@@ -118,9 +116,9 @@ bootcluster_macos() {
 		--dns-domain cluster.$name --cni=cilium --profile=$name
 }
 
-addons() {
-	kubectl delete pod -l k8s-app=kube-dns -n kube-system
-	minikube addons enable registry -p north
+# ingress_nginx is for macOS, whose minikube runs its own Cilium, without
+# the Gateway API: forges there use spec.ingress.
+ingress_nginx() {
 	minikube addons enable ingress  -p north
 	# sed reads from a pipe, not -i: GNU and BSD (macOS) sed disagree on -i.
 	kubectl get svc -n ingress-nginx ingress-nginx-controller -o yaml |
@@ -128,6 +126,16 @@ addons() {
 	kubectl apply -f .ingress.yaml
 	kubectl apply -f ${SCRIPT_DIR}/ingress.yaml
 	kubectl delete po -n ingress-nginx -l app.kubernetes.io/component=controller
+}
+
+addons() {
+	kubectl delete pod -l k8s-app=kube-dns -n kube-system
+	minikube addons enable registry -p north
+	if [ "$OS" = "Darwin" ]; then
+		ingress_nginx
+	else
+		kubectl apply -f ${SCRIPT_DIR}/gateway.yaml
+	fi
 	kubectl delete pod -l k8s-app=kube-dns -n kube-system
 	kubectl get deployment -n kube-system coredns -o yaml |
 		sed -e 's/\(replicas:\).*/\1 2/' > .coredns.yaml
