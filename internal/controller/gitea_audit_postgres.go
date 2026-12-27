@@ -35,9 +35,9 @@ const (
 	auditSlot = "anvil_audit"
 	// auditCredentialsDir is where anvil reads the replication role's
 	// username and password.
-	auditCredentialsDir = "/etc/anvil/audit"
+	auditCredentialsDir = "/etc/anvil/audit" // #nosec G101 -- a mount path, not a credential
 	// auditCredentialsVolume holds the replication role's Secret.
-	auditCredentialsVolume = "audit-credentials"
+	auditCredentialsVolume = "audit-credentials" // #nosec G101 -- a volume name, not a credential
 	// auditStatusKey is the key of the status ConfigMap anvil writes.
 	auditStatusKey = "status"
 	// auditStateAnnotation repeats anvil's state on the status ConfigMap,
