@@ -174,11 +174,21 @@ func applyCNPGAudit(gitea *hyperv1.Forge, spec *cnpgv1.ClusterSpec) bool {
 		}
 		return changed
 	}
-	if v := auditWALKeepSetting(gitea); spec.PostgresConfiguration.Parameters["max_slot_wal_keep_size"] != v {
+	// CloudNativePG refuses synchronizeLogicalDecoding unless the
+	// standbys send feedback and PG17's slot sync is on: without them a
+	// synchronised slot could be ahead of what the standby kept.
+	for k, v := range map[string]string{
+		"max_slot_wal_keep_size": auditWALKeepSetting(gitea),
+		"hot_standby_feedback":   "on",
+		"sync_replication_slots": "on",
+	} {
+		if spec.PostgresConfiguration.Parameters[k] == v {
+			continue
+		}
 		if spec.PostgresConfiguration.Parameters == nil {
 			spec.PostgresConfiguration.Parameters = map[string]string{}
 		}
-		spec.PostgresConfiguration.Parameters["max_slot_wal_keep_size"] = v
+		spec.PostgresConfiguration.Parameters[k] = v
 		changed = true
 	}
 	want := cnpgv1.RoleConfiguration{
