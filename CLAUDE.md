@@ -192,12 +192,15 @@ module through `replace` directives, so after changing the root `go.mod` run
 
 ## Local cluster
 
-`make minikube` (profile `north`, Cilium, registry and ingress addons; add
-`TLS=1 VALKEY=1 PROMETHEUS=1 CNPG=1` for the backing operators), then
+`make minikube` (profile `north`, Cilium with its Gateway API and a shared
+Gateway, `gateway-system/shared`, from `hack/gateway.yaml`, the registry
+addon and CloudNativePG; `POSTGRES=zalando` installs Zalando instead, and
+`TLS=1 VALKEY=1 PROMETHEUS=1` add the backing operators; macOS gets the
+ingress addon in place of the Gateway API), then
 `make registry-proxy` to push to `localhost:5000`, build with
 `make docker-build IMG=localhost:5000/controller:latest`, push, run
 `make build-installer IMG=...` and apply `dist/install.yaml`. `make tunnel`
-exposes the ingress. `make minikube-destroy` cleans up.
+exposes the Gateway. `make minikube-destroy` cleans up.
 
 The manager build sets `internal/controller.Version` via `VERSION=`; empty
 means development, which uses the `anvil:latest` sidecar image.

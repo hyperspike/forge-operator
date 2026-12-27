@@ -369,21 +369,23 @@ ifndef ignore-not-found
 endif
 
 .PHONY: minikube tunnel proxy minikube-destroy
+# The Postgres operator make minikube installs: cnpg (CloudNativePG) or
+# zalando.
+POSTGRES ?= cnpg
 minikube: ## Spool up a local minikube cluster for development
 	$QK8S_VERSION=$(K8S_VERSION) \
 	  CILIUM_VERSION=$(CILIUM_VERSION) \
-	  CNPG=$(CNPG) \
 		hack/minikube.sh
 	$QTLS=$(TLS) \
 	  PROMETHEUS=$(PROMETHEUS) \
 	  VALKEY=$(VALKEY) \
-	  CNPG=$(CNPG) \
+	  POSTGRES=$(POSTGRES) \
 		hack/quickstart.sh
 
 minikube-destroy: ## Destroy the local minikube cluster
 	$Q$(MINIKUBE) delete -p north
 
-tunnel: ## turn on minikube's tunnel to test ingress and get UI access
+tunnel: ## turn on minikube's tunnel to reach the shared Gateway (ingress on macOS) and the UI
 	$Q$(MINIKUBE) tunnel -p north
 
 registry-proxy: ## turn on a port to push locally built containers into the cluster

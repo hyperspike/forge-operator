@@ -48,9 +48,10 @@ const (
 const forgejoImage = "codeberg.org/forgejo/forgejo:17.0.4"
 
 // slimForge is the smallest useful Forge: the forge pod (forge and anvil),
-// Zalando Postgres and the operator, three pods and four containers. No
-// Valkey, TLS, Prometheus, Ingress or NetworkPolicies, so the cluster needs
-// only the Postgres operator make minikube installs.
+// its Postgres and the operator. No Valkey, TLS, Prometheus, Ingress or
+// NetworkPolicies, so the cluster needs only the Postgres operator make
+// minikube installs: CloudNativePG, or Zalando with E2E_POSTGRES=zalando,
+// for a cluster made with POSTGRES=zalando.
 func slimForge(image string) string {
 	m := fmt.Sprintf(`apiVersion: hyperspike.io/v1
 kind: Forge
@@ -60,7 +61,9 @@ spec:
   valkey: false
   tls: false
   prometheus: false
-`, forgeName)
+  postgres:
+    provider: %s
+`, forgeName, postgresProvider())
 	if image != "" {
 		m += "  image: " + image + "\n"
 	}
@@ -407,4 +410,13 @@ func forgeSpecs(ns, image string, forgejo bool) {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(code).To(Equal(http.StatusOK))
 	})
+}
+
+// postgresProvider is the Postgres provider the suite's Forges use:
+// E2E_POSTGRES, or cnpg, which make minikube installs by default.
+func postgresProvider() string {
+	if p := os.Getenv("E2E_POSTGRES"); p != "" {
+		return p
+	}
+	return "cnpg"
 }
