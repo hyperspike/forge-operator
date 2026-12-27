@@ -38,6 +38,11 @@ const (
 	restoreTypeEnv     = "ANVIL_RESTORE_TYPE"
 	// restoreTokenEnv is the operator's token for an Azure backup.
 	restoreTokenEnv = "ANVIL_RESTORE_TOKEN"
+	// restoreAccessKeyEnv and restoreSecretKeyEnv are a key of the backup
+	// bucket's own, for a backup in another provider than the forge's
+	// storage.
+	restoreAccessKeyEnv = "ANVIL_RESTORE_ACCESS_KEY"
+	restoreSecretKeyEnv = "ANVIL_RESTORE_SECRET_KEY" // #nosec G101 -- an environment variable name, not a credential
 )
 
 // restoreCommand is the argument that runs a restore instead of the sidecar.
@@ -58,6 +63,9 @@ func runRestore(b backend.Backend) int {
 		Endpoint: os.Getenv(restoreEndpointEnv),
 		Region:   os.Getenv(restoreRegionEnv),
 		Token:    os.Getenv(restoreTokenEnv),
+
+		AccessKey: os.Getenv(restoreAccessKeyEnv),
+		SecretKey: os.Getenv(restoreSecretKeyEnv),
 	}
 	if src.Bucket == "" || src.Path == "" {
 		slog.Error(fmt.Sprintf("%s and %s must be set", restoreBucketEnv, restorePathEnv))
@@ -69,10 +77,14 @@ func runRestore(b backend.Backend) int {
 		slog.String("bucket", src.Bucket), slog.String("path", src.Path))
 	var store backup.Store
 	var err error
-	if src.Type == backup.Azure {
+	switch {
+	case src.Type == backup.Azure:
 		// The forge's account key only opens its own storage account.
 		store, err = backup.OpenAzure(ctx, src, nil)
-	} else {
+	case src.AccessKey != "":
+		// A backup in another provider, such as an offsite one.
+		store, err = backup.OpenS3(ctx, src)
+	default:
 		store, err = r.BackupSource(ctx, src)
 	}
 	if err != nil {

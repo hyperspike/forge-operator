@@ -137,7 +137,25 @@ func (r *BackupReconciler) accept(ctx context.Context, backup *hyperv1.Backup) (
 		Bucket:   gitea.Status.Backup.Bucket,
 		Path:     backup.Name + "/",
 	}
-	if opts.CloudProvider == Rook {
+	if backup.Spec.Offsite {
+		offsite := gitea.Spec.Backup.Offsite
+		if offsite == nil {
+			return reconcile.Result{}, r.fail(ctx, backup, fmt.Sprintf("Gitea %s doesn't have spec.backup.offsite set", ref.Name))
+		}
+		if gitea.Status.Backup.Offsite == nil || gitea.Status.Backup.Offsite.Bucket == "" {
+			// The Gitea reconciler hasn't made the offsite bucket yet.
+			return reconcile.Result{RequeueAfter: backupRetry}, nil
+		}
+		// anvil writes it with the offsite key, at the provider's
+		// endpoint rather than the forge's own storage's.
+		backup.Status.Destination = &hyperv1.BackupDestination{
+			Type:     offsite.Type,
+			Endpoint: hclient.B2S3Host(offsite.Region),
+			Region:   offsite.Region,
+			Bucket:   gitea.Status.Backup.Offsite.Bucket,
+			Path:     backup.Name + "/",
+		}
+	} else if opts.CloudProvider == Rook {
 		// A rook bucket is where its claim says.
 		rc, err := readClaim(ctx, r.Client, r.OperatorNamespace, gitea.Status.Backup.Bucket)
 		if err != nil {

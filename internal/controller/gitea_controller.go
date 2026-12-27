@@ -400,6 +400,12 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return r.pollUnlessWatched(kindOBC, true), nil
 	}
 	observeObjectKey(gitea, object.created)
+	// Before the StatefulSet: a restore from offsite storage reads the key
+	// this keeps.
+	offsiteIn, err := r.upsertOffsite(ctx, gitea)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	if monitoring {
 		if err := r.upsertServiceMonitor(ctx, gitea); err != nil {
@@ -639,9 +645,10 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		return ctrl.Result{}, err
 	}
 
-	// Come back when the object storage key next needs rotating, the
-	// next backup is due, or to see whether the WAF loaded its rules.
-	return ctrl.Result{RequeueAfter: minNonZero(minNonZero(object.requeue, backupIn), wafIn)}, nil
+	// Come back when the object storage or offsite key next needs
+	// rotating, the next backup is due, or to see whether the WAF loaded
+	// its rules.
+	return ctrl.Result{RequeueAfter: minNonZero(minNonZero(minNonZero(object.requeue, offsiteIn), backupIn), wafIn)}, nil
 }
 
 func labels(name string) map[string]string {
@@ -1952,6 +1959,11 @@ func (r *ForgeReconciler) cleanupObjectStorage(ctx context.Context, forge *hyper
 		r.Recorder.Eventf(about, nil, corev1.EventTypeWarning, "ObjectStorageNotCleanedUp", "Delete",
 			"spec.objectStorage was removed, so its bucket and user, if any, were left in place")
 		return nil
+	}
+	if err := r.cleanupOffsite(ctx, forge); err != nil {
+		r.Recorder.Eventf(about, nil, corev1.EventTypeWarning, "ObjectStorageCleanupFailed", "Delete",
+			"Failed to delete the offsite backup user: %v", err)
+		return err
 	}
 	if err := r.deleteObject(ctx, forge); err != nil {
 		r.Recorder.Eventf(about, nil, corev1.EventTypeWarning, "ObjectStorageCleanupFailed", "Delete",

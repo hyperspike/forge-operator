@@ -1135,6 +1135,45 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  offsite:
+                    description: |-
+                      offsite writes a second series of Backups, with spec.offsite set, to
+                      object storage of another provider than objectStorage's, so that
+                      losing the forge's provider or cluster doesn't lose its backups.
+                    properties:
+                      keep:
+                        default: 7
+                        description: |-
+                          keep is how many scheduled offsite backups to keep, counting
+                          completed ones, as spec.backup.keep.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      region:
+                        description: |-
+                          region of the offsite bucket: for b2 the B2 account's region, such as
+                          us-west-004.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      schedule:
+                        description: |-
+                          schedule is a cron expression for offsite backups, as
+                          spec.backup.schedule. Empty means spec.backup.schedule's; with both
+                          empty, offsite backups are only taken when you create a Backup with
+                          spec.offsite set.
+                        type: string
+                      type:
+                        description: |-
+                          type of the offsite object storage: b2, Backblaze B2, with the
+                          operator's B2 key (see docs/object-storage/b2.md).
+                        enum:
+                        - b2
+                        type: string
+                    required:
+                    - region
+                    - type
+                    type: object
                   schedule:
                     description: |-
                       schedule is a cron expression for when to take backups, in UTC unless
@@ -1142,8 +1181,9 @@ spec:
                       are only taken when you create a Backup.
                     type: string
                   suspend:
-                    description: suspend stops scheduling backups, leaving existing
-                      ones in place.
+                    description: |-
+                      suspend stops scheduling backups, leaving existing ones in place.
+                      It suspends offsite backups too.
                     type: boolean
                 type: object
               botProtection:
@@ -8397,9 +8437,11 @@ spec:
                   only be set when the Gitea is created, and the instance's database must
                   be empty. Once restored the Gitea reports the Restored condition, and
                   removing restore has no effect. Needs objectStorage of type s3, gcs,
-                  azure or rook, with the backup in the same provider; for rook, on the
-                  same Ceph object store, with its bucket's ObjectBucketClaim in the
-                  operator's namespace, where the operator claims backup buckets.
+                  azure, rook or b2, with the backup in the same provider; for rook, on
+                  the same Ceph object store, with its bucket's ObjectBucketClaim in the
+                  operator's namespace, where the operator claims backup buckets. A b2
+                  backup, such as an offsite one, restores into any of them: the
+                  operator gives the restore a B2 key of its own.
                 properties:
                   backup:
                     description: |-
@@ -9221,14 +9263,20 @@ spec:
               rule: '!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type)
                 && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook'',
                 ''b2''])'
+            - message: backup.offsite is for another provider than objectStorage's;
+                backups already go to objectStorage's
+              rule: '!has(self.backup) || !has(self.backup.offsite) || !has(self.objectStorage)
+                || !has(self.objectStorage.type) || self.objectStorage.type != self.backup.offsite.type'
             - message: restore needs objectStorage of type s3, gcs, azure, rook or
                 b2
               rule: '!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type)
                 && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook'',
                 ''b2''])'
-            - message: restore.source must be in the instance's objectStorage type
+            - message: restore.source must be in the instance's objectStorage type,
+                or b2
               rule: '!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage)
-                && self.restore.source.type == self.objectStorage.type)'
+                && (self.restore.source.type == self.objectStorage.type || self.restore.source.type
+                == ''b2''))'
             - message: restore can only be set when the Gitea is created, and can't
                 change
               rule: '!has(self.restore) || (has(oldSelf.restore) && self.restore ==
@@ -9315,6 +9363,29 @@ spec:
                     description: lastSuccessfulTime is when it completed.
                     format: date-time
                     type: string
+                  offsite:
+                    description: |-
+                      offsite is the state of the offsite backups, while spec.backup.offsite
+                      is set.
+                    properties:
+                      bucket:
+                        description: bucket is the offsite bucket backups are written
+                          to.
+                        type: string
+                      lastScheduleTime:
+                        description: lastScheduleTime is when the offsite schedule
+                          last created a Backup.
+                        format: date-time
+                        type: string
+                      lastSuccessfulBackup:
+                        description: lastSuccessfulBackup is the most recent offsite
+                          Backup that completed.
+                        type: string
+                      lastSuccessfulTime:
+                        description: lastSuccessfulTime is when it completed.
+                        format: date-time
+                        type: string
+                    type: object
                 type: object
               clientScope:
                 description: |-

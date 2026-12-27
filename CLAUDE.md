@@ -178,6 +178,9 @@ module through `replace` directives, so after changing the root `go.mod` run
   `type: b2` (`internal/client/object_b2.go`) uses B2's AWS-shaped IAM with
   inline policies only (2,048 characters per user); `credentials:
   webIdentity` mounts a token for B2's STS (`gitea_b2.go`), Gitea only.
+  `spec.backup.offsite` (`gitea_offsite.go`) is a second Backup series in
+  B2, written by anvil with a B2 user's key from `<name>-offsite-key`
+  (`anvil/internal/backup/s3.go`), not the forge's storage credentials.
 - Images are published for `linux/amd64` and `linux/arm64` without QEMU:
   Go cross-compiles each architecture and the Dockerfiles only `COPY` the
   binary for `TARGETARCH`. Keep them free of `RUN` steps and keep both

@@ -173,6 +173,42 @@ var _ = Describe("Backup Controller", func() {
 		}, `for bucket "elsewhere"`),
 	)
 
+	DescribeTable("waits for the offsite key for an offsite backup's bucket, then fails it",
+		func(key *corev1.Secret, message string) {
+			b := newBackup(testInstance, hyperv1.BackupPending)
+			b.Spec.Offsite = true
+			b.Status.Destination.Type = "b2"
+			b.Status.Destination.Endpoint = "s3.us-west-004.backblazeb2.com"
+			objs := []client.Object{b}
+			if key != nil {
+				objs = append(objs, key)
+			}
+			setup(objs...)
+			start := now
+			DeferCleanup(func() { now = start })
+
+			res, err := r.Reconcile(context.Background(), reqFor(name))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(tokenRetry))
+			Expect(get().Status.Phase).To(Equal(hyperv1.BackupPending))
+
+			now = now.Add(tokenWait)
+			_, err = r.Reconcile(context.Background(), reqFor(name))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(forge.bucket).To(BeEmpty(), "an offsite backup doesn't go through the forge's storage")
+			got := get()
+			Expect(got.Status.Phase).To(Equal(hyperv1.BackupFailed))
+			Expect(got.Status.Message).To(ContainSubstring(message))
+		},
+		Entry("no Secret", nil, "not found"),
+		Entry("a key for another bucket", &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: testInstance + offsiteKeySuffix, Namespace: testNamespace},
+			Data: map[string][]byte{
+				offsiteAccessKey: []byte("key"), offsiteSecretKey: []byte("secret"), offsiteBackupBucketKey: []byte("elsewhere"),
+			},
+		}, `for bucket "elsewhere"`),
+	)
+
 	It("fails a backup it can't open the bucket for", func() {
 		forge.destErr = errors.New("access denied")
 		setup(newBackup(testInstance, hyperv1.BackupPending))

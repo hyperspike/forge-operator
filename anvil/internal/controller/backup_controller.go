@@ -90,6 +90,15 @@ const (
 	backupTokenBucketKey = "backup-bucket"
 )
 
+// The <instance>-offsite-key Secret the operator keeps for offsite backups,
+// and its keys anvil reads.
+const (
+	offsiteKeySuffix       = "-offsite-key"
+	offsiteAccessKey       = "access"
+	offsiteSecretKey       = "secret"
+	offsiteBackupBucketKey = "backup-bucket"
+)
+
 func (r *BackupReconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
@@ -172,25 +181,32 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 }
 
 // destination opens where b is written: with the forge's own object storage
-// and credentials, or on Azure with the token the operator keeps in the
-// instance's <name>-backup-token Secret, since the forge's account key opens
-// only its own storage account.
+// and credentials; offsite, with the key the operator keeps in the
+// instance's <name>-offsite-key Secret, since the forge's credentials are
+// for another provider; or on Azure with the token the operator keeps in
+// the instance's <name>-backup-token Secret, since the forge's account key
+// opens only its own storage account.
 func (r *BackupReconciler) destination(ctx context.Context, b *hyperv1.Backup) (backup.Store, error) {
 	dest := b.Status.Destination
+	if b.Spec.Offsite {
+		scrt, err := r.secret(ctx, b, offsiteKeySuffix)
+		if err != nil {
+			return nil, err
+		}
+		if bucket := string(scrt.Data[offsiteBackupBucketKey]); bucket != dest.Bucket {
+			return nil, fmt.Errorf("%w: the offsite key is for bucket %q, not %s", errTokenNotReady, bucket, dest.Bucket)
+		}
+		return backup.OpenS3(ctx, backup.Source{
+			Type: dest.Type, Endpoint: dest.Endpoint, Region: dest.Region, Bucket: dest.Bucket, Path: dest.Path,
+			AccessKey: string(scrt.Data[offsiteAccessKey]), SecretKey: string(scrt.Data[offsiteSecretKey]),
+		})
+	}
 	if dest.Type != backup.Azure {
 		return r.Forge.BackupDestination(ctx, dest.Bucket, dest.Path)
 	}
-	secrets := r.Secrets
-	if secrets == nil {
-		secrets = r.Client
-	}
-	scrt := &corev1.Secret{}
-	name := b.Spec.Instance.Name + backupTokenSuffix
-	if err := secrets.Get(ctx, types.NamespacedName{Name: name, Namespace: b.Namespace}, scrt); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: secret %s not found", errTokenNotReady, name)
-		}
-		return nil, fmt.Errorf("backup token: %w", err)
+	scrt, err := r.secret(ctx, b, backupTokenSuffix)
+	if err != nil {
+		return nil, err
 	}
 	if bucket := string(scrt.Data[backupTokenBucketKey]); bucket != dest.Bucket {
 		return nil, fmt.Errorf("%w: it is for bucket %q, not %s", errTokenNotReady, bucket, dest.Bucket)
@@ -199,6 +215,24 @@ func (r *BackupReconciler) destination(ctx context.Context, b *hyperv1.Backup) (
 		Type: dest.Type, Endpoint: dest.Endpoint, Bucket: dest.Bucket, Path: dest.Path,
 		Token: string(scrt.Data[backupTokenKey]),
 	}, r.Azure)
+}
+
+// secret reads the instance's Secret named with suffix, which the operator
+// may not have written yet.
+func (r *BackupReconciler) secret(ctx context.Context, b *hyperv1.Backup, suffix string) (*corev1.Secret, error) {
+	secrets := r.Secrets
+	if secrets == nil {
+		secrets = r.Client
+	}
+	scrt := &corev1.Secret{}
+	name := b.Spec.Instance.Name + suffix
+	if err := secrets.Get(ctx, types.NamespacedName{Name: name, Namespace: b.Namespace}, scrt); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: secret %s not found", errTokenNotReady, name)
+		}
+		return nil, fmt.Errorf("secret %s: %w", name, err)
+	}
+	return scrt, nil
 }
 
 // finish records the outcome of a backup.

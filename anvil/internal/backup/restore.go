@@ -64,6 +64,9 @@ type Source struct {
 	Type string
 	// Token is the operator's token for the bucket, on Azure.
 	Token string
+	// AccessKey and SecretKey are a key of the bucket's own, for a backup
+	// in another provider than the forge's storage (OpenS3).
+	AccessKey, SecretKey string
 }
 
 // Restore restores the backup in src into a new forge: the data directory

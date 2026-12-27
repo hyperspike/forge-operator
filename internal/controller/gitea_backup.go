@@ -205,8 +205,10 @@ func (r *ForgeReconciler) revokeBackupStorage(ctx context.Context, gitea *hyperv
 	return ba.RevokeBackup(who, bucket)
 }
 
-// scheduleBackups creates the Backup due on spec.backup.schedule, deletes
-// scheduled Backups past spec.backup.keep, and reports the latest completed
+// scheduleBackups runs the forge's series of scheduled Backups: the
+// regular one, to the backup bucket, and the offsite one, with
+// spec.backup.offsite. For each it creates the Backup due on its schedule,
+// deletes scheduled Backups past its keep, and reports its latest completed
 // Backup. It returns how long until the next scheduled run, or zero.
 func (r *ForgeReconciler) scheduleBackups(ctx context.Context, gitea *hyperv1.Forge) (time.Duration, error) {
 	if gitea.Spec.Backup == nil || gitea.Status.Backup == nil || gitea.Status.Backup.Bucket == "" {
@@ -217,36 +219,81 @@ func (r *ForgeReconciler) scheduleBackups(ctx context.Context, gitea *hyperv1.Fo
 		return 0, err
 	}
 	status := gitea.Status.Backup.DeepCopy()
-	if err := r.pruneBackups(ctx, gitea, backups); err != nil {
+	spec := gitea.Spec.Backup
+	regular := backupSeries{schedule: spec.Schedule, keep: spec.Keep, field: "spec.backup.schedule"}
+	requeue, valid, err := r.runSeries(ctx, gitea, backups, regular, &status.LastScheduleTime)
+	if err != nil {
 		return 0, err
 	}
-	latestCompleted(backups, status)
-
-	var requeue time.Duration
-	if spec := gitea.Spec.Backup.Schedule; spec != "" {
-		sched, err := parseSchedule(spec)
+	status.LastSuccessfulBackup, status.LastSuccessfulTime = latestCompleted(backups, false)
+	scheduled := []string{}
+	if spec.Schedule != "" {
+		scheduled = append(scheduled, "backups run on "+spec.Schedule)
+	}
+	if spec.Offsite != nil && status.Offsite != nil && status.Offsite.Bucket != "" {
+		offsite := backupSeries{
+			offsite: true, schedule: orDefault(spec.Offsite.Schedule, spec.Schedule),
+			keep: spec.Offsite.Keep, field: "spec.backup.offsite.schedule",
+		}
+		in, ok, err := r.runSeries(ctx, gitea, backups, offsite, &status.Offsite.LastScheduleTime)
 		if err != nil {
-			r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "InvalidSchedule",
-				"BackupSchedule", "spec.backup.schedule %q: %v", spec, err)
-			markGitea(gitea, conditionBackupScheduled, metav1.ConditionFalse, "InvalidSchedule", err.Error())
-			return 0, nil
+			return 0, err
 		}
-		now := r.now()
-		last := gitea.CreationTimestamp.Time
-		if status.LastScheduleTime != nil {
-			last = status.LastScheduleTime.Time
+		valid = valid && ok
+		requeue = minNonZero(requeue, in)
+		status.Offsite.LastSuccessfulBackup, status.Offsite.LastSuccessfulTime = latestCompleted(backups, true)
+		if offsite.schedule != "" {
+			scheduled = append(scheduled, "offsite backups on "+offsite.schedule)
 		}
-		if due := latestRun(sched, last, now); !due.IsZero() && !gitea.Spec.Backup.Suspend {
-			if err := r.createScheduledBackup(ctx, gitea, due); err != nil {
-				return 0, err
-			}
-			status.LastScheduleTime = &metav1.Time{Time: due}
-		}
-		requeue = max(sched.Next(now).Sub(now), time.Second)
-		markGitea(gitea, conditionBackupScheduled, metav1.ConditionTrue, "Scheduled", "backups run on "+spec)
+	}
+	if len(scheduled) > 0 && valid {
+		markGitea(gitea, conditionBackupScheduled, metav1.ConditionTrue, "Scheduled", strings.Join(scheduled, "; "))
 	}
 	gitea.Status.Backup = status
 	return requeue, nil
+}
+
+// backupSeries is one series of a forge's scheduled Backups.
+type backupSeries struct {
+	// offsite is set for the Backups written offsite.
+	offsite  bool
+	schedule string
+	keep     int32
+	// field is where schedule is set, for messages.
+	field string
+}
+
+// runSeries prunes series' Backups past its keep and creates the one due
+// since *last, recording it there. It returns how long until the next run,
+// or zero when the series has no schedule or an invalid one, and false for
+// an invalid one, which it reports.
+func (r *ForgeReconciler) runSeries(ctx context.Context, gitea *hyperv1.Forge, backups []hyperv1.Backup,
+	series backupSeries, last **metav1.Time) (time.Duration, bool, error) {
+	if err := r.pruneBackups(ctx, gitea, backups, series); err != nil {
+		return 0, true, err
+	}
+	if series.schedule == "" {
+		return 0, true, nil
+	}
+	sched, err := parseSchedule(series.schedule)
+	if err != nil {
+		r.Recorder.Eventf(gitea, nil, corev1.EventTypeWarning, "InvalidSchedule",
+			"BackupSchedule", "%s %q: %v", series.field, series.schedule, err)
+		markGitea(gitea, conditionBackupScheduled, metav1.ConditionFalse, "InvalidSchedule", series.field+": "+err.Error())
+		return 0, false, nil
+	}
+	now := r.now()
+	from := gitea.CreationTimestamp.Time
+	if *last != nil {
+		from = (*last).Time
+	}
+	if due := latestRun(sched, from, now); !due.IsZero() && !gitea.Spec.Backup.Suspend {
+		if err := r.createScheduledBackup(ctx, gitea, due, series.offsite); err != nil {
+			return 0, true, err
+		}
+		*last = &metav1.Time{Time: due}
+	}
+	return max(sched.Next(now).Sub(now), time.Second), true, nil
 }
 
 // latestRun returns the latest time sched was due after last and no later
@@ -265,19 +312,23 @@ func latestRun(sched cron.Schedule, last, now time.Time) time.Time {
 	return due
 }
 
-func (r *ForgeReconciler) createScheduledBackup(ctx context.Context, gitea *hyperv1.Forge, due time.Time) error {
+func (r *ForgeReconciler) createScheduledBackup(ctx context.Context, gitea *hyperv1.Forge, due time.Time, offsite bool) error {
+	name := gitea.Name + "-"
+	if offsite {
+		name += "offsite-"
+	}
 	backup := &hyperv1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
 			// Named for the run, so a retried reconcile finds it rather
 			// than creating another.
-			Name:      gitea.Name + "-" + due.UTC().Format("20060102-1504"),
+			Name:      name + due.UTC().Format("20060102-1504"),
 			Namespace: gitea.Namespace,
 			Labels: map[string]string{
 				backupInstanceLabel:  gitea.Name,
 				backupScheduledLabel: labelTrue,
 			},
 		},
-		Spec: hyperv1.BackupSpec{Instance: hyperv1.InstanceType{Name: gitea.Name}},
+		Spec: hyperv1.BackupSpec{Instance: hyperv1.InstanceType{Name: gitea.Name}, Offsite: offsite},
 	}
 	// Backups aren't owned by the Gitea: deleting the instance mustn't
 	// delete its backups.
@@ -316,15 +367,15 @@ func (r *ForgeReconciler) instanceBackups(ctx context.Context, gitea *hyperv1.Fo
 // keep-th newest completed scheduled one. Deleting a Backup deletes its
 // files. Backups still pending or running, and Backups created by hand, are
 // left alone.
-func (r *ForgeReconciler) pruneBackups(ctx context.Context, gitea *hyperv1.Forge, backups []hyperv1.Backup) error {
-	keep := int(gitea.Spec.Backup.Keep)
+func (r *ForgeReconciler) pruneBackups(ctx context.Context, gitea *hyperv1.Forge, backups []hyperv1.Backup, series backupSeries) error {
+	keep := int(series.keep)
 	if keep < 1 {
 		keep = 7
 	}
 	completed := 0
 	for i := range backups {
 		b := &backups[i]
-		if b.Labels[backupScheduledLabel] != labelTrue || !b.DeletionTimestamp.IsZero() {
+		if b.Labels[backupScheduledLabel] != labelTrue || b.Spec.Offsite != series.offsite || !b.DeletionTimestamp.IsZero() {
 			continue
 		}
 		switch b.Status.Phase {
@@ -344,19 +395,18 @@ func (r *ForgeReconciler) pruneBackups(ctx context.Context, gitea *hyperv1.Forge
 			return err
 		}
 		r.Recorder.Eventf(gitea, b, corev1.EventTypeNormal, "Deleting",
-			"BackupPrune", "Backup %s deleted: spec.backup.keep is %d", b.Name, keep)
+			"BackupPrune", "Backup %s deleted: keep is %d", b.Name, keep)
 	}
 	return nil
 }
 
-func latestCompleted(backups []hyperv1.Backup, status *hyperv1.GiteaBackupStatus) {
+func latestCompleted(backups []hyperv1.Backup, offsite bool) (string, *metav1.Time) {
 	for _, b := range backups {
-		if b.Status.Phase == hyperv1.BackupCompleted && b.DeletionTimestamp.IsZero() {
-			status.LastSuccessfulBackup = b.Name
-			status.LastSuccessfulTime = b.Status.CompletedAt
-			return
+		if b.Status.Phase == hyperv1.BackupCompleted && b.Spec.Offsite == offsite && b.DeletionTimestamp.IsZero() {
+			return b.Name, b.Status.CompletedAt
 		}
 	}
+	return "", nil
 }
 
 // minNonZero returns the shorter of two requeue delays, where zero means none.

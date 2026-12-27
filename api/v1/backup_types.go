@@ -21,6 +21,7 @@ import (
 )
 
 // BackupSpec names the instance to back up.
+// +kubebuilder:validation:XValidation:rule="(has(self.offsite) && self.offsite) == (has(oldSelf.offsite) && oldSelf.offsite)",message="offsite is immutable"
 type BackupSpec struct {
 	// instance is the Gitea to back up. It must be in the Backup's namespace
 	// and have spec.backup set.
@@ -29,6 +30,11 @@ type BackupSpec struct {
 	// +kubebuilder:validation:XValidation:rule="!has(self.connection)",message="Backups are managed inside the forge's pod, so need a Gitea the operator deploys"
 	// +kubebuilder:validation:XValidation:rule="has(self.name)",message="instance needs a name"
 	Instance InstanceType `json:"instance"`
+
+	// offsite writes the backup to the instance's offsite storage,
+	// spec.backup.offsite, instead of its backup bucket.
+	// +optional
+	Offsite bool `json:"offsite,omitempty"`
 }
 
 // BackupPhase is where a Backup is in its life.
