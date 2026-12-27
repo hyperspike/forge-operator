@@ -49,6 +49,7 @@ var _ = Describe("Forge MCP server", func() {
 		pod := mcpPod(g, nil, false)
 		c := pod.Spec.Containers[0]
 		Expect(c.Image).To(Equal(defaultMCPImage))
+		Expect(c.Command).To(Equal([]string{"/app/gitea-mcp"}), "the image has no ENTRYPOINT, only CMD")
 		Expect(c.Args).To(Equal([]string{"-transport", "http", "-host", "http://mcp-pod.default.svc", "-port", "8080"}))
 		Expect(c.Env).To(BeEmpty(), "the server holds no token; each request brings its own")
 		Expect(c.ReadinessProbe.HTTPGet.Path).To(Equal("/healthz"))

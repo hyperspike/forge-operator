@@ -7298,7 +7298,8 @@ spec:
                   image:
                     description: |-
                       image is the gitea-mcp image. Defaults to the release this operator
-                      version is tested with.
+                      version is tested with. The server is run as /app/gitea-mcp, where
+                      gitea-mcp's own images put it.
                     maxLength: 512
                     minLength: 1
                     type: string

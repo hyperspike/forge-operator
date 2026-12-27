@@ -660,7 +660,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled runs the server; disabling it deletes the server's objects. |  | Required: \{\} <br /> |
-| `image` _string_ | image is the gitea-mcp image. Defaults to the release this operator<br />version is tested with. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the gitea-mcp image. Defaults to the release this operator<br />version is tested with. The server is run as /app/gitea-mcp, where<br />gitea-mcp's own images put it. |  | MaxLength: 512 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `replicas` _integer_ | replicas is the number of server pods. The server keeps no state<br />between requests, so any pod can answer any request. Defaults to 1. |  | Maximum: 10 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the server's container. |  | Optional: \{\} <br /> |
 | `readOnly` _boolean_ | readOnly exposes only the tools that read. A write-capable server<br />lets a caller do nothing its token doesn't already allow, so this<br />limits what agents can do through the server, not what their tokens<br />can. |  | Optional: \{\} <br /> |
