@@ -92,6 +92,7 @@ var _ = Describe("Audit log", func() {
 		Entry("SchemaDrift", &auditFeedState{State: "SchemaDrift", Missing: []string{"user.is_admin"}},
 			metav1.ConditionFalse, "SchemaDrift"),
 		Entry("SlotLagging", &auditFeedState{State: "SlotLagging", LagBytes: 1 << 30}, metav1.ConditionFalse, "SlotLagging"),
+		Entry("Degraded without the access log", &auditFeedState{State: "Degraded"}, metav1.ConditionFalse, "Degraded"),
 		Entry("Pending on an error", &auditFeedState{State: "Error", Message: "connection refused"},
 			metav1.ConditionUnknown, "Pending"),
 	)
@@ -121,6 +122,59 @@ var _ = Describe("Audit log", func() {
 		sts.Spec.Template.Spec.Containers = []corev1.Container{{Name: Gitea}, {Name: anvilContainer}}
 		auditAnvil(forge("gitea/gitea:28.5.0-rootless", on), sts)
 		Expect(sts.Spec.Template.Spec.Containers[1].Env).To(BeEmpty(), "Gitea records its own")
+	})
+
+	It("sends a Forgejo's access log to anvil, beside the user's own", func() {
+		f := forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", &hyperv1.AuditSpec{Enabled: true})
+		sections := map[string]string{securitySection: "INSTALL_LOCK=true"}
+		auditAccessLogConfig(f, sections)
+		Expect(sections[accessLogSection]).To(ContainSubstring("RECONNECT_ON_MSG=true"))
+		Expect(sections[accessLogSection]).To(ContainSubstring("ADDR=/run/anvil/access.sock"))
+		Expect(sections[logSection]).To(ContainSubstring("ACCESS_LOG_TEMPLATE=" + accessLogTemplate))
+		Expect(sections[securitySection]).To(Equal("INSTALL_LOCK=true\nDISABLE_QUERY_AUTH_TOKEN=true"),
+			"no trusted proxies without a known range")
+
+		// spec.config's own access-log output keeps going.
+		mergeSettings(sections, []configSetting{{section: logSection, key: accessLogModeKey, value: "console"}})
+		auditAccessLogMode(f, sections)
+		Expect(sections[logSection]).To(ContainSubstring("LOGGER_ACCESS_MODE=console,anvil"))
+		auditAccessLogMode(f, sections)
+		Expect(sections[logSection]).To(ContainSubstring("LOGGER_ACCESS_MODE=console,anvil"), "idempotent")
+
+		Expect(ownedKey(f, accessLogSection, "ADDR")).NotTo(BeEmpty())
+		Expect(ownedKey(f, logSection, accessLogTplKey)).NotTo(BeEmpty())
+		Expect(ownedKey(f, securitySection, disableQueryToken)).NotTo(BeEmpty())
+		Expect(ownedKey(f, logSection, accessLogModeKey)).To(BeEmpty(), "merged, not owned")
+
+		f.Spec.Audit.TrustedProxyCIDR = "10.244.0.0/16"
+		sections = map[string]string{securitySection: "INSTALL_LOCK=true"}
+		auditAccessLogConfig(f, sections)
+		Expect(sections[securitySection]).To(ContainSubstring(
+			"REVERSE_PROXY_TRUSTED_PROXIES=10.244.0.0/16,127.0.0.0/8,::1/128\nREVERSE_PROXY_LIMIT=3"))
+		Expect(wafSecurityLeftover(sections[securitySection])).To(BeTrue(), "recognized as a leftover once audit is off")
+
+		// Off: a held config loses anvil's writer, its section and the template.
+		f.Spec.Audit.Enabled = false
+		auditAccessLogMode(f, sections)
+		Expect(sections).NotTo(HaveKey(accessLogSection))
+		Expect(sections).NotTo(HaveKey(logSection))
+		sections[logSection] = "LOGGER_ACCESS_MODE=console,anvil"
+		auditAccessLogMode(f, sections)
+		Expect(sections[logSection]).To(Equal("LOGGER_ACCESS_MODE=console"))
+	})
+
+	It("shares the access log's socket between the forge and anvil", func() {
+		f := forge("codeberg.org/forgejo/forgejo:17.0.5-rootless", on)
+		f.Spec.Audit = &hyperv1.AuditSpec{Enabled: true, CorrelationWindowSeconds: new(int32(8))}
+		spec := &corev1.PodSpec{Containers: []corev1.Container{{Name: Gitea}, {Name: anvilContainer}}}
+		auditAccessLogPod(f, spec)
+		Expect(spec.Volumes).To(ConsistOf(HaveField("Name", auditRunVolume)))
+		Expect(spec.Containers[0].VolumeMounts).To(ConsistOf(HaveField("MountPath", "/run/anvil")))
+		Expect(spec.Containers[1].VolumeMounts).To(ConsistOf(HaveField("MountPath", "/run/anvil")))
+		Expect(spec.Containers[1].Env).To(ContainElements(
+			corev1.EnvVar{Name: "ANVIL_AUDIT_ACCESS_LOG", Value: "/run/anvil/access.sock"},
+			corev1.EnvVar{Name: "ANVIL_AUDIT_CORRELATION_WINDOW", Value: "8s"},
+		))
 	})
 
 	It("rounds walKeepSize up to whole megabytes", func() {

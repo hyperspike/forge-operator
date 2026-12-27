@@ -109,6 +109,8 @@ func ownedKey(gitea *hyperv1.Forge, section, key string) string {
 		return fmt.Sprintf("spec.signing sets [%s] %s", section, key)
 	case auditEnabled(gitea) && section == auditSection && slices.Contains(auditOwnedKeys, key):
 		return fmt.Sprintf("spec.audit sets [%s] %s", section, key)
+	case auditAccessLogOwned(gitea, section, key):
+		return fmt.Sprintf("spec.audit sets [%s] %s for Forgejo's audit access log", section, key)
 	case gitea.Spec.Prometheus && section == "metrics" && (key == "ENABLED" || key == "TOKEN"):
 		// The ServiceMonitor scrapes without a token.
 		return fmt.Sprintf("spec.prometheus sets [metrics] %s", key)

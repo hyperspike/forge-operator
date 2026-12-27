@@ -176,6 +176,11 @@ type Schema struct {
 	// Forge names the forge in each event's metadata, e.g. "forgejo".
 	Forge  string
 	Tables []*Table
+	// Routes are the forge's requests that change audited rows, for the
+	// access log's correlation.
+	Routes []Route
+	// SignIn tells sign-ins in the access log; nil makes no sign-in events.
+	SignIn func(r *Request) SignInOutcome
 }
 
 // Table returns the named table, or nil.

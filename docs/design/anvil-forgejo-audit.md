@@ -1,6 +1,6 @@
 # Design: an audit log for Forgejo, derived by anvil
 
-Status: A (change feed) built · Phase 2 of the [software factory plan](software-factory.md)
+Status: A (change feed) and B (access log) built · Phase 2 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -236,7 +236,8 @@ spec:
     retentionDays: 30        # Gitea: [audit] RETENTION_DAYS; 0 keeps events forever. Forgejo: unused until stored retention (v2)
     pgaudit: true            # log non-forge roles' writes and DDL in Postgres
     walKeepSize: 2Gi         # Forgejo: max_slot_wal_keep_size cap
-    correlationWindow: 5s    # Forgejo
+    correlationWindowSeconds: 5  # Forgejo
+    trustedProxyCIDR: 10.244.0.0/16  # Forgejo; defaults to spec.waf.podCIDR
 ```
 
 `AuditReady` is a new condition, set through `markGitea` like the existing status helpers:
@@ -314,6 +315,16 @@ Each step is its own PR, and each one is useful on its own.
     - **Forgejo backend** (`anvil/backends/forgejo/audit.go`): the allowlist and the mapping. Every column of a published table is classified as `Keep`, `Hash`, `Secret` (never written, but a change makes an event) or `Ignore` (bookkeeping; a change only to these makes no event). `TestAuditSchema*`, run by `make check-forgejo`, fails when a Forgejo release adds a column that isn't classified. The integration test checks the classification against a database migrated by the Forgejo image.
     - **anvil's own writes:** `ResetAdmin`, `EnsureOAuth2Source` and `DeleteOAuth2Source` emit `pg_logical_emit_message(true, 'anvil', <operation>)` in their transaction, when the feed is on and the forge's role may call it. `EnsureAdmin` runs in an init container, before anvil's feed, and stays unattributed.
 - **B. Access log.** The `app.ini` writer (`RECONNECT_ON_MSG`, trusted proxies, `DISABLE_QUERY_AUTH_TOKEN`), the socket and parser, correlation, sign-in events, and the `Degraded` reason.
+  - **Built:**
+    - **Operator** (`internal/controller/gitea_audit_accesslog.go`): `[log] LOGGER_ACCESS_MODE` gains `anvil` beside the user's writers, and the operator owns `ACCESS_LOG_TEMPLATE`, `[log.anvil]` (`MODE=conn`, `PROTOCOL=unix`, `ADDR=/run/anvil/access.sock`, `RECONNECT_ON_MSG=true`, `FLAGS=none`) and `[security] DISABLE_QUERY_AUTH_TOKEN=true`. `REQUEST_ID_HEADERS=X-Request-ID` is a default spec.config can change. The socket sits on a memory `emptyDir` both containers mount.
+    - **Trusted proxies.** The operator can't discover the ingress controller's or Gateway's range portably (see `spec.waf.podCIDR`), so it trusts `spec.audit.trustedProxyCIDR`, defaulting to `spec.waf.podCIDR`, with loopback and `REVERSE_PROXY_LIMIT=3`. These are the lines the WAF's Deployment placement writes, which then already cover it. Without a range, forwarded headers stay off.
+    - **The template is not `%q`.** `Identity` and `RequestID` are `*string` in Forgejo's template data, and `printf "%q"` prints a pointer's address. `urlquery` prints the value, so fields are query-escaped and separated by spaces. A `Location` field was added, which the sign-in rules need, because a failed sign-in and a 2FA redirect both stay anonymous.
+    - **Sign-ins.** Rules in `backends/forgejo/audit_routes.go`. A success is attributed to the next signed-in request from the same address and user agent, since the sign-in request itself is anonymous. API 401s are left out: the log can't tell bad credentials from none.
+    - **Correlation** (`anvil/internal/audit/correlate.go`) follows the table above. A change to a user fits only that user's requests or a site admin's.
+    - **Delivery.** Held transactions are written in commit order, and the slot is confirmed only after them, so delivery stays at least once.
+    - **`actor_kind`.** The operator lists the forge's `bot: true` Users in the status ConfigMap's `bots` key, watching Users for it. anvil reads it with its status reports. That covers bots in other namespaces, which anvil's namespaced Role couldn't list.
+    - **`Degraded`.** `AuditReady` is False with `Degraded` after five minutes without a line. Probes make lines every few seconds, so silence means the forge can't reach the socket.
+    - **`correlationWindowSeconds`.** An integer, rather than a duration: kube-api-linter's `nodurations`.
 - **C. pgaudit.** The cluster-wide `ddl, role` level on both providers, then the optional write level. Before this, a separate PR drops `superuser` from the Zalando forge role.
 - **D. Gitea native.** `spec.audit` on Gitea 28 and later, the `Native` reason, and docs. This can ship in parallel with A, since it is small. Built for #899: `enabled` and `retentionDays` write `[audit] RECORD_OUTPUT=database` and `RETENTION_DAYS`, and `AuditReady` is `Native`, `Unsupported` (Gitea before 28, and Forgejo until A) or `UnknownVersion`. The other fields wait for A and C.
 - **E. Later.** Stored events and retention for Forgejo, then possibly the derived path for Gitea below 28 through the Gitea backend.

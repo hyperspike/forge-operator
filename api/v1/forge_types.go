@@ -1246,6 +1246,29 @@ type AuditSpec struct {
 	// Forgejo only: Postgres max_slot_wal_keep_size.
 	// +optional
 	WalKeepSize *resource.Quantity `json:"walKeepSize,omitempty"`
+
+	// correlationWindowSeconds is how long anvil holds each change while
+	// it waits for the access-log line of the request that made it, which
+	// the forge writes when the request finishes. A longer window
+	// attributes changes made by slow requests, and delays every event by
+	// as much. Defaults to 5. Forgejo only.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=60
+	// +optional
+	CorrelationWindowSeconds *int32 `json:"correlationWindowSeconds,omitempty"`
+
+	// trustedProxyCIDR is the range the forge's frontends (the ingress
+	// controller or Gateway, Anubis and the WAF) connect from, usually the
+	// cluster's pod CIDR, such as 10.244.0.0/16. Forgejo then takes the
+	// client's address from X-Forwarded-For sent from it, and the audit
+	// log records the client rather than the proxy. Defaults to
+	// spec.waf.podCIDR; without either, events record the proxy's address,
+	// since the operator can't discover the range portably and won't
+	// trust spoofable headers from anywhere. Forgejo only.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a CIDR"
+	// +optional
+	TrustedProxyCIDR string `json:"trustedProxyCIDR,omitempty"`
 }
 
 // ForgeAddressType is the kind of a ForgeAddress.

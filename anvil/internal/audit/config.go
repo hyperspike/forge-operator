@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Environment the operator sets on anvil when spec.audit is on for a
@@ -47,6 +48,11 @@ const (
 	// EnvStatusConfigMap names the ConfigMap anvil writes its status to,
 	// which the operator reads for the AuditReady condition.
 	EnvStatusConfigMap = "ANVIL_AUDIT_STATUS"
+	// EnvAccessLog is the Unix socket anvil listens on for the forge's
+	// access log; unset, events have no actor.
+	EnvAccessLog = "ANVIL_AUDIT_ACCESS_LOG"
+	// EnvWindow is spec.audit.correlationWindowSeconds, as a Go duration.
+	EnvWindow = "ANVIL_AUDIT_CORRELATION_WINDOW"
 )
 
 // Names of the replication slot and the publication.
@@ -75,7 +81,14 @@ type Config struct {
 	// StatusConfigMap is where anvil reports its status; empty reports
 	// nowhere.
 	StatusConfigMap string
+	// AccessLog is the access log's socket; empty runs no correlation.
+	AccessLog string
+	// Window is how long events wait for the request that made them.
+	Window time.Duration
 }
+
+// defaultWindow is spec.audit.correlationWindow's default.
+const defaultWindow = 5 * time.Second
 
 // Enabled reports whether the operator turned the change feed on.
 func Enabled() bool { return os.Getenv(EnvAudit) != "" }
@@ -94,6 +107,15 @@ func ConfigFromEnv() (Config, error) {
 		Slot:            SlotName,
 		Publication:     PublicationName,
 		StatusConfigMap: os.Getenv(EnvStatusConfigMap),
+		AccessLog:       os.Getenv(EnvAccessLog),
+		Window:          defaultWindow,
+	}
+	if v := os.Getenv(EnvWindow); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, fmt.Errorf("%s: %q isn't a positive duration", EnvWindow, v)
+		}
+		c.Window = d
 	}
 	c.Failover, _ = strconv.ParseBool(os.Getenv(EnvFailover))
 	if v := os.Getenv(EnvWALKeep); v != "" {

@@ -159,9 +159,12 @@ func TestAuditChangeFeed(t *testing.T) {
 	}
 	sink := &collect{}
 	reporter := &memReporter{}
+	schema := auditSchema()
+	correlator := &audit.Correlator{Forge: schema.Forge, Window: time.Second, Routes: schema.Routes, SignIn: schema.SignIn}
 	start := func() context.CancelFunc {
 		fctx, cancel := context.WithCancel(ctx)
-		f := &audit.Feed{Schema: auditSchema(), Config: cfg, Sink: sink, Reporter: reporter, Log: testr.New(t)}
+		f := &audit.Feed{Schema: schema, Config: cfg, Sink: sink, Reporter: reporter, Correlator: correlator,
+			Log: testr.New(t)}
 		done := make(chan struct{})
 		go func() { _ = f.Start(fctx); close(done) }()
 		deadline := time.Now().Add(60 * time.Second)
@@ -211,17 +214,26 @@ func TestAuditChangeFeed(t *testing.T) {
 		t.Errorf("login source: %+v", src)
 	}
 
-	// Someone else's writes: a token, a promotion.
+	// Someone else's writes: a token made through the API, whose request
+	// the access log reports as it finishes, and a promotion that no
+	// request explains.
 	admin := account(ctx, t, "lower_name = ?", adminName)
+	started := time.Now()
 	tok := addToken(t, owner, admin.ID, "agent", "write:repository")
+	correlator.Add(audit.Request{Start: started, Arrived: time.Now(), IP: "203.0.113.9", User: adminName,
+		Method: "POST", Path: "/api/v1/users/" + adminName + "/tokens", Status: 201, RequestID: "req-1"})
 	added := sink.wait(t, "user:accesstoken:add", "agent")
-	if added.Metadata["token_last_eight"] != tok.TokenLastEight || added.Metadata[audit.MetaAttribution] != audit.AttributionNone {
+	if added.Metadata["token_last_eight"] != tok.TokenLastEight || added.Metadata[audit.MetaAttribution] != audit.AttributionExact ||
+		added.Actor.Name != adminName || added.Actor.ID != admin.ID || added.IPAddress != "203.0.113.9" ||
+		added.Origin != audit.OriginAPI || added.Metadata[audit.MetaRequestID] != "req-1" {
 		t.Errorf("token: %+v", added)
 	}
 	if _, err := owner.Exec(ctx, `UPDATE "user" SET is_restricted = true WHERE id = $1`, admin.ID); err != nil {
 		t.Fatal(err)
 	}
-	sink.wait(t, "user:status:restricted", adminName)
+	if ev := sink.wait(t, "user:status:restricted", adminName); ev.Metadata[audit.MetaAttribution] != audit.AttributionNone {
+		t.Errorf("unexplained change: %+v", ev)
+	}
 
 	// Down: changes wait in the slot.
 	stop()
