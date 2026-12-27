@@ -84,6 +84,16 @@ A `Gitea` carries its `Forge`'s conditions, and one of its own:
 | `OrgNotFound` | `Runner`: the `Org` doesn't exist. |
 | `SyncFailed` | The last attempt failed; the message has the forge's error. Retried with backoff. |
 
+## HaganeRunnerScaleSet
+
+| Reason | Meaning |
+|--------|---------|
+| `Synced` (True) | Following Hagane's demand for the scale set's labels. |
+| `CredentialsUnavailable` | The token's Secret, or the CA's, can't be read. Retried when it changes. |
+| `HaganeRefused` | Hagane answered 401, 403 or 404: the token can't manage the org's runners, or the org doesn't exist. |
+| `RunnerPodsNotStarting` | Runner pods didn't start within `idleTimeoutMinutes` and were replaced. |
+| `SyncFailed` | The last attempt failed; the message has the error. Retried with backoff. |
+
 ## Org
 
 | Condition | Reason | Meaning |

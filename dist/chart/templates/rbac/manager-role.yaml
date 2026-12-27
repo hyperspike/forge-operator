@@ -101,6 +101,7 @@ rules:
   - forgeagents.hyperspike.io
   - forges.hyperspike.io
   - gitea.hyperspike.io
+  - haganerunnerscalesets.hyperspike.io
   - haganes.hyperspike.io
   - migraterepoes.hyperspike.io
   - nodesets.gitdb.hyperspike.io
@@ -282,6 +283,7 @@ rules:
   - forgeagents/finalizers
   - forges/finalizers
   - gitea/finalizers
+  - haganerunnerscalesets/finalizers
   - haganes/finalizers
   - migraterepoes/finalizers
   - oauthapps/finalizers
@@ -301,6 +303,7 @@ rules:
   - forgeagents/status
   - forges/status
   - gitea/status
+  - haganerunnerscalesets/status
   - haganes/status
   - migraterepoes/status
   - oauthapps/status
@@ -319,6 +322,7 @@ rules:
   resources:
   - forgeagents
   - gitea
+  - haganerunnerscalesets
   verbs:
   - get
   - list

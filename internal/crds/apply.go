@@ -26,7 +26,7 @@ import (
 // checks it does.
 //
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=create
-// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;patch,resourceNames=auths.hyperspike.io;backups.hyperspike.io;forgeagents.hyperspike.io;forges.hyperspike.io;gitea.hyperspike.io;haganes.hyperspike.io;migraterepoes.hyperspike.io;nodesets.gitdb.hyperspike.io;oauthapps.hyperspike.io;orgs.hyperspike.io;repoes.hyperspike.io;runners.hyperspike.io;users.hyperspike.io;woodpeckeragents.hyperspike.io;woodpeckers.hyperspike.io
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;patch,resourceNames=auths.hyperspike.io;backups.hyperspike.io;forgeagents.hyperspike.io;forges.hyperspike.io;gitea.hyperspike.io;haganerunnerscalesets.hyperspike.io;haganes.hyperspike.io;migraterepoes.hyperspike.io;nodesets.gitdb.hyperspike.io;oauthapps.hyperspike.io;orgs.hyperspike.io;repoes.hyperspike.io;runners.hyperspike.io;users.hyperspike.io;woodpeckeragents.hyperspike.io;woodpeckers.hyperspike.io
 
 // VersionAnnotation records the operator release that last applied a CRD.
 const VersionAnnotation = "hyperspike.io/operator-version"

@@ -346,6 +346,8 @@ func main() {
 			Recorder: mgr.GetEventRecorder("gitea-migraterepo-controller")}},
 		namedController{"Hagane", &controller.HaganeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr)}},
+		namedController{"HaganeRunnerScaleSet", &controller.HaganeRunnerScaleSetReconciler{Client: mgr.GetClient(),
+			Scheme: mgr.GetScheme(), Recorder: mgr.GetEventRecorder("gitea-hagane-runner-scale-set-controller")}},
 	)
 	if err := (&controller.ForgeAgentReconciler{
 		Client:     mgr.GetClient(),

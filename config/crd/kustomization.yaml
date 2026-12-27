@@ -16,6 +16,7 @@ resources:
 - bases/hyperspike.io_woodpeckers.yaml
 - bases/hyperspike.io_woodpeckeragents.yaml
 - bases/hyperspike.io_haganes.yaml
+- bases/hyperspike.io_haganerunnerscalesets.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

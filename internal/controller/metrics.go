@@ -171,6 +171,9 @@ func (c *StatusCollector) Collect(ch chan<- prometheus.Metric) {
 	collectReady(ctx, c.Reader, ch, "WoodpeckerAgent", &hyperv1.WoodpeckerAgentList{},
 		func(l *hyperv1.WoodpeckerAgentList) []hyperv1.WoodpeckerAgent { return l.Items },
 		func(o *hyperv1.WoodpeckerAgent) []metav1.Condition { return o.Status.Conditions })
+	collectReady(ctx, c.Reader, ch, "HaganeRunnerScaleSet", &hyperv1.HaganeRunnerScaleSetList{},
+		func(l *hyperv1.HaganeRunnerScaleSetList) []hyperv1.HaganeRunnerScaleSet { return l.Items },
+		func(o *hyperv1.HaganeRunnerScaleSet) []metav1.Condition { return o.Status.Conditions })
 }
 
 // collectReady reports the Ready condition of every resource of one kind.

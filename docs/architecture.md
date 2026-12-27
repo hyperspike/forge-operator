@@ -21,6 +21,10 @@ operator. It has one controller per kind:
   Gitea's CloudNativePG cluster, and the server's Deployment, Service and
   Ingress. The **WoodpeckerAgent** controller runs its agents, or agents
   for a server elsewhere.
+- The **HaganeRunnerScaleSet** controller runs one-job runner pods for a
+  Hagane org, which the operator doesn't deploy: it polls Hagane's demand
+  for the scale set's labels and has Hagane make each pod's runner just in
+  time.
 - The **Backup** controller picks a `Backup`'s destination and deletes the
   files of deleted ones.
 

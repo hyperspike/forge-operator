@@ -12,4 +12,5 @@ resources:
 - v1_backup.yaml
 - woodpecker.yaml
 - hagane.yaml
+- hagane-runner-scale-set.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

@@ -15,7 +15,8 @@ together; on a cluster, `kubectl explain forge.spec` shows the same text.
 
 Package v1 contains the hyperspike.io/v1 API: Gitea and Forgejo instances,
 their backups, the users, orgs, repositories, runners and login sources
-in them, and Woodpecker CI servers and agents for them.
+in them, Woodpecker CI servers and agents for them, and Actions runners
+for Hagane.
 
 ### Resource Types
 - [Auth](#auth)
@@ -24,6 +25,7 @@ in them, and Woodpecker CI servers and agents for them.
 - [ForgeAgent](#forgeagent)
 - [Gitea](#gitea)
 - [Hagane](#hagane)
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
 - [MigrateRepo](#migraterepo)
 - [OAuthApp](#oauthapp)
 - [Org](#org)
@@ -1160,7 +1162,8 @@ _Appears in:_
 
 
 
-Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and Valkey.
+Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
+asked for, Valkey.
 
 
 
@@ -1264,7 +1267,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `version` _string_ | version is the gitdb release, the tag of each gitdb image. |  | MaxLength: 128 <br />MinLength: 1 <br />Pattern: `^[0-9A-Za-z][0-9A-Za-z.+_-]*$` <br />Required: \{\} <br /> |
 | `registry` _string_ | registry the gitdb images are pulled from, as<br /><registry>/gitdb-<component>:<version>. Defaults to<br />ghcr.io/hyperspike. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
-| `replicas` _integer_ | replicas is the number of gitdb nodes, each with its own volume.<br />Defaults to 3; 1 runs gitdb on one node, without replicas. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of gitdb nodes, each with its own volume.<br />1 runs gitdb on one node, without replicas. Unset, a new install is<br />one pod (status.topology Pod) with its one node in Hagane's pod, and<br />an install that is a cell has 3. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `routers` _integer_ | routers is the number of gitdb routers. Defaults to 2. |  | Maximum: 32 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage of each node. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node. |  | Optional: \{\} <br /> |
@@ -1393,6 +1396,95 @@ _Appears in:_
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of distribution's pods. |  | Optional: \{\} <br /> |
 
 
+#### HaganeRunnerClass
+
+_Underlying type:_ _string_
+
+HaganeRunnerClass is the class of a Hagane runner.
+
+_Validation:_
+- Enum: [Standard Agent]
+
+_Appears in:_
+- [HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)
+
+| Field | Description |
+| --- | --- |
+| `Standard` | HaganeRunnerStandard runners take people's runs.<br /> |
+| `Agent` | HaganeRunnerAgent runners take only bots' and agents' runs, under<br />Hagane's trusted-workflow policy.<br /> |
+
+
+#### HaganeRunnerScaleSet
+
+
+
+HaganeRunnerScaleSet runs one-job Actions runner pods for a Hagane org
+or repository, as many as Hagane has jobs queued for its labels, each
+made just in time with its own credential.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `hyperspike.io/v1` | | |
+| `kind` _string_ | `HaganeRunnerScaleSet` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)_ | spec is the desired state of the HaganeRunnerScaleSet. |  | Required: \{\} <br /> |
+| `status` _[HaganeRunnerScaleSetStatus](#haganerunnerscalesetstatus)_ | status is the observed state of the HaganeRunnerScaleSet. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRunnerScaleSetSpec
+
+
+
+HaganeRunnerScaleSetSpec is the desired state of a HaganeRunnerScaleSet.
+
+
+
+_Appears in:_
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `url` _string_ | url of the Hagane instance, as both the operator and the runner pods<br />reach it, such as https://hagane.example.com. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
+| `credentialsSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | credentialsSecretRef is the key of a Secret, in the scale set's<br />namespace, holding a Hagane token that may manage the org's (or the<br />repository's) runners: a bot's token with the scope org:runners (or<br />repo:runners). The operator reads it on each poll, so a rotated<br />token is used at once. The runner pods never see it. |  | Required: \{\} <br /> |
+| `caSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecretRef is the key of a Secret, in the scale set's namespace,<br />holding the PEM CA certificates that signed Hagane's certificate,<br />when they aren't publicly trusted. The operator and the runner pods<br />trust them on top of the public CAs. |  | Optional: \{\} <br /> |
+| `org` _string_ | org is the Hagane org whose jobs the runners take: those of every<br />repository in it, or of repository alone when that is set. |  | MaxLength: 100 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `repository` _string_ | repository limits the runners to one repository of the org; they<br />are registered as the repository's own. |  | MaxLength: 100 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `class` _[HaganeRunnerClass](#haganerunnerclass)_ | class of the runners: Standard runners take people's runs; Agent<br />runners take only bots' and agents' runs. Defaults to Standard. | Standard | Enum: [Standard Agent] <br />Optional: \{\} <br /> |
+| `labels` _string array_ | labels the runners carry, as forgejo-runner takes them: a name, or<br />name:docker://image to run that label's jobs in a container of the<br />image, such as ubuntu-latest:docker://node:24-bookworm. A job runs<br />on these runners when every label of its runs-on is among them. |  | MaxItems: 64 <br />MinItems: 1 <br />items:MaxLength: 1024 <br />items:MinLength: 1 <br />Required: \{\} <br /> |
+| `minRunners` _integer_ | minRunners keeps this many runners started and waiting for a job,<br />so a job doesn't wait for a pod to start. Defaults to 0. |  | Maximum: 100 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `maxRunners` _integer_ | maxRunners caps the runner pods the scale set has at once, busy or<br />not. Defaults to 10. |  | Maximum: 1000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `pollIntervalSeconds` _integer_ | pollIntervalSeconds is how often the operator reads Hagane's demand<br />for the scale set's labels. Defaults to 15. |  | Maximum: 600 <br />Minimum: 5 <br />Optional: \{\} <br /> |
+| `idleTimeoutMinutes` _integer_ | idleTimeoutMinutes is how long a runner pod may wait without a job<br />before the operator removes it, when the demand no longer needs it,<br />and how long it may take to start before the operator replaces it.<br />Defaults to 5. |  | Maximum: 1440 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `dockerInDocker` _boolean_ | dockerInDocker runs a privileged Docker daemon beside each runner, as<br />a native sidecar, for the jobs' containers. Without it, the pod<br />template must give the runner a Docker host, or its labels must run<br />jobs on the runner's own host (name:host). Defaults to true. |  | Optional: \{\} <br /> |
+| `template` _[PodTemplateSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#podtemplatespec-v1-core)_ | template is the runner pods' template: node selectors, tolerations,<br />resources and the like. A container named runner is the runner (the<br />operator sets its command, and its image when it has none); the<br />operator adds its own volumes, environment and the Docker daemon. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRunnerScaleSetStatus
+
+
+
+HaganeRunnerScaleSetStatus is the observed state of a HaganeRunnerScaleSet.
+
+
+
+_Appears in:_
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the generation the status was computed for. |  | Optional: \{\} <br /> |
+| `queuedJobs` _integer_ | queuedJobs is the number of jobs Hagane has queued that these runners<br />could take now, as of the last poll. |  | Optional: \{\} <br /> |
+| `heldJobs` _integer_ | heldJobs is the number of queued jobs these runners could take but<br />that wait on their concurrency group or a deployment's approval. |  | Optional: \{\} <br /> |
+| `runningJobs` _integer_ | runningJobs is the number of jobs running that these runners could<br />take, on any runner. |  | Optional: \{\} <br /> |
+| `activeRunners` _integer_ | activeRunners is the number of the scale set's runner pods running a<br />job. |  | Optional: \{\} <br /> |
+| `idleRunners` _integer_ | idleRunners is the number of the scale set's runner pods starting or<br />waiting for a job. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the scale set's state. "Ready" is True while the<br />operator follows Hagane's demand, and False, with a reason, when it<br />can't read its credentials or Hagane refuses it, or when runner pods<br />didn't start within idleTimeoutMinutes (RunnerPodsNotStarting). |  | Optional: \{\} <br /> |
+
+
 #### HaganeSearchSpec
 
 
@@ -1433,7 +1525,8 @@ _Appears in:_
 
 
 HaganeSpec is the desired state of a Hagane install: Hagane, the gitdb
-it keeps its repositories in, their Postgres cluster and Valkey.
+it keeps its repositories in, their Postgres cluster and, when asked
+for, Valkey.
 
 
 
@@ -1452,6 +1545,7 @@ _Appears in:_
 | `certIssuerType` _string_ | certIssuerType is ClusterIssuer or Issuer, the kind of certIssuer.<br />Defaults to ClusterIssuer. |  | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
 | `postgres` _[HaganePostgresSpec](#haganepostgresspec)_ | postgres is the CloudNativePG Cluster <name>-db that holds Hagane's<br />databases (hagane, hagane_signals) and gitdb's. |  | Optional: \{\} <br /> |
 | `gitdb` _[HaganeGitdbSpec](#haganegitdbspec)_ | gitdb is the git storage Hagane keeps its repositories in: a NodeSet<br />that a gitdb-operator of this install runs, and gitdb's routers and<br />reconcilers. |  | Required: \{\} <br /> |
+| `valkey` _[HaganeValkeySpec](#haganevalkeyspec)_ | valkey is a Valkey <name>-valkey for Hagane, standalone with AOF,<br />run through valkey-operator when set: rate-limit buckets every<br />replica shares, the results cache, and sign-ins during a maintenance<br />window. Without it, each replica keeps its own buckets and nobody<br />new can sign in while Hagane is read-only. Removing it deletes the<br />Valkey. |  | Optional: \{\} <br /> |
 | `secrets` _[HaganeSecretsSpec](#haganesecretsspec)_ | secrets is where Hagane seals secrets (Actions secrets, tokens it<br />keeps, signing keys). |  | Optional: \{\} <br /> |
 | `blobs` _[HaganeBlobsSpec](#haganeblobsspec)_ | blobs is the object store for attachments, LFS, releases, packages<br />and Actions artifacts. Unset, they are kept on a volume of<br />storage.size, which only one replica can use. |  | Optional: \{\} <br /> |
 | `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is the volume for blobs when blobs is unset. |  | Optional: \{\} <br /> |
@@ -1491,6 +1585,7 @@ _Appears in:_
 | `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 | `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `gitdbVersion` _string_ | gitdbVersion is the gitdb release its nodes run. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `topology` _string_ | topology is the install's shape. Pod is one pod running Hagane and<br />gitdb's node, router and reconciler, with no gitdb-operator; a new<br />install is one while replicas, gitdb.replicas and gitdb.routers are<br />at most 1 and search and the registry are off. Cell is everything<br />else, and an install from before topology. It is decided once. |  | Enum: [Pod Cell] <br />Optional: \{\} <br /> |
 | `upgrade` _[HaganeUpgradeStatus](#haganeupgradestatus)_ | upgrade is the upgrade under way, or the last one blocked; empty<br />when the running release is the one asked for. |  | Optional: \{\} <br /> |
 | `enterprise` _string_ | enterprise is the slug of the enterprise the operator made, or found. |  | Optional: \{\} <br /> |
 | `identityProviders` _[HaganeIdentityProviderStatus](#haganeidentityproviderstatus) array_ | identityProviders are the providers the operator has applied. |  | Optional: \{\} <br /> |
@@ -1559,6 +1654,19 @@ _Appears in:_
 | `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | startedAt is when the upgrade to this target started. |  | Optional: \{\} <br /> |
 | `maintenanceOn` _boolean_ | maintenanceOn says the upgrade turned a maintenance window on, which<br />it turns off at the end (or when the upgrade is abandoned). |  | Optional: \{\} <br /> |
 | `results` _[HaganeCheckResult](#haganecheckresult) array_ | results are the check's, the ones that warned or blocked first. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+
+
+#### HaganeValkeySpec
+
+
+
+HaganeValkeySpec is Hagane's Valkey. It has no settings yet.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
 
 
 #### IndexerSpec
