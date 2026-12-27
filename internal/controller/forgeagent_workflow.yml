@@ -1,0 +1,118 @@
+# Written by forge-operator for a ForgeAgent; changes are set back.
+# The operator starts it with the repository and issue as inputs. Every
+# setting comes from the home repository's Actions variables and the bot's
+# token from its BOT_TOKEN secret: nothing here comes from the ForgeAgent's
+# spec, and the issue's text never reaches a command line.
+name: forgeagent
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: The repository, as owner/name
+        required: true
+      issue:
+        description: The issue number
+        required: true
+
+jobs:
+  agent:
+    runs-on: ${{ vars.AGENT_LABEL }}
+    env:
+      FORGE: ${{ vars.FORGE }}
+      BOT: ${{ vars.BOT }}
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      AGENT_ORG: ${{ vars.AGENT_ORG }}
+      AGENT_REPOS: ${{ vars.AGENT_REPOS }}
+      AGENT_COMMAND: ${{ vars.AGENT_COMMAND }}
+      AGENT_PROMPT: ${{ vars.AGENT_PROMPT }}
+      INPUT_REPO: ${{ github.event.inputs.repo }}
+      INPUT_ISSUE: ${{ github.event.inputs.issue }}
+    steps:
+    - name: Work on the issue
+      shell: bash
+      run: |
+        set -euo pipefail
+        FORGE=${FORGE%/}
+        api() { curl -fsS -m 60 -H "Authorization: token $BOT_TOKEN" -H 'Content-Type: application/json' "$@"; }
+        # mcp TOOL ARGS calls a tool on the forge's MCP server and prints
+        # the text it answers with. The server answers in JSON, or in one
+        # server-sent event that carries it.
+        mcp() {
+          local out
+          out=$(jq -n --arg name "$1" --argjson args "$2" \
+                  '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $name, arguments: $args}}' |
+                curl -fsS -m 120 -H "Authorization: Bearer $BOT_TOKEN" -H 'Content-Type: application/json' \
+                     -H 'Accept: application/json, text/event-stream' "$FORGE_MCP_URL" -d @-)
+          if grep -q '^data: ' <<<"$out"; then out=$(sed -n 's/^data: //p' <<<"$out" | tail -n 1); fi
+          if [ "$(jq -r '.error != null or .result.isError == true' <<<"$out")" = true ]; then
+            echo "MCP $1 failed: $out" >&2
+            return 1
+          fi
+          jq -r '.result.content[0].text' <<<"$out"
+        }
+
+        # The inputs come from the operator, but anyone who can write to
+        # this repository can start the workflow too.
+        case " $AGENT_REPOS " in *" $INPUT_REPO "*) ;; *) echo "$INPUT_REPO isn't one of the agent's repositories"; exit 1;; esac
+        [[ $INPUT_ISSUE =~ ^[0-9]+$ ]] || { echo "the issue must be a number"; exit 1; }
+        repo=$INPUT_REPO issue=$INPUT_ISSUE
+        owner=${repo%%/*} name=${repo##*/}
+        fork="$AGENT_ORG/$owner-$name" branch="agent-issue-$issue"
+        echo "working on $repo#$issue in $fork, branch $branch"
+
+        # The issue goes to the agent as a file, never into a command line.
+        work=$(mktemp -d)
+        export AGENT_ISSUE_FILE="$work/issue.md"
+        if [ -n "${FORGE_MCP_URL:-}" ]; then
+          via="the forge's MCP server"
+          mcp issue_read "$(jq -n --arg o "$owner" --arg r "$name" --argjson n "$issue" \
+                '{method: "get", owner: $o, repo: $r, issue_number: $n}')" > "$work/issue.json"
+        else
+          via="the forge's API"
+          api "$FORGE/api/v1/repos/$repo/issues/$issue" > "$work/issue.json"
+        fi
+        jq -r '"# " + .title + "\n\n" + (.body // "")' "$work/issue.json" > "$AGENT_ISSUE_FILE"
+        title=$(jq -r .title "$work/issue.json")
+
+        authed="${FORGE%%://*}://$BOT:$BOT_TOKEN@${FORGE#*://}"
+        git clone -q "$authed/$repo.git" "$work/repo"
+        cd "$work/repo"
+        git remote set-url origin "$FORGE/$repo.git"   # no token in .git/config
+        git config user.name "$BOT"
+        git config user.email "$BOT@noreply.invalid"
+        default=$(git rev-parse --abbrev-ref HEAD)
+        git checkout -q -b "$branch"
+        base=$(git rev-parse HEAD)
+
+        # The command, from a JSON array, so an argument can hold any
+        # character; the prompt is its last argument.
+        readarray -d '' -t cmd < <(jq -j '.[] | . + "\u0000"' <<<"$AGENT_COMMAND")
+        AGENT_REPO=$repo AGENT_ISSUE=$issue FORGE_URL=$FORGE FORGE_TOKEN=$BOT_TOKEN \
+          env -u BOT_TOKEN "${cmd[@]}" "$AGENT_PROMPT"
+
+        if [ -n "$(git status --porcelain)" ]; then
+          git add -A
+          git commit -q -m "Resolve #$issue"
+        fi
+        [ "$(git rev-list --count "$base..HEAD")" -gt 0 ] || { echo "the agent made no change"; exit 1; }
+        git push -q --force "$authed/$fork.git" "HEAD:refs/heads/$branch"
+
+        head="$AGENT_ORG:$branch"
+        open=$(api "$FORGE/api/v1/repos/$repo/pulls?state=open&limit=50" |
+               jq --arg fork "$fork" --arg branch "$branch" \
+                  '[.[] | select(.head.repo.full_name == $fork and .head.ref == $branch)] | length')
+        if [ "$open" -gt 0 ]; then
+          echo "a pull request from $head is already open; it has the new commits"
+          exit 0
+        fi
+        body="Closes #$issue. Written by an AI agent, and opened through $via."
+        if [ -n "${FORGE_MCP_URL:-}" ]; then
+          mcp pull_request_write "$(jq -n --arg o "$owner" --arg r "$name" --arg head "$head" --arg base "$default" \
+                --arg title "$title" --arg body "$body" \
+                '{method: "create", owner: $o, repo: $r, head: $head, base: $base, title: $title, body: $body}')" |
+            jq -r '.html_url // .'
+        else
+          jq -n --arg head "$head" --arg base "$default" --arg title "$title" --arg body "$body" \
+                '{head: $head, base: $base, title: $title, body: $body}' |
+            api -X POST "$FORGE/api/v1/repos/$repo/pulls" -d @- | jq -r .html_url
+        fi

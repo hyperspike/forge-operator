@@ -21,6 +21,7 @@ in them, and Woodpecker CI servers and agents for them.
 - [Auth](#auth)
 - [Backup](#backup)
 - [Forge](#forge)
+- [ForgeAgent](#forgeagent)
 - [Gitea](#gitea)
 - [MigrateRepo](#migraterepo)
 - [OAuthApp](#oauthapp)
@@ -168,6 +169,42 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | name of the variable in the forge. Letters, digits and underscores,<br />not starting with a digit, GITEA_ or GITHUB_. |  | MaxLength: 255 <br />MinLength: 1 <br />Pattern: `^[a-zA-Z_][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
 | `value` _string_ | value of the variable. The forge doesn't accept an empty one. |  | MaxLength: 65536 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### AllowedRepos
+
+
+
+AllowedRepos says which namespaces' Repos may opt in to a ForgeAgent.
+
+
+
+_Appears in:_
+- [ForgeAgentSpec](#forgeagentspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `from` _[AllowedReposFrom](#allowedreposfrom)_ | from is Same (the ForgeAgent's namespace), All or Selector. Defaults<br />to Same. | Same | Enum: [Same All Selector] <br />Optional: \{\} <br /> |
+| `namespaceSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#labelselector-v1-meta)_ | namespaceSelector selects the namespaces whose Repos may opt in,<br />when from is Selector. |  | Optional: \{\} <br /> |
+
+
+#### AllowedReposFrom
+
+_Underlying type:_ _string_
+
+AllowedReposFrom is where Repos may opt in to a ForgeAgent from.
+
+_Validation:_
+- Enum: [Same All Selector]
+
+_Appears in:_
+- [AllowedRepos](#allowedrepos)
+
+| Field | Description |
+| --- | --- |
+| `Same` | AllowedReposSame admits Repos in the ForgeAgent's namespace.<br /> |
+| `All` | AllowedReposAll admits Repos in every namespace.<br /> |
+| `Selector` | AllowedReposSelector admits Repos in the namespaces namespaceSelector<br />selects.<br /> |
 
 
 #### AnubisPolicySource
@@ -643,6 +680,132 @@ _Appears in:_
 | `Hostname` | ForgeAddressHostname is a DNS name, such as an AWS load balancer's.<br /> |
 
 
+#### ForgeAgent
+
+
+
+ForgeAgent is a standing AI agent. Issues labelled with one of its
+triggers, in repositories that opt in through Repo.spec.agents, are
+worked on by its command in a job on its agent Runner, which pushes to
+the agent's fork and opens a pull request as its bot.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `hyperspike.io/v1` | | |
+| `kind` _string_ | `ForgeAgent` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[ForgeAgentSpec](#forgeagentspec)_ | spec is the desired state of the ForgeAgent. |  | Required: \{\} <br /> |
+| `status` _[ForgeAgentStatus](#forgeagentstatus)_ | status is the observed state of the ForgeAgent. |  | Optional: \{\} <br /> |
+
+
+#### ForgeAgentRef
+
+
+
+ForgeAgentRef refers to a ForgeAgent.
+
+
+
+_Appears in:_
+- [RepoSpec](#repospec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the ForgeAgent. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `namespace` _string_ | namespace of the ForgeAgent. Defaults to the Repo's namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+
+
+#### ForgeAgentRepoStatus
+
+
+
+ForgeAgentRepoStatus is a Repo that lists the agent in spec.agents.
+
+
+
+_Appears in:_
+- [ForgeAgentStatus](#forgeagentstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `namespace` _string_ | namespace of the Repo. |  | MaxLength: 63 <br />Required: \{\} <br /> |
+| `name` _string_ | name of the Repo. |  | MaxLength: 253 <br />Required: \{\} <br /> |
+| `repository` _string_ | repository is the forge's owner/name of the repository. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `fork` _string_ | fork is the agent's fork of the repository, as owner/name. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `webhookID` _integer_ | webhookID is the repository webhook that tells the operator when an<br />issue is labelled, when the operator's webhook server is on. |  | Optional: \{\} <br /> |
+| `reason` _string_ | reason is Admitted, or why the agent doesn't serve the Repo:<br />AgentNotAllowed, AgentOnOtherForge, RepoNotReady, ForkNameTaken, or<br />ForkHasOpenPRs for a Repo that no longer opts in whose fork is kept<br />for its open pull requests. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `message` _string_ | message says more about reason. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+
+
+#### ForgeAgentSpec
+
+
+
+ForgeAgentSpec is a standing AI agent: the bot it acts as, the Org and
+Runner it runs in, the command it runs, and the issue labels that start
+it.
+
+
+
+_Appears in:_
+- [ForgeAgent](#forgeagent)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `orgRef` _[LocalRef](#localref)_ | orgRef is the agent's Org, in the ForgeAgent's namespace. It holds<br />the home repository, where the agent's jobs run, and a fork of each<br />repository the agent works on. Give each agent an Org of its own:<br />two agents sharing one share each fork, and every Actions secret of<br />the Org reaches the agent's jobs. |  | Required: \{\} <br /> |
+| `userRef` _[LocalRef](#localref)_ | userRef is the bot the agent acts as: a User with bot: true, in the<br />ForgeAgent's namespace. The operator gives it read access to each<br />repository that opts in, and write access to its fork. |  | Required: \{\} <br /> |
+| `token` _string_ | token names one of the User's tokens (spec.tokens[].name). The<br />agent's jobs read issues, push and open pull requests with it, so it<br />needs write:repository and read:issue, and it must not be limited to<br />repositories, since the forks are created after it. |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `runnerRef` _[LocalRef](#localref)_ | runnerRef is the Runner the agent's jobs run on, in the ForgeAgent's<br />namespace: one with spec.agent, registered to orgRef's Org. |  | Required: \{\} <br /> |
+| `label` _string_ | label is the runner label the agent's job runs on: letters, digits,<br />'.', '_' and '-'. Defaults to the name of the Runner's first label. |  | MaxLength: 255 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9._-]+$` <br />Optional: \{\} <br /> |
+| `command` _string array_ | command is the agent CLI and its arguments, from the runner's image,<br />such as ["claude", "-p", "--dangerously-skip-permissions"]. It runs in<br />a clone of the repository, with prompt as its last argument. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 4096 <br />items:MinLength: 1 <br />Required: \{\} <br /> |
+| `prompt` _string_ | prompt is the task given to command. The issue isn't part of it: the<br />agent gets the issue's title and body in a file named by<br />AGENT_ISSUE_FILE, so the issue's text is never part of a command<br />line. Defaults to asking the agent to resolve the issue in that file,<br />run the tests and commit its work. |  | MaxLength: 8192 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `triggers` _[ForgeAgentTrigger](#forgeagenttrigger) array_ | triggers start the agent. An open issue that carries a trigger's<br />label, in a repository that opted in, is worked on once. |  | MaxItems: 8 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `allowedRepos` _[AllowedRepos](#allowedrepos)_ | allowedRepos says which namespaces' Repos may opt in to the agent.<br />Defaults to the ForgeAgent's own namespace. |  | Optional: \{\} <br /> |
+| `homeRepo` _string_ | homeRepo is the name of the home repository, in orgRef's Org.<br />Defaults to agent. It can't be changed. |  | MaxLength: 100 <br />MinLength: 1 <br />Pattern: `^[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
+
+
+#### ForgeAgentStatus
+
+
+
+ForgeAgentStatus is the observed state of a ForgeAgent.
+
+
+
+_Appears in:_
+- [ForgeAgent](#forgeagent)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled. |  | Optional: \{\} <br /> |
+| `homeRepo` _string_ | homeRepo is the home repository, as owner/name. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `workflowSHA` _string_ | workflowSHA is the blob of the workflow the operator last wrote to<br />the home repository. A file that differs from the operator's is set<br />back. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `repos` _[ForgeAgentRepoStatus](#forgeagentrepostatus) array_ | repos are the Repos that list the agent, admitted or not, and the<br />ones whose forks are kept for open pull requests. |  | MaxItems: 256 <br />Optional: \{\} <br /> |
+| `dispatched` _integer_ | dispatched is the number of tasks the operator started: issues it<br />claimed and started the workflow for. |  | Optional: \{\} <br /> |
+| `lastDispatchTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | lastDispatchTime is when the operator last started a task. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the agent's state. "Ready" is True, with reason<br />Synced, once the home repository, its workflow and the forks are in<br />place and no runner outside the agent's sandbox can take its jobs;<br />otherwise False, with the reason, and no tasks are started. |  | Optional: \{\} <br /> |
+
+
+#### ForgeAgentTrigger
+
+
+
+ForgeAgentTrigger is something that starts the agent on an issue.
+
+
+
+_Appears in:_
+- [ForgeAgentSpec](#forgeagentspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `issueLabel` _string_ | issueLabel is a label that starts the agent on an open issue. Only<br />people with write access to a repository can label its issues. |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
 #### ForgeMCPSpec
 
 
@@ -1043,6 +1206,22 @@ _Appears in:_
 | `color` _string_ | color of the label, as a hex RGB value such as #ee0701. |  | MaxLength: 7 <br />Pattern: `^#?[0-9a-fA-F]\{6\}$` <br />Required: \{\} <br /> |
 | `description` _string_ | description of the label. |  | MaxLength: 200 <br />Optional: \{\} <br /> |
 | `exclusive` _boolean_ | exclusive makes the label exclusive within its scope: an issue can<br />have one label named scope/*. |  | Optional: \{\} <br /> |
+
+
+#### LocalRef
+
+
+
+LocalRef names an object in the referring object's namespace.
+
+
+
+_Appears in:_
+- [ForgeAgentSpec](#forgeagentspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the object. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
 
 
 #### MigrateRepo
@@ -1532,6 +1711,7 @@ _Appears in:_
 | `actions` _[ActionsSpec](#actionsspec)_ | actions sets the repository's Actions secrets and variables. |  | Optional: \{\} <br /> |
 | `settings` _[RepoSettings](#reposettings)_ | settings are the repository's units and pull request merge settings.<br />A setting left unset is left as the forge has it. |  | Optional: \{\} <br /> |
 | `teams` _string array_ | teams of the owning org given access to the repository, each with<br />the permission and units the Org gives it. The operator adds the teams the<br />repository doesn't have and removes the ones it added once the spec<br />drops them; teams the forge gave access otherwise, such as ones with<br />includeAllRepos, are left alone. A team that doesn't exist yet<br />leaves Ready False with reason TeamNotFound until the Org creates<br />it. Needs org. |  | MaxItems: 64 <br />items:MaxLength: 255 <br />items:MinLength: 1 <br />Optional: \{\} <br /> |
+| `agents` _[ForgeAgentRef](#forgeagentref) array_ | agents opts the repository in to ForgeAgents, which then work on<br />its issues that carry one of their triggers' labels. Each agent must<br />also admit the Repo's namespace in its allowedRepos, and be on the<br />same forge. The operator gives each admitted agent's bot read access<br />to the repository, beside collaborators, and removes it once the<br />entry goes. The AgentsAdmitted condition reports whether every agent<br />listed admits the Repo. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `user` _[UserRef](#userref)_ | user owns the repository. Set user or org. |  | Optional: \{\} <br /> |
 | `org` _[OrgRef](#orgref)_ | org owns the repository. Set user or org. |  | Optional: \{\} <br /> |
 
@@ -1553,7 +1733,7 @@ _Appears in:_
 | `provisioned` _boolean_ | provisioned is true once the repository exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `managed` _[RepoManagedStatus](#repomanagedstatus)_ | managed records the topics, collaborators, branch protections,<br />deploy keys, webhooks, labels and teams the operator created. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the repository's state. "Ready" is True once it exists in the forge and matches the spec,<br />and False, with a reason, while it waits for its Gitea instance or<br />the last attempt failed. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the repository's state. "Ready" is True once it exists in the forge and matches the spec,<br />and False, with a reason, while it waits for its Gitea instance or<br />the last attempt failed. "AgentsAdmitted", while spec.agents lists<br />any, is True when every agent listed admits the Repo, and False with<br />reason AgentNotFound or AgentNotAllowed otherwise. |  | Optional: \{\} <br /> |
 
 
 #### Runner

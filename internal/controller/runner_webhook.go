@@ -70,7 +70,7 @@ func runnerWebhookSecretName(runner *hyperv1.Runner) string {
 
 // RunnerWebhookServer receives the forges' job events for Ephemeral
 // Runners and has the Runner reconciled at once, instead of at its next
-// poll. A delivery only triggers a reconcile, which reads the queue
+// poll. It also receives ForgeAgents' labelled issues (serveAgent). A delivery only triggers a reconcile, which reads the queue
 // itself, so a lost event costs nothing; deliveries must still carry the
 // Runner's signature. It runs on every replica: it stamps the Runner,
 // which the leader watches.
@@ -112,6 +112,10 @@ func (s *RunnerWebhookServer) ServeHTTP(w http.ResponseWriter, req *http.Request
 	logger := log.FromContext(req.Context()).WithName("runner-webhook")
 	if req.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if strings.HasPrefix(req.URL.Path, forgeAgentWebhookPath) {
+		s.serveAgent(w, req)
 		return
 	}
 	ns, name, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, runnerWebhookPath), "/")

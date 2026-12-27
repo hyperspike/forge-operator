@@ -59,6 +59,11 @@ spec:
       version: v1
       displayName: Auth
       description: An OpenID Connect login source in a forge.
+    - kind: ForgeAgent
+      name: forgeagents.hyperspike.io
+      version: v1
+      displayName: Forge Agent
+      description: A standing AI agent that turns labelled issues into pull requests from a bot.
     - kind: OAuthApp
       name: oauthapps.hyperspike.io
       version: v1

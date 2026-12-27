@@ -238,6 +238,14 @@ in the `Repo` itself, so keep such `Repo`s in a namespace with tight RBAC.
 `spec.actions` sets the repository's Actions secrets and variables; see
 [Actions secrets and variables](actions.md).
 
+### Agents
+
+`spec.agents` names the [ForgeAgents](agents.md) that may work on the
+repository's labelled issues. Each admitted agent's bot gets read access,
+beside `spec.collaborators`, and the agent forks the repository into its
+own org. The `AgentsAdmitted` condition says whether every agent admits
+the Repo.
+
 ### Deleting
 
 Deleting a `Repo` deletes the repository in the forge, with its issues,

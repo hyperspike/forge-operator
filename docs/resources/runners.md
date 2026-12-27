@@ -270,7 +270,8 @@ go in its `spec.webhookHosts`, which the operator writes to the same list
 `ALLOWED_HOST_LIST` in `spec.config` replaces the operator's, so include
 its entries. A forge outside the cluster needs the operator reachable from
 it, and its own allowlist set. A failure to create the webhook is a `WebhookFailed` event, and the
-Runner keeps polling. `status.webhookID` is the org webhook's id; it is
+Runner keeps polling. The same server receives [ForgeAgents](agents.md#the-webhook)'
+labelled issues. `status.webhookID` is the org webhook's id; it is
 removed with the `Runner`, when it stops being Ephemeral, and when the
 operator runs without the URL.
 

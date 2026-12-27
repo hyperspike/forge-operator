@@ -83,6 +83,7 @@ rules:
   resourceNames:
   - auths.hyperspike.io
   - backups.hyperspike.io
+  - forgeagents.hyperspike.io
   - forges.hyperspike.io
   - gitea.hyperspike.io
   - migraterepoes.hyperspike.io
@@ -216,6 +217,7 @@ rules:
   resources:
   - auths/finalizers
   - backups/finalizers
+  - forgeagents/finalizers
   - forges/finalizers
   - gitea/finalizers
   - migraterepoes/finalizers
@@ -233,6 +235,7 @@ rules:
   resources:
   - auths/status
   - backups/status
+  - forgeagents/status
   - forges/status
   - gitea/status
   - migraterepoes/status
@@ -250,6 +253,7 @@ rules:
 - apiGroups:
   - hyperspike.io
   resources:
+  - forgeagents
   - gitea
   verbs:
   - get

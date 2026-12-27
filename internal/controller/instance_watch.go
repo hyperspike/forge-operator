@@ -80,6 +80,17 @@ func readiness(obj client.Object) string {
 	case *hyperv1.Org:
 		// Repos also wait on the org's teams.
 		return fmt.Sprint(o.Status.Provisioned, readyStatus(o.Status.Conditions), o.Status.Teams)
+	case *hyperv1.Repo:
+		// ForgeAgents wait for their home repository's Ready condition to
+		// catch up with its spec.
+		c := meta.FindStatusCondition(o.Status.Conditions, conditionReady)
+		if c == nil {
+			return fmt.Sprint(o.Status.Provisioned)
+		}
+		return fmt.Sprint(o.Status.Provisioned, c.Status, c.ObservedGeneration)
+	case *hyperv1.Runner:
+		// ForgeAgents read the address runners reach the forge at.
+		return fmt.Sprint(readyStatus(o.Status.Conditions), o.Status.URL)
 	case *hyperv1.Woodpecker:
 		// Agents read the server's address and agent secret from status.
 		return fmt.Sprint(o.Status.GRPCAddress, o.Status.AgentSecretName, readyStatus(o.Status.Conditions))

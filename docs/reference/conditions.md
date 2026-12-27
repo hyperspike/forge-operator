@@ -92,6 +92,21 @@ A `Gitea` carries its `Forge`'s conditions, and one of its own:
 | `TeamsSynced` | `MemberNotFound` | A team member doesn't exist in the forge yet; applied once they do. |
 | | `UnknownUnit` | A team's `unitsMap` names a unit the forge doesn't have; that team is left unchanged. |
 
+## Repo
+
+Besides `Ready` (as above):
+
+| Condition | Reason | Meaning |
+|-----------|--------|---------|
+| `AgentsAdmitted` | `Admitted` / `AgentNotFound`, `AgentNotAllowed`, `AgentOnOtherForge`, `RepoNotReady` | Whether every agent in `spec.agents` serves the Repo. Removed when it lists none. See [AI agents](../resources/agents.md#opting-in). |
+
+## ForgeAgent
+
+| Condition | Reason | Meaning |
+|-----------|--------|---------|
+| `Ready` | `Synced` | The home repository, its workflow and the forks are in place, and only the agent's Runners can take its jobs. |
+| | `UserNotFound`, `OrgNotFound`, `RunnerNotFound`, `UserNotBot`, `TokenNotFound`, `RunnerNotAgent`, `RunnerNotInOrg`, `LabelInvalid`, `UserOnOtherForge`, `NotReady`, `HomeRepoNotReady`, `UnsandboxedRunners`, `Failed` | No task starts. See [conditions](../resources/agents.md#conditions). |
+
 ## MigrateRepo
 
 | Condition | Reason | Meaning |

@@ -26,12 +26,16 @@ import (
 
 	g "code.gitea.io/sdk/gitea"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -108,8 +112,13 @@ func (r *RepoReconciler) reconcileRepo(ctx context.Context, repo *hyperv1.Repo) 
 		}
 	}
 
+	bots, err := r.admitAgents(ctx, repo, owner.instance)
+	if err != nil {
+		markReadyCondition(repo, &repo.Status.Conditions, err, "", "", "")
+		return ctrl.Result{}, err
+	}
 	settings := &repoSettings{c: r.Client, h: h.Client, api: callerFor(h), owner: owner.name,
-		ownerIsUser: owner.isUser, name: repo.GiteaName(), repo: repo}
+		ownerIsUser: owner.isUser, name: repo.GiteaName(), repo: repo, agentBots: bots}
 	settingsErr, err := ensureRepo(ctx, h.Client, owner, repo, func() error { return settings.sync(ctx) })
 	if err == nil {
 		repo.Status.Provisioned = true
@@ -126,6 +135,50 @@ func (r *RepoReconciler) reconcileRepo(ctx context.Context, repo *hyperv1.Repo) 
 	markReadyCondition(repo, &repo.Status.Conditions, err, metav1.ConditionTrue, reasonSynced,
 		"the repository exists in the forge and matches the spec")
 	return ctrl.Result{}, err
+}
+
+// admitAgents decides which of spec.agents serve repo, records the
+// AgentsAdmitted condition, and returns the admitted agents' bots, which
+// get read access to the repository.
+func (r *RepoReconciler) admitAgents(ctx context.Context, repo *hyperv1.Repo, instance types.NamespacedName) ([]string, error) {
+	if len(repo.Spec.Agents) == 0 {
+		meta.RemoveStatusCondition(&repo.Status.Conditions, conditionAgentsAdmitted)
+		return nil, nil
+	}
+	var bots, refused []string
+	reason := reasonAgentAdmitted
+	for _, key := range repoAgentKeys(repo) {
+		a, err := admitAgent(ctx, r.Client, repo, key, instance)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case a.admitted():
+			if !containsFold(bots, a.bot) {
+				bots = append(bots, a.bot)
+			}
+		case a.reason == reasonAgentRepoPending:
+			// The agent's own setup isn't there yet; the ForgeAgent
+			// reports it, and its change requeues the Repo.
+			refused = append(refused, a.msg)
+		default:
+			if reason == reasonAgentAdmitted || a.reason == reasonAgentNotAllowed {
+				reason = a.reason
+			}
+			refused = append(refused, a.msg)
+		}
+	}
+	if len(refused) == 0 {
+		markCondition(repo, &repo.Status.Conditions, conditionAgentsAdmitted, metav1.ConditionTrue, reasonAgentAdmitted,
+			"every agent in spec.agents admits the Repo")
+		return bots, nil
+	}
+	if reason == reasonAgentAdmitted {
+		reason = reasonAgentRepoPending
+	}
+	markCondition(repo, &repo.Status.Conditions, conditionAgentsAdmitted, metav1.ConditionFalse, reason,
+		strings.Join(refused, "; "))
+	return bots, nil
 }
 
 func (r *RepoReconciler) removeFinalizer(ctx context.Context, repo *hyperv1.Repo) error {
@@ -277,5 +330,6 @@ func (r *RepoReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&hyperv1.User{}, reposForOwner(mgr.GetClient(), listRepos), readinessChanged).
 		Watches(&hyperv1.Org{}, reposForOwner(mgr.GetClient(), listRepos), readinessChanged).
 		Watches(&hyperv1.Forge{}, reposOnGitea(mgr.GetClient(), listRepos), readinessChanged).
+		Watches(&hyperv1.ForgeAgent{}, reposForAgent(mgr.GetClient()), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }
