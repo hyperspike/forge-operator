@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ func backupAccess(bucket, keyARN string) (string, error) {
 			{
 				Sid:      "ListBackups",
 				Effect:   allow,
-				Action:   []string{"s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:GetBucketLocation"},
+				Action:   []string{s3ListBucket, "s3:ListBucketMultipartUploads", "s3:GetBucketLocation"},
 				Resource: []string{"arn:aws:s3:::" + bucket},
 			},
 			{
@@ -143,9 +144,15 @@ func (a *AWSObjectClient) deleteUserPolicy(user, name string) error {
 }
 
 func (a *AWSObjectClient) DeletePrefix(bucket, prefix string) error {
-	pages := s3.NewListObjectsV2Paginator(a.svc, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	return deletePrefix(a.ctx, a.svc, bucket, prefix)
+}
+
+// deletePrefix deletes the current objects under prefix in bucket, on S3 or
+// an S3-compatible gateway. A bucket that's gone has nothing to delete.
+func deletePrefix(ctx context.Context, svc *s3.Client, bucket, prefix string) error {
+	pages := s3.NewListObjectsV2Paginator(svc, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(a.ctx)
+		page, err := pages.NextPage(ctx)
 		if isNoSuchBucket(err) {
 			return nil
 		}
@@ -156,7 +163,7 @@ func (a *AWSObjectClient) DeletePrefix(bucket, prefix string) error {
 		for _, o := range page.Contents {
 			ids = append(ids, types.ObjectIdentifier{Key: o.Key})
 		}
-		if err := a.deleteObjects(bucket, ids); err != nil {
+		if err := deleteObjects(ctx, svc, bucket, ids); err != nil {
 			return err
 		}
 	}
@@ -177,7 +184,7 @@ func restoreAccess(bucket, keyARN string) (string, error) {
 			{
 				Sid:      "ListBackup",
 				Effect:   allow,
-				Action:   []string{"s3:ListBucket", "s3:GetBucketLocation"},
+				Action:   []string{s3ListBucket, "s3:GetBucketLocation"},
 				Resource: []string{"arn:aws:s3:::" + bucket},
 			},
 			{

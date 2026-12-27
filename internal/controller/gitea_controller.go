@@ -125,6 +125,9 @@ type ForgeReconciler struct {
 	// OperatorNamespace is the namespace this operator runs in. Gitea's
 	// NetworkPolicy admits it, since the operator calls Gitea's API.
 	OperatorNamespace string
+	// NewRGW builds the client of a rook bucket's gateway. Nil means
+	// hclient.NewRGW.
+	NewRGW func(context.Context, hclient.RGWOpts) hclient.RGW
 	// NewObjectClient builds the cloud client used to provision object
 	// storage. Nil means hclient.NewObjectClient; tests replace it to record
 	// the cloud resources the operator would create.
@@ -391,8 +394,11 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 			return ctrl.Result{}, err
 		}
 	}
+	if object.pending != "" {
+		markReady(gitea, false, reasonObjectBucketPending, object.pending)
+		return r.pollUnlessWatched(kindOBC, true), nil
+	}
 	observeObjectKey(gitea, object.created)
-	access, secret := object.access, object.secret
 
 	if monitoring {
 		if err := r.upsertServiceMonitor(ctx, gitea); err != nil {
@@ -440,14 +446,14 @@ func (r *ForgeReconciler) reconcileGitea(ctx context.Context, gitea *hyperv1.For
 		"session":    sessionSvc(gitea, password),
 	}
 	if gitea.Spec.ObjectStorage != nil {
-		inlineConfig["storage"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.lfs"] = storageSvc(gitea, access, secret)
-		inlineConfig["attachment"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.attachment"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.avatars"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.packages"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.action_log"] = storageSvc(gitea, access, secret)
-		inlineConfig["storage.action_artifacts"] = storageSvc(gitea, access, secret)
+		inlineConfig["storage"] = storageSvc(gitea, object)
+		inlineConfig["storage.lfs"] = storageSvc(gitea, object)
+		inlineConfig["attachment"] = storageSvc(gitea, object)
+		inlineConfig["storage.attachment"] = storageSvc(gitea, object)
+		inlineConfig["storage.avatars"] = storageSvc(gitea, object)
+		inlineConfig["storage.packages"] = storageSvc(gitea, object)
+		inlineConfig["storage.action_log"] = storageSvc(gitea, object)
+		inlineConfig["storage.action_artifacts"] = storageSvc(gitea, object)
 	}
 	mailer, err := r.mailerConfig(ctx, gitea)
 	if err != nil {
@@ -1144,7 +1150,8 @@ HOST=rediss+cluster://:` + password + "@" + gitea.Name + "-valkey." + gitea.Name
 	return cache
 }
 
-func storageSvc(gitea *hyperv1.Forge, access, secret string) string {
+func storageSvc(gitea *hyperv1.Forge, object objectAccess) string {
+	access, secret := object.access, object.secret
 	storage := `TYPE=local`
 	if objectStorageType(gitea) == Azure {
 		// Gitea's azureblob storage authenticates only with an account key;
@@ -1169,12 +1176,15 @@ AZURE_BLOB_CONTAINER=` + hclient.AzureContainer
 		if endPoint == "" && gitea.Spec.ObjectStorage.Type == S3 {
 			endPoint = fmt.Sprintf("s3.%s.amazonaws.com", region)
 		}
+		if object.endpoint != "" {
+			endPoint, region = object.endpoint, object.region
+		}
 		storage = `STORAGE_TYPE=minio
 MINIO_ACCESS_KEY_ID=` + access + `
 MINIO_ENDPOINT=` + endPoint + `
 MINIO_SECRET_ACCESS_KEY=` + secret + `
 MINIO_LOCATION=` + region + `
-MINIO_USE_SSL=true
+MINIO_USE_SSL=` + strconv.FormatBool(!object.insecure) + `
 MINIO_BUCKET=` + objectBucketName(gitea)
 	}
 	return storage
@@ -3047,6 +3057,12 @@ func (r *ForgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if kindServed(mgr.GetRESTMapper(), valkeyGVK) {
 		r.watched[kindValkey] = true
 		b = b.Owns(&valkeyv1.Valkey{})
+	}
+	// A rook Gitea waits on Rook binding its claims. Its backup bucket's
+	// claim isn't owned, so claims map to their Gitea by label.
+	if kindServed(mgr.GetRESTMapper(), obcGVK) {
+		r.watched[kindOBC] = true
+		b = b.Watches(newClaim(), claimsToGitea())
 	}
 	b, err := watchSecretRefs(mgr, b, &hyperv1.Forge{}, &hyperv1.ForgeList{}, giteaSecretRefs)
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,6 +56,11 @@ type BackupReconciler struct {
 	// NewObjectClient builds the cloud client that deletes a Backup's files.
 	// Nil means hclient.NewObjectClient.
 	NewObjectClient func(context.Context, *hclient.ObjectOpts) (hclient.ObjectClient, error)
+	// NewRGW builds the client that deletes a rook Backup's files. Nil
+	// means hclient.NewRGW.
+	NewRGW func(context.Context, hclient.RGWOpts) hclient.RGW
+	// OperatorNamespace is where the claims of rook backup buckets are.
+	OperatorNamespace string
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=backups,verbs=get;list;watch;create;update;patch;delete
@@ -131,6 +137,15 @@ func (r *BackupReconciler) accept(ctx context.Context, backup *hyperv1.Backup) (
 		Bucket:   gitea.Status.Backup.Bucket,
 		Path:     backup.Name + "/",
 	}
+	if opts.CloudProvider == Rook {
+		// A rook bucket is where its claim says.
+		rc, err := readClaim(ctx, r.Client, r.OperatorNamespace, gitea.Status.Backup.Bucket)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		backup.Status.Destination.Endpoint = rc.opts.Endpoint
+		backup.Status.Destination.Region = rc.opts.Region
+	}
 	return reconcile.Result{}, r.Status().Update(ctx, backup)
 }
 
@@ -176,6 +191,9 @@ func (r *BackupReconciler) deleteFiles(ctx context.Context, dest *hyperv1.Backup
 		// Never delete a whole bucket's worth of backups.
 		return fmt.Errorf("refusing to delete backup with empty path")
 	}
+	if dest.Type == Rook {
+		return r.deleteRookFiles(ctx, dest)
+	}
 	newClient := r.NewObjectClient
 	if newClient == nil {
 		newClient = hclient.NewObjectClient
@@ -193,6 +211,25 @@ func (r *BackupReconciler) deleteFiles(ctx context.Context, dest *hyperv1.Backup
 		return fmt.Errorf("object storage type %s has no backups", dest.Type)
 	}
 	return ba.DeletePrefix(dest.Bucket, dest.Path)
+}
+
+// deleteRookFiles deletes a rook Backup's files as the owner of its bucket,
+// with the keys of the bucket's claim in the operator's namespace. Without
+// the claim, or Rook's CRD, the bucket is gone or no longer the operator's
+// to reach, so there's nothing it can delete.
+func (r *BackupReconciler) deleteRookFiles(ctx context.Context, dest *hyperv1.BackupDestination) error {
+	rc, err := readClaim(ctx, r.Client, r.OperatorNamespace, dest.Bucket)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	newRGW := r.NewRGW
+	if newRGW == nil {
+		newRGW = hclient.NewRGW
+	}
+	return newRGW(ctx, rc.opts).DeletePrefix(dest.Bucket, dest.Path)
 }
 
 // SetupWithManager sets up the controller with the Manager.

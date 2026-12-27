@@ -51,16 +51,16 @@ var _ = Describe("Gitea object storage on Azure", func() {
 	It("configures Gitea's azureblob storage with the account key", func() {
 		g := azureGitea("az-config")
 		account := hclient.AzureAccountName(objectBucketName(g))
-		Expect(strings.Split(storageSvc(g, "key2", "s3cret"), "\n")).To(ConsistOf(
+		Expect(strings.Split(storageSvc(g, objectAccess{access: "key2", secret: "account-key"}), "\n")).To(ConsistOf(
 			"STORAGE_TYPE=azureblob",
 			"AZURE_BLOB_ENDPOINT=https://"+account+".blob.core.windows.net/",
 			"AZURE_BLOB_ACCOUNT_NAME="+account,
-			"AZURE_BLOB_ACCOUNT_KEY=s3cret",
+			"AZURE_BLOB_ACCOUNT_KEY=account-key",
 			"AZURE_BLOB_CONTAINER="+hclient.AzureContainer,
 		))
 
 		g.Spec.ObjectStorage.Endpoint = "https://" + account + ".blob.core.usgovcloudapi.net/"
-		Expect(storageSvc(g, "key1", "s3cret")).To(ContainSubstring(
+		Expect(storageSvc(g, objectAccess{access: "key1", secret: "account-key"})).To(ContainSubstring(
 			"AZURE_BLOB_ENDPOINT=" + g.Spec.ObjectStorage.Endpoint + "\n"))
 	})
 

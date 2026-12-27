@@ -290,7 +290,7 @@ func bucketAccess(bucket, keyARN string) (string, error) {
 			{
 				Sid:      "ListObjectsInBucket",
 				Effect:   allow,
-				Action:   []string{"s3:ListBucket"},
+				Action:   []string{s3ListBucket},
 				Resource: []string{"arn:aws:s3:::" + bucket},
 			},
 			{
@@ -624,10 +624,14 @@ func (a *AWSObjectClient) emptyAndDelete(bucket string) error {
 // deleteObjects deletes up to 1000 object versions in one request.
 // DeleteObjects reports per-key failures in its response, not as an error.
 func (a *AWSObjectClient) deleteObjects(bucketName string, ids []types.ObjectIdentifier) error {
+	return deleteObjects(a.ctx, a.svc, bucketName, ids)
+}
+
+func deleteObjects(ctx context.Context, svc *s3.Client, bucketName string, ids []types.ObjectIdentifier) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	out, err := a.svc.DeleteObjects(a.ctx, &s3.DeleteObjectsInput{
+	out, err := svc.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 		Bucket: &bucketName,
 		Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)},
 	})

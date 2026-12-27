@@ -1,8 +1,10 @@
 # Backup and restore
 
 Backups need [object storage](../object-storage/README.md) of type `s3`,
-`gcs` or `azure`: they go to a second bucket in the same cloud, which
-outlives the instance.
+`gcs`, `azure` or `rook`: they go to a second bucket in the same cloud or
+Ceph object store, which outlives the instance. On Rook the backup bucket is
+claimed in the operator's namespace and granted through a bucket policy; see
+[Rook](../object-storage/rook.md#backups-and-restores).
 
 ![The operator creates Backups on schedule, anvil writes them to the backup bucket, and a new Gitea's restore init container reads them back](../img/backup-restore.png)
 
@@ -146,7 +148,9 @@ Constraints:
 - `restore` can only be set when the `Forge` is created, and can't change.
   Removing it after the restore has no effect.
 - anvil refuses to restore into a database that already has tables.
-- The backup must be in the same cloud as the new instance's object storage.
+- The backup must be in the same cloud as the new instance's object storage;
+  on Rook, the same Ceph object store, with its bucket's claim in the
+  operator's namespace.
 
 ### Restoring in place
 

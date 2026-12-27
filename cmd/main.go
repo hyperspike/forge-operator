@@ -180,7 +180,7 @@ func main() {
 		TLSOpts: tlsOpts,
 	})
 
-	defaultNamespaces := cacheNamespaces(watchNamespaces)
+	defaultNamespaces := cacheNamespaces(watchNamespaces, operatorNamespace())
 	webhookHost, err := runnerWebhookHost(runnerWebhookURL, defaultNamespaces)
 	if err != nil {
 		setupLog.Error(err, "invalid --runner-webhook-url")
@@ -371,9 +371,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.BackupReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("gitea-backup-controller"),
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Recorder:          mgr.GetEventRecorder("gitea-backup-controller"),
+		OperatorNamespace: operatorNamespace(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Backup")
 		os.Exit(1)

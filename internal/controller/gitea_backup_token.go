@@ -97,7 +97,7 @@ func (r *ForgeReconciler) upsertBackupTokens(ctx context.Context, gitea *hyperv1
 		return nil
 	}
 
-	who, _ := backupPrincipal(gitea)
+	who, _ := backupPrincipal(gitea, ba)
 	data := map[string]string{tokenRenewedKey: now.Format(time.RFC3339)}
 	if backupBucket != "" {
 		if err := ba.GrantBackup(who, backupBucket); err != nil {

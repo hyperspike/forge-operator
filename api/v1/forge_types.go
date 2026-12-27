@@ -29,8 +29,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.certificate) || has(self.gateway.certificate.issuer) || has(self.certIssuer)",message="gateway.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer) || has(self.certIssuer)",message="ingress.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls) && self.tls)",message="trustCertIssuer needs tls"
-// +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="backup needs objectStorage of type s3, gcs or azure"
-// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure'])",message="restore needs objectStorage of type s3, gcs or azure"
+// +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook'])",message="backup needs objectStorage of type s3, gcs, azure or rook"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook'])",message="restore needs objectStorage of type s3, gcs, azure or rook"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && self.restore.source.type == self.objectStorage.type)",message="restore.source must be in the instance's objectStorage type"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(oldSelf.restore) && self.restore == oldSelf.restore)",message="restore can only be set when the Gitea is created, and can't change"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'mailer' && (c.section.lowerAscii() != 'service' || c.settings.all(k, k.upperAscii() != 'ENABLE_NOTIFY_MAIL')))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'mailer' && (e.section.lowerAscii() != 'service' || e.key.upperAscii() != 'ENABLE_NOTIFY_MAIL'))))",message="with smtp set, the operator owns [mailer] and [service] ENABLE_NOTIFY_MAIL"
@@ -376,14 +376,16 @@ type ForgeSpec struct {
 	// but the backup's secret keys), repositories and object storage. It can
 	// only be set when the Gitea is created, and the instance's database must
 	// be empty. Once restored the Gitea reports the Restored condition, and
-	// removing restore has no effect. Needs objectStorage of type s3, gcs or azure,
-	// with the backup in the same provider.
+	// removing restore has no effect. Needs objectStorage of type s3, gcs,
+	// azure or rook, with the backup in the same provider; for rook, on the
+	// same Ceph object store, with its bucket's ObjectBucketClaim in the
+	// operator's namespace, where the operator claims backup buckets.
 	// +optional
 	Restore *GiteaRestoreSpec `json:"restore,omitempty"`
 
 	// backup enables backups: the operator creates a backup bucket next to
 	// the instance's bucket, lets Gitea write to it, and creates a Backup on
-	// schedule. Needs objectStorage of type s3, gcs or azure.
+	// schedule. Needs objectStorage of type s3, gcs, azure or rook.
 	// +optional
 	Backup *GiteaBackupSpec `json:"backup,omitempty"`
 
@@ -600,7 +602,10 @@ type GiteaRestoreSpec struct {
 // (gitea-operator-backup-... for a Gitea whose storage predates the rename
 // to forge-operator), encrypted like the instance's bucket. Gitea can write and read it but not
 // delete from it; the operator deletes the files of Backups past keep. The
-// bucket and its backups are kept when the Gitea is deleted.
+// bucket and its backups are kept when the Gitea is deleted. On rook the
+// backup bucket is claimed by an ObjectBucketClaim of the same name in the
+// operator's namespace, out of the Gitea's reach, and a bucket policy lets
+// the Gitea's gateway user write it.
 type GiteaBackupSpec struct {
 	// schedule is a cron expression for when to take backups, in UTC unless
 	// it starts with CRON_TZ=<zone>, e.g. "0 3 * * *". Empty means backups
@@ -803,19 +808,35 @@ type PostgresSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.credentials) || self.credentials == 'accessKey' || self.type == 's3'",message="irsa and podIdentity need type s3"
 // +kubebuilder:validation:XValidation:rule="!has(self.roleArn) || (has(self.credentials) && self.credentials != 'accessKey')",message="roleArn needs credentials irsa or podIdentity"
 // +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'azure' || has(self.region)",message="azure needs a region"
+// +kubebuilder:validation:XValidation:rule="(has(self.type) && self.type == 'rook') == has(self.storageClassName)",message="type rook needs a storageClassName, and only rook takes one"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'rook' || !has(self.kmsKey)",message="rook buckets aren't encrypted with kmsKey; encryption is the Ceph object store's"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'rook' || !has(self.endpoint)",message="rook takes its endpoint from the ObjectBucketClaim"
 type ObjectSpec struct {
 	// type of object storage. azure is Azure Blob Storage, which only Gitea
-	// supports, not Forgejo.
+	// supports, not Forgejo. rook is a Ceph RADOS Gateway bucket, claimed
+	// through an ObjectBucketClaim of storageClassName.
 	// +kubebuilder:default:="minio"
-	// +kubebuilder:validation:Enum=minio;gcs;s3;azure
+	// +kubebuilder:validation:Enum=minio;gcs;s3;azure;rook
 	// +optional
 	Type string `json:"type,omitempty"`
 
 	// endpoint of the object storage, when not the provider's default. For
 	// azure it is the storage account's full blob endpoint URL, for clouds
-	// other than Azure's public one.
+	// other than Azure's public one. rook can't set it: the gateway's host
+	// and port come from the ObjectBucketClaim's ConfigMap.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// storageClassName is the StorageClass of the ObjectBucketClaims the
+	// operator makes for type rook: one whose provisioner is Rook's bucket
+	// provisioner, <operator namespace>.ceph.rook.io/bucket. Its
+	// reclaimPolicy decides whether deleting the Gitea deletes its bucket.
+	// Required for rook, and only taken by it; it can't be changed.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClassName is immutable"
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
 
 	// region of the bucket. For azure it is the storage account's location,
 	// such as westeurope, and is required.
@@ -839,7 +860,9 @@ type ObjectSpec struct {
 
 	// credentials is how Gitea authenticates to the bucket. accessKey gives it
 	// an IAM user (s3), a service account (gcs) or a storage account key
-	// (azure) in the <name>-object Secret, rotated weekly. irsa and
+	// (azure) in the <name>-object Secret, rotated weekly; for rook, the key
+	// of the gateway user Rook made for the claim, in the Secret named for
+	// the bucket, which Rook doesn't rotate. irsa and
 	// podIdentity (s3 only)
 	// instead let Gitea's ServiceAccount assume an IAM role, through IRSA or
 	// EKS Pod Identity, so no key exists; podIdentity needs the operator's

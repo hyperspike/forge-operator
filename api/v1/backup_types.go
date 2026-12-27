@@ -51,11 +51,13 @@ const (
 // to find them again, so a Backup can be restored or deleted after its Gitea
 // is gone.
 type BackupDestination struct {
-	// type of object storage: s3, gcs or azure.
+	// type of object storage: s3, gcs, azure or rook.
 	// +required
 	Type string `json:"type"`
 	// endpoint of the object storage. For azure it is the URL of the bucket's
-	// blob container, derived from bucket when empty.
+	// blob container, derived from bucket when empty. For rook it is the
+	// gateway's host and port; the bucket's ObjectBucketClaim, of the
+	// bucket's name in the operator's namespace, holds its owner's keys.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 	// region of the bucket.

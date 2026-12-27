@@ -72,10 +72,19 @@ func backupBucketName(gitea *hyperv1.Forge) string {
 	return hashedName(full, 63)
 }
 
+// principalClient is a BackupAccess that knows who Gitea reaches it as
+// itself: on rook, the gateway user of the Gitea's claim.
+type principalClient interface {
+	Principal() hclient.Principal
+}
+
 // backupPrincipal is who Gitea reaches object storage as, for the backup
 // grant. A role the user supplied (spec.objectStorage.roleArn) isn't the
 // operator's to change, so it has no principal: the user grants it.
-func backupPrincipal(gitea *hyperv1.Forge) (hclient.Principal, bool) {
+func backupPrincipal(gitea *hyperv1.Forge, c hclient.BackupAccess) (hclient.Principal, bool) {
+	if pc, ok := c.(principalClient); ok {
+		return pc.Principal(), true
+	}
 	switch objectCredentials(gitea) {
 	case credentialsAccessKey:
 		return hclient.Principal{User: objectUserName(gitea)}, true
@@ -108,7 +117,7 @@ func (r *ForgeReconciler) upsertBackupStorage(ctx context.Context, gitea *hyperv
 		return err
 	}
 	granted := sa.Annotations[backupBucketAnnotation]
-	who, managed := backupPrincipal(gitea)
+	who, managed := backupPrincipal(gitea, ba)
 
 	if gitea.Spec.Backup == nil {
 		if granted == "" {
@@ -189,7 +198,7 @@ func (r *ForgeReconciler) revokeBackupStorage(ctx context.Context, gitea *hyperv
 	if bucket == "" && gitea.Status.Backup != nil {
 		bucket = gitea.Status.Backup.Bucket
 	}
-	who, managed := backupPrincipal(gitea)
+	who, managed := backupPrincipal(gitea, ba)
 	if bucket == "" || !managed {
 		return nil
 	}

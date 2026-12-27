@@ -71,7 +71,9 @@ For a `Forge` named `<name>`, in its namespace:
 | LoadBalancer Service for SSH | `<name>-ssh` | `externalSSH: true` |
 | Secret: object storage credentials | `<name>-object` | `objectStorage` with `credentials: accessKey` |
 | Bucket, encryption key, cloud identity | see [object storage](object-storage/README.md) | `objectStorage` |
+| ObjectBucketClaim, whose ConfigMap and Secret Rook writes | the bucket's name | `objectStorage.type: rook` |
 | Backup bucket and `Backup`s | `forge-operator-backup-<name>-<namespace>-<uid>` | `backup` |
+| ObjectBucketClaim of the backup bucket, in the operator's namespace, not owned | the backup bucket's name | `backup` with `objectStorage.type: rook` |
 | ServiceMonitors and metrics Services, and the Secret with the `/metrics` token | `<name>`, `<name>-db`, `<name>-metrics`, `<name>-db-metrics`, `<name>-metrics-token` | `prometheus: true` |
 | NetworkPolicies | `<name>`, … | `networkPolicy.enabled` |
 

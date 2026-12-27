@@ -8,19 +8,25 @@ import (
 
 func TestCacheNamespaces(t *testing.T) {
 	tests := []struct {
-		name string
-		in   string
-		want []string // nil means all namespaces
+		name     string
+		in       string
+		operator string
+		want     []string // nil means all namespaces
 	}{
 		{name: "empty watches all", in: "", want: nil},
 		{name: "only separators watches all", in: " , ,", want: nil},
 		{name: "single namespace adds cert-manager", in: "git", want: []string{"cert-manager", "git"}},
 		{name: "trims and dedupes", in: " git, default ,git", want: []string{"cert-manager", "default", "git"}},
 		{name: "cert-manager already listed", in: "cert-manager,git", want: []string{"cert-manager", "git"}},
+		{
+			name: "restricted adds the operator's", in: "code", operator: "forge-system",
+			want: []string{"cert-manager", "code", "forge-system"},
+		},
+		{name: "all namespaces include the operator's", in: "", operator: "forge-system", want: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := cacheNamespaces(tt.in)
+			got := cacheNamespaces(tt.in, tt.operator)
 			if tt.want == nil {
 				if got != nil {
 					t.Fatalf("expected nil (all namespaces), got %v", got)
@@ -41,7 +47,7 @@ func TestCacheNamespaces(t *testing.T) {
 
 func TestRunnerWebhookHost(t *testing.T) {
 	const svcURL = "http://forge-operator-runner-webhook.forge-operator-system.svc:9444"
-	ns := cacheNamespaces("git")
+	ns := cacheNamespaces("git", "")
 	host, err := runnerWebhookHost(svcURL, ns)
 	if err != nil || host != "forge-operator-runner-webhook.forge-operator-system.svc" {
 		t.Fatalf("got %q, %v", host, err)
@@ -53,7 +59,7 @@ func TestRunnerWebhookHost(t *testing.T) {
 	if _, err := runnerWebhookHost(svcURL, nil); err != nil {
 		t.Fatal(err)
 	}
-	ns = cacheNamespaces("git")
+	ns = cacheNamespaces("git", "")
 	if _, err := runnerWebhookHost("https://hooks.example.com", ns); err != nil || len(ns) != 2 {
 		t.Fatalf("a public host changed the cache: %v, %v", ns, err)
 	}
