@@ -12,8 +12,8 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 
 | # | Proposal | Design | Phase | Status |
 |---|---|---|---|---|
-| 1 | Bot identities with scoped, rotating tokens | [software-factory-bot-users.md](software-factory-bot-users.md) | 1 | Ready for review |
-| 2 | Agent runner profile, including the model gateway | [software-factory-agent-runners.md](software-factory-agent-runners.md) | 1 | Ready for review |
+| 1 | Bot identities with scoped, rotating tokens | [software-factory-bot-users.md](software-factory-bot-users.md) | 1 | Implemented (#863–#865, #871) |
+| 2 | Agent runner profile, including the model gateway | [software-factory-agent-runners.md](software-factory-agent-runners.md) | 1 | Implemented (#866, #867, #967, #968) |
 | 3 | Audit logging and agent attribution | [anvil-forgejo-audit.md](anvil-forgejo-audit.md) | 2 | Draft |
 | 4 | Managed MCP server | [software-factory-mcp.md](software-factory-mcp.md) | 2 | Proposed: gitea-mcp on both forges |
 | 5 | Agent workflows seeded into repos | [software-factory-agent-workflows.md](software-factory-agent-workflows.md) | 2 | API replaced by 10 |
@@ -24,7 +24,7 @@ forge-operator stays out of the agent runtime. It never ships an agent CLI or a 
 | 10 | `ForgeAgent`, a standing agent | [software-factory-agent.md](software-factory-agent.md) | 2 | Outline |
 | 11 | Review by blast radius | [software-factory-review-tiers.md](software-factory-review-tiers.md) | 3 | Outline |
 
-"Ready for review" means the API and behaviour are decided and the design can be implemented once it is approved. "Outline" means the shape is set, but the details wait until earlier phases land. "Blocked on a spike" means a Phase 0 experiment decides the API.
+"Implemented" means the design is built and its tests pass, the e2e specs included where it has them. "Ready for review" means the API and behaviour are decided and the design can be implemented once it is approved. "Outline" means the shape is set, but the details wait until earlier phases land. "Blocked on a spike" means a Phase 0 experiment decides the API.
 
 ## What changed since the report
 
@@ -71,6 +71,8 @@ Each phase ships on its own. Each PR follows the usual rules: both forges handle
 - `docs/gitea/agents.md`: bots, agent runners, and an agentgateway recipe, with LiteLLM as the alternative.
 
 Done when a workflow on an agent runner, triggered by an issue label, pushes a branch and opens a PR as a bot, can't reach anything but the forge, the gateway and the listed hosts, and can't get its code run on any other runner, or with the repository's secrets, unless a person approves it.
+
+Done ([#964](https://github.com/hyperspike/forge-operator/issues/964)): `make test-e2e` shows it on both forges on `make minikube` with Cilium, and on kind with plain NetworkPolicy and gVisor ([result](software-factory-agent-runners.md#result-on-a-cluster)).
 
 ### Phase 2: audit, MCP and workflows
 

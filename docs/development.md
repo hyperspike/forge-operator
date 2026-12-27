@@ -130,7 +130,12 @@ context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
 `E2E_AGENT_IMAGE` picks the agent job image, which needs bash, git, curl
 and jq (default `ghcr.io/catthehacker/ubuntu:act-24.04`), and
 `E2E_RUNTIME_CLASS` names a RuntimeClass for the agent Runner, such as
-gVisor's, which the cluster must already have.
+gVisor's, which the cluster must already have. gVisor doesn't run on
+`make minikube`, whose CRI-O unmounts a container's root filesystem
+before runsc reads it. Use a containerd cluster, such as kind with
+runsc's containerd shim, and set `cluster_domain: cluster.local` in the
+`postgres-operator` ConfigMap from `hack/postgres-operator.yaml`, which
+names minikube's `cluster.north`.
 `E2E_WAF_IMAGE` names the forge-waf image for the WAF spec (label `waf`);
 a development build of the operator defaults to `forge-waf:latest`, which
 only a release publishes, so push one with `cd waf && make docker-build

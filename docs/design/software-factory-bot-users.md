@@ -1,6 +1,6 @@
 # Design: bot users with scoped, rotating tokens
 
-Status: ready for review · Phase 1 of the [software factory plan](software-factory.md)
+Status: implemented (#863, #864, #865, #871; guide in [users](../resources/users.md#bots)) · Phase 1 of the [software factory plan](software-factory.md)
 
 ## Summary
 

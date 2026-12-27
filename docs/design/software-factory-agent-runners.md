@@ -1,6 +1,6 @@
 # Design: agent runners
 
-Status: ready for review · Phase 1 of the [software factory plan](software-factory.md)
+Status: implemented (#866, #867, #967, #968; guides in [runners](../resources/runners.md#agent-runners) and [AI agents](../gitea/agents.md)) · Phase 1 of the [software factory plan](software-factory.md)
 
 ## Summary
 
@@ -300,6 +300,15 @@ The gateway's namespace must not be the Runner's. The runner's ServiceAccount ho
   - A Forgejo Ephemeral agent Runner reports `KubernetesBackendUnsupported` with the new message.
 - **e2e (`test/e2e`, on the minikube kvm2 environment with Cilium).** An agent Runner on each forge. A workflow checks out the repo, calls the gateway (a stub HTTP server is enough), resolves and fetches an allowed FQDN, and then fails to fetch `example.com`, resolve `example.com`, reach the API server, or reach a pod in another namespace. A job that runs past `maxDurationMinutes` fails.
 - **e2e without Cilium.** The same Runner with only `cidrs` works; adding an FQDN gives `CiliumRequired` and no runner pods.
+
+### Result: on a cluster
+
+Run for #964, on 26 Dec 2026, from `main` after #967 and #968.
+
+- **`make minikube` (Cilium, CRI-O).** `make test-e2e`: 20 of 20 specs on Gitea and Forgejo, the agent specs included (#968).
+- **kind v0.33.0 (kindnet's NetworkPolicy, containerd 2.3) with gVisor release-20261225.0.** `make test-e2e E2E_FOCUS='!waf' E2E_RUNTIME_CLASS=gvisor`: 18 of 18 on both forges. The WAF specs were left out because they need an ingress. Agent jobs ran under runsc with plain NetworkPolicy egress: a PR from the bot, the gateway reachable, the decoy, the API server and the internet not, CI held for approval, and the `maxDurationMinutes` job stopped.
+- **The same kind cluster, a Runner by hand.** With only `egress.cidrs`, the Runner is `Ready` and its NetworkPolicy allows the CIDR. Adding an `fqdns` entry makes it `CiliumRequired`, and a Persistent Runner's StatefulSet scales to 0.
+- **gVisor on `make minikube` doesn't start containers.** CRI-O asks runsc to join a UTS namespace it doesn't support, which `--uts-namespace-policy=ignore` gets past. After that the pod's sandbox starts, but the container's image is empty inside it (`error finding executable`). CRI-O mounts the container's root filesystem for `create` and then unmounts it; runc already holds the mount, but runsc's gofer opens the bare directory. gVisor supports containerd, so run the gVisor pass on a containerd cluster.
 
 ## Rollout
 
