@@ -979,10 +979,17 @@ func valkeyIssuer(gitea *hyperv1.Forge) *valkeyv1.IssuerRef {
 }
 
 // upsertValkey - Create or update a valkey cluster {{{
+//
+// The Valkey has no volumePermissions: its init container runs as root,
+// which the restricted Pod Security level refuses, and the pods' fsGroup
+// already makes the volumes writable. Its clusterDomain is the cluster's,
+// so the names its nodes announce resolve: Gitea follows the cluster's
+// redirects to them.
 func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge) error {
 	logger := log.FromContext(ctx)
 	l := labels(gitea.Name)
 	l["app.kubernetes.io/component"] = "cache"
+	domain := r.clusterDomain(ctx, gitea)
 	vk := &valkeyv1.Valkey{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      gitea.Name + "-valkey",
@@ -990,10 +997,10 @@ func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge
 			Labels:    l,
 		},
 		Spec: valkeyv1.ValkeySpec{
-			Shards:            3,
-			VolumePermissions: true,
-			Prometheus:        gitea.Spec.Prometheus,
-			PrometheusLabels:  gitea.Spec.PrometheusLabels,
+			Shards:           3,
+			ClusterDomain:    domain,
+			Prometheus:       gitea.Spec.Prometheus,
+			PrometheusLabels: gitea.Spec.PrometheusLabels,
 		},
 	}
 	if gitea.Spec.TLS {
@@ -1015,10 +1022,26 @@ func (r *ForgeReconciler) upsertValkey(ctx context.Context, gitea *hyperv1.Forge
 	} else if err != nil {
 		return err
 	}
+	changed := false
 	// A suspension hibernated it; the Valkey operator wakes it on the same
 	// volumes.
 	if _, ok := vk.Annotations[valkeyHibernation]; ok {
 		delete(vk.Annotations, valkeyHibernation)
+		changed = true
+	}
+	// Valkeys made before both were set never started, or can't be
+	// reached: put them right. The Valkey operator rolls the pods.
+	if metav1.IsControlledBy(vk, gitea) {
+		if vk.Spec.VolumePermissions {
+			vk.Spec.VolumePermissions = false
+			changed = true
+		}
+		if vk.Spec.ClusterDomain != domain {
+			vk.Spec.ClusterDomain = domain
+			changed = true
+		}
+	}
+	if changed {
 		return r.Update(ctx, vk)
 	}
 	return nil

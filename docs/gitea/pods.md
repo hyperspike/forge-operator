@@ -217,4 +217,5 @@ Runs the `-rootless` variant of `spec.image` with every container as UID
 
 The operator detects the cluster's DNS domain, falling back to
 `cluster.local` (or the manager's `CLUSTER_DOMAIN`). Set `spec.clusterDomain`
-if detection picks the wrong one; it goes into certificates' names.
+if detection picks the wrong one; it goes into certificates' names and the
+Valkey cluster's (`spec.valkey`), whose nodes announce names in it.

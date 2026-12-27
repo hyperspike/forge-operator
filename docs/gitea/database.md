@@ -117,6 +117,11 @@ fine for a single pod. With `spec.tls`, Valkey serves TLS from the same
 issuer, which needs Valkey operator v0.1.0 or later: older ones ignore the
 `issuerRef` it is set with. With `spec.prometheus` it gets ServiceMonitors too.
 
+Its pods meet the `restricted` Pod Security Standard: they make their volumes
+writable through `fsGroup`, without the Valkey operator's root init container
+(`volumePermissions`), which the operator turns off on Valkeys it created
+earlier.
+
 `CacheReady` reports Valkey's state; without the Valkey operator's CRD it
 is False with reason `ValkeyOperatorMissing`, and the forge continues once
 the operator is installed. Turning Valkey off rolls Gitea back
