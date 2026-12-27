@@ -29,14 +29,15 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.gateway) || !has(self.gateway.certificate) || has(self.gateway.certificate.issuer) || has(self.certIssuer)",message="gateway.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || !has(self.ingress.certificate) || has(self.ingress.certificate.issuer) || has(self.certIssuer)",message="ingress.certificate needs an issuer, or spec.certIssuer to default to"
 // +kubebuilder:validation:XValidation:rule="!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls) && self.tls)",message="trustCertIssuer needs tls"
-// +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook'])",message="backup needs objectStorage of type s3, gcs, azure or rook"
-// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook'])",message="restore needs objectStorage of type s3, gcs, azure or rook"
+// +kubebuilder:validation:XValidation:rule="!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook', 'b2'])",message="backup needs objectStorage of type s3, gcs, azure, rook or b2"
+// +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type) && self.objectStorage.type in ['s3', 'gcs', 'azure', 'rook', 'b2'])",message="restore needs objectStorage of type s3, gcs, azure, rook or b2"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage) && self.restore.source.type == self.objectStorage.type)",message="restore.source must be in the instance's objectStorage type"
 // +kubebuilder:validation:XValidation:rule="!has(self.restore) || (has(oldSelf.restore) && self.restore == oldSelf.restore)",message="restore can only be set when the Gitea is created, and can't change"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'mailer' && (c.section.lowerAscii() != 'service' || c.settings.all(k, k.upperAscii() != 'ENABLE_NOTIFY_MAIL')))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'mailer' && (e.section.lowerAscii() != 'service' || e.key.upperAscii() != 'ENABLE_NOTIFY_MAIL'))))",message="with smtp set, the operator owns [mailer] and [service] ENABLE_NOTIFY_MAIL"
 // +kubebuilder:validation:XValidation:rule="!has(self.prometheus) || !self.prometheus || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'metrics' || c.settings.all(k, !(k.upperAscii() in ['ENABLED', 'TOKEN'])))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'metrics' || !(e.key.upperAscii() in ['ENABLED', 'TOKEN']))))",message="with prometheus set, the operator owns [metrics] ENABLED and TOKEN"
 // +kubebuilder:validation:XValidation:rule="!has(self.signing) || ((!has(self.config) || self.config.all(c, c.section.lowerAscii() != 'repository.signing' || c.settings.all(k, !(k.upperAscii() in ['SIGNING_KEY', 'SIGNING_NAME', 'SIGNING_EMAIL', 'SIGNING_FORMAT', 'FORMAT'])))) && (!has(self.configFrom) || self.configFrom.all(e, e.section.lowerAscii() != 'repository.signing' || !(e.key.upperAscii() in ['SIGNING_KEY', 'SIGNING_NAME', 'SIGNING_EMAIL', 'SIGNING_FORMAT', 'FORMAT']))))",message="with signing set, the operator owns [repository.signing] SIGNING_KEY, SIGNING_NAME, SIGNING_EMAIL, SIGNING_FORMAT and FORMAT"
 // +kubebuilder:validation:XValidation:rule="!has(self.objectStorage) || !has(self.objectStorage.type) || self.objectStorage.type != 'azure' || !has(self.image) || !self.image.lowerAscii().matches('^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)')",message="Forgejo can't use objectStorage of type azure"
+// +kubebuilder:validation:XValidation:rule="!has(self.objectStorage) || !has(self.objectStorage.credentials) || self.objectStorage.credentials != 'webIdentity' || !has(self.image) || !self.image.lowerAscii().matches('^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)')",message="Forgejo can't use objectStorage credentials webIdentity"
 type ForgeSpec struct {
 	// ingress for external access. Leave it unset when using gateway.
 	// +optional
@@ -385,7 +386,7 @@ type ForgeSpec struct {
 
 	// backup enables backups: the operator creates a backup bucket next to
 	// the instance's bucket, lets Gitea write to it, and creates a Backup on
-	// schedule. Needs objectStorage of type s3, gcs, azure or rook.
+	// schedule. Needs objectStorage of type s3, gcs, azure, rook or b2.
 	// +optional
 	Backup *GiteaBackupSpec `json:"backup,omitempty"`
 
@@ -805,7 +806,9 @@ type PostgresSpec struct {
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="!has(self.credentials) || self.credentials == 'accessKey' || self.type == 's3'",message="irsa and podIdentity need type s3"
+// +kubebuilder:validation:XValidation:rule="!has(self.credentials) || self.credentials == 'accessKey' || (self.credentials in ['irsa', 'podIdentity'] && has(self.type) && self.type == 's3') || (self.credentials == 'webIdentity' && has(self.type) && self.type == 'b2')",message="irsa and podIdentity need type s3, and webIdentity type b2"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'b2' || has(self.region)",message="b2 needs a region"
+// +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'b2' || !has(self.kmsKey)",message="b2 buckets are encrypted with SSE-B2; kmsKey isn't supported"
 // +kubebuilder:validation:XValidation:rule="!has(self.roleArn) || (has(self.credentials) && self.credentials != 'accessKey')",message="roleArn needs credentials irsa or podIdentity"
 // +kubebuilder:validation:XValidation:rule="!has(self.type) || self.type != 'azure' || has(self.region)",message="azure needs a region"
 // +kubebuilder:validation:XValidation:rule="(has(self.type) && self.type == 'rook') == has(self.storageClassName)",message="type rook needs a storageClassName, and only rook takes one"
@@ -814,9 +817,10 @@ type PostgresSpec struct {
 type ObjectSpec struct {
 	// type of object storage. azure is Azure Blob Storage, which only Gitea
 	// supports, not Forgejo. rook is a Ceph RADOS Gateway bucket, claimed
-	// through an ObjectBucketClaim of storageClassName.
+	// through an ObjectBucketClaim of storageClassName. b2 is Backblaze B2,
+	// managed through its S3-compatible and IAM APIs.
 	// +kubebuilder:default:="minio"
-	// +kubebuilder:validation:Enum=minio;gcs;s3;azure;rook
+	// +kubebuilder:validation:Enum=minio;gcs;s3;azure;rook;b2
 	// +optional
 	Type string `json:"type,omitempty"`
 
@@ -839,7 +843,9 @@ type ObjectSpec struct {
 	StorageClassName string `json:"storageClassName,omitempty"`
 
 	// region of the bucket. For azure it is the storage account's location,
-	// such as westeurope, and is required.
+	// such as westeurope, and is required. For b2 it is the B2 account's
+	// region, such as us-west-004, and is required: B2 makes an account's
+	// buckets only there.
 	// +optional
 	Region string `json:"region,omitempty"`
 
@@ -862,17 +868,21 @@ type ObjectSpec struct {
 	// an IAM user (s3), a service account (gcs) or a storage account key
 	// (azure) in the <name>-object Secret, rotated weekly; for rook, the key
 	// of the gateway user Rook made for the claim, in the Secret named for
-	// the bucket, which Rook doesn't rotate. irsa and
-	// podIdentity (s3 only)
-	// instead let Gitea's ServiceAccount assume an IAM role, through IRSA or
-	// EKS Pod Identity, so no key exists; podIdentity needs the operator's
-	// --eks-cluster-name.
-	// +kubebuilder:validation:Enum=accessKey;irsa;podIdentity
+	// the bucket, which Rook doesn't rotate; for b2, a B2 IAM user's key,
+	// rotated weekly. irsa and podIdentity (s3 only) instead let Gitea's
+	// ServiceAccount assume an IAM role, through IRSA or EKS Pod Identity,
+	// so no key exists; podIdentity needs the operator's
+	// --eks-cluster-name. webIdentity (b2 only, and Gitea only, not
+	// Forgejo) lets Gitea trade its ServiceAccount token at B2's STS for a
+	// B2 IAM role's credentials; the cluster's OIDC issuer must be
+	// reachable from the internet.
+	// +kubebuilder:validation:Enum=accessKey;irsa;podIdentity;webIdentity
 	// +kubebuilder:default:=accessKey
 	// +optional
 	Credentials string `json:"credentials,omitempty"`
 
-	// roleArn is an existing IAM role for irsa or podIdentity. When empty the
+	// roleArn is an existing IAM role for irsa, podIdentity or webIdentity
+	// (a B2 IAM role). When empty the
 	// operator creates a role that can use only this Gitea's bucket and key,
 	// and deletes it with the bucket. A role you supply must trust Gitea's
 	// ServiceAccount and grant the bucket itself.

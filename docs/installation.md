@@ -219,11 +219,12 @@ Other environment variables the manager reads:
 | Variable | |
 |----------|---|
 | `AWS_REGION` | Region for `type: s3` buckets that don't set `spec.objectStorage.region`; `us-east-1` when unset. |
+| `B2_ACCESS_KEY_ID`, `B2_SECRET_ACCESS_KEY` | The operator's B2 IAM key, for `type: b2`. The chart sets them from `cloud.b2.secretName`; see [B2](object-storage/b2.md#the-operators-key). |
 | `CLUSTER_DOMAIN` | The cluster DNS domain when cert-manager can't tell it. Without it, the operator reads the domain from its own pod's DNS search list, then assumes `cluster.local`. `spec.clusterDomain` overrides it per instance. |
 
 The cloud flags are explained in the [object storage](object-storage/README.md)
-pages for [AWS](object-storage/aws.md), [Google Cloud](object-storage/gcp.md)
-and [Azure](object-storage/azure.md).
+pages for [AWS](object-storage/aws.md), [Google Cloud](object-storage/gcp.md),
+[Azure](object-storage/azure.md) and [B2](object-storage/b2.md).
 
 ### Watched namespaces
 

@@ -1124,7 +1124,7 @@ spec:
                 description: |-
                   backup enables backups: the operator creates a backup bucket next to
                   the instance's bucket, lets Gitea write to it, and creates a Backup on
-                  schedule. Needs objectStorage of type s3, gcs, azure or rook.
+                  schedule. Needs objectStorage of type s3, gcs, azure, rook or b2.
                 properties:
                   keep:
                     default: 7
@@ -8039,15 +8039,19 @@ spec:
                       an IAM user (s3), a service account (gcs) or a storage account key
                       (azure) in the <name>-object Secret, rotated weekly; for rook, the key
                       of the gateway user Rook made for the claim, in the Secret named for
-                      the bucket, which Rook doesn't rotate. irsa and
-                      podIdentity (s3 only)
-                      instead let Gitea's ServiceAccount assume an IAM role, through IRSA or
-                      EKS Pod Identity, so no key exists; podIdentity needs the operator's
-                      --eks-cluster-name.
+                      the bucket, which Rook doesn't rotate; for b2, a B2 IAM user's key,
+                      rotated weekly. irsa and podIdentity (s3 only) instead let Gitea's
+                      ServiceAccount assume an IAM role, through IRSA or EKS Pod Identity,
+                      so no key exists; podIdentity needs the operator's
+                      --eks-cluster-name. webIdentity (b2 only, and Gitea only, not
+                      Forgejo) lets Gitea trade its ServiceAccount token at B2's STS for a
+                      B2 IAM role's credentials; the cluster's OIDC issuer must be
+                      reachable from the internet.
                     enum:
                     - accessKey
                     - irsa
                     - podIdentity
+                    - webIdentity
                     type: string
                   endpoint:
                     description: |-
@@ -8074,11 +8078,14 @@ spec:
                   region:
                     description: |-
                       region of the bucket. For azure it is the storage account's location,
-                      such as westeurope, and is required.
+                      such as westeurope, and is required. For b2 it is the B2 account's
+                      region, such as us-west-004, and is required: B2 makes an account's
+                      buckets only there.
                     type: string
                   roleArn:
                     description: |-
-                      roleArn is an existing IAM role for irsa or podIdentity. When empty the
+                      roleArn is an existing IAM role for irsa, podIdentity or webIdentity
+                      (a B2 IAM role). When empty the
                       operator creates a role that can use only this Gitea's bucket and key,
                       and deletes it with the bucket. A role you supply must trust Gitea's
                       ServiceAccount and grant the bucket itself.
@@ -8102,19 +8109,28 @@ spec:
                     description: |-
                       type of object storage. azure is Azure Blob Storage, which only Gitea
                       supports, not Forgejo. rook is a Ceph RADOS Gateway bucket, claimed
-                      through an ObjectBucketClaim of storageClassName.
+                      through an ObjectBucketClaim of storageClassName. b2 is Backblaze B2,
+                      managed through its S3-compatible and IAM APIs.
                     enum:
                     - minio
                     - gcs
                     - s3
                     - azure
                     - rook
+                    - b2
                     type: string
                 type: object
                 x-kubernetes-validations:
-                - message: irsa and podIdentity need type s3
+                - message: irsa and podIdentity need type s3, and webIdentity type
+                    b2
                   rule: '!has(self.credentials) || self.credentials == ''accessKey''
-                    || self.type == ''s3'''
+                    || (self.credentials in [''irsa'', ''podIdentity''] && has(self.type)
+                    && self.type == ''s3'') || (self.credentials == ''webIdentity''
+                    && has(self.type) && self.type == ''b2'')'
+                - message: b2 needs a region
+                  rule: '!has(self.type) || self.type != ''b2'' || has(self.region)'
+                - message: b2 buckets are encrypted with SSE-B2; kmsKey isn't supported
+                  rule: '!has(self.type) || self.type != ''b2'' || !has(self.kmsKey)'
                 - message: roleArn needs credentials irsa or podIdentity
                   rule: '!has(self.roleArn) || (has(self.credentials) && self.credentials
                     != ''accessKey'')'
@@ -8415,7 +8431,8 @@ spec:
                         description: region of the bucket.
                         type: string
                       type:
-                        description: 'type of object storage: s3, gcs, azure or rook.'
+                        description: 'type of object storage: s3, gcs, azure, rook
+                          or b2.'
                         type: string
                     required:
                     - bucket
@@ -9199,12 +9216,16 @@ spec:
             - message: trustCertIssuer needs tls
               rule: '!has(self.trustCertIssuer) || !self.trustCertIssuer || (has(self.tls)
                 && self.tls)'
-            - message: backup needs objectStorage of type s3, gcs, azure or rook
+            - message: backup needs objectStorage of type s3, gcs, azure, rook or
+                b2
               rule: '!has(self.backup) || (has(self.objectStorage) && has(self.objectStorage.type)
-                && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook''])'
-            - message: restore needs objectStorage of type s3, gcs, azure or rook
+                && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook'',
+                ''b2''])'
+            - message: restore needs objectStorage of type s3, gcs, azure, rook or
+                b2
               rule: '!has(self.restore) || (has(self.objectStorage) && has(self.objectStorage.type)
-                && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook''])'
+                && self.objectStorage.type in [''s3'', ''gcs'', ''azure'', ''rook'',
+                ''b2''])'
             - message: restore.source must be in the instance's objectStorage type
               rule: '!has(self.restore) || !has(self.restore.source) || (has(self.objectStorage)
                 && self.restore.source.type == self.objectStorage.type)'
@@ -9238,6 +9259,10 @@ spec:
             - message: Forgejo can't use objectStorage of type azure
               rule: '!has(self.objectStorage) || !has(self.objectStorage.type) ||
                 self.objectStorage.type != ''azure'' || !has(self.image) || !self.image.lowerAscii().matches(''^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)'')'
+            - message: Forgejo can't use objectStorage credentials webIdentity
+              rule: '!has(self.objectStorage) || !has(self.objectStorage.credentials)
+                || self.objectStorage.credentials != ''webIdentity'' || !has(self.image)
+                || !self.image.lowerAscii().matches(''^([^@]*forgejo[^@]*/|([^@]*/)?[^@:/]*forgejo)'')'
           status:
             description: status is the observed state of the forge.
             properties:

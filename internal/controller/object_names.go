@@ -75,12 +75,13 @@ var (
 // objectBucketName returns the name of the Gitea's bucket,
 // <prefix>-<name>-<namespace>-<ingress host> (see objectPrefix). Earlier
 // releases always used that name, so it is kept whenever the provider
-// accepts it and existing buckets are still found. Otherwise (too long, no ingress host, or dots on GCS) the name is
+// accepts it and existing buckets are still found. Otherwise (too long, no ingress host, or dots on GCS or B2) the name is
 // shortened, with a hash of the full name to keep it unique.
 func objectBucketName(gitea *hyperv1.Forge) string {
 	full := objectPrefix(gitea) + "-" + gitea.Name + "-" + gitea.Namespace + "-" + gitea.Spec.Ingress.Host
-	gcs := objectStorageType(gitea) == GCS
-	if bucketNameRE.MatchString(full) && !strings.Contains(full, "..") && (!gcs || !strings.Contains(full, ".")) {
+	// GCS allows dots only in verified domains, and B2 advises against them.
+	noDots := objectStorageType(gitea) == GCS || objectStorageType(gitea) == B2
+	if bucketNameRE.MatchString(full) && !strings.Contains(full, "..") && (!noDots || !strings.Contains(full, ".")) {
 		return full
 	}
 	return hashedName(full, 63)

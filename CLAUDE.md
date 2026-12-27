@@ -175,6 +175,9 @@ module through `replace` directives, so after changing the root `go.mod` run
   `internal/client/object_rgw.go`): the forge's in its namespace, backup
   buckets' in the operator's, where the forge's ServiceAccount can't read
   the owner keys; bucket policies grant them to the forge's gateway user.
+  `type: b2` (`internal/client/object_b2.go`) uses B2's AWS-shaped IAM with
+  inline policies only (2,048 characters per user); `credentials:
+  webIdentity` mounts a token for B2's STS (`gitea_b2.go`), Gitea only.
 - Images are published for `linux/amd64` and `linux/arm64` without QEMU:
   Go cross-compiles each architecture and the Dockerfiles only `COPY` the
   binary for `TARGETARCH`. Keep them free of `RUN` steps and keep both

@@ -102,6 +102,7 @@ const (
 	GCS             = "gcs"
 	S3              = "s3"
 	Azure           = "azure"
+	B2              = "b2"
 	Gitea           = "gitea"
 	Metrics         = "metrics"
 	objectFinalizer = "object.hyperspike.io/finalizer"
@@ -1153,6 +1154,9 @@ AZURE_BLOB_CONTAINER=` + hclient.AzureContainer
 		if endPoint == "" && gitea.Spec.ObjectStorage.Type == S3 {
 			endPoint = fmt.Sprintf("s3.%s.amazonaws.com", region)
 		}
+		if endPoint == "" && gitea.Spec.ObjectStorage.Type == B2 {
+			endPoint = hclient.B2S3Host(region)
+		}
 		if object.endpoint != "" {
 			endPoint, region = object.endpoint, object.region
 		}
@@ -1163,6 +1167,11 @@ MINIO_SECRET_ACCESS_KEY=` + secret + `
 MINIO_LOCATION=` + region + `
 MINIO_USE_SSL=` + strconv.FormatBool(!object.insecure) + `
 MINIO_BUCKET=` + objectBucketName(gitea)
+		if objectCredentials(gitea) == credentialsWebIdentity {
+			// Gitea's minio-go trades the token in AWS_WEB_IDENTITY_TOKEN_FILE
+			// at its IAM endpoint (applyWebIdentity).
+			storage += "\nMINIO_IAM_ENDPOINT=" + hclient.B2STSEndpoint()
+		}
 	}
 	return storage
 }
@@ -2745,6 +2754,13 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 			return err
 		}
 		addRestoreContainer(gitea, &sts.Spec.Template.Spec, src)
+	}
+	if gitea.Spec.ObjectStorage != nil && objectCredentials(gitea) == credentialsWebIdentity {
+		sa, err := r.giteaSa(ctx, gitea)
+		if err != nil {
+			return err
+		}
+		applyWebIdentity(gitea, sa.Annotations[objectRoleAnnotation], &sts.Spec.Template.Spec)
 	}
 	addSigning(gitea, &sts.Spec.Template.Spec, signing)
 	applyPodOptions(gitea, &sts.Spec.Template, labels(gitea.Name))

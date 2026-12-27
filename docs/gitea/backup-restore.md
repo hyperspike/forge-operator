@@ -1,8 +1,8 @@
 # Backup and restore
 
 Backups need [object storage](../object-storage/README.md) of type `s3`,
-`gcs`, `azure` or `rook`: they go to a second bucket in the same cloud or
-Ceph object store, which outlives the instance. On Rook the backup bucket is
+`gcs`, `azure`, `rook` or `b2`: they go to a second bucket in the same cloud,
+Ceph object store or B2 account, which outlives the instance. On Rook the backup bucket is
 claimed in the operator's namespace and granted through a bucket policy; see
 [Rook](../object-storage/rook.md#backups-and-restores).
 
