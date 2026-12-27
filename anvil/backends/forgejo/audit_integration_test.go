@@ -20,6 +20,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -31,8 +33,6 @@ import (
 
 	"github.com/go-logr/logr/testr"
 	"github.com/jackc/pgx/v5"
-
-	auth "forgejo.org/models/auth"
 
 	"hyperspike.io/forge-operator/anvil/internal/audit"
 	anvil "hyperspike.io/forge-operator/anvil/internal/backend"
@@ -114,9 +114,15 @@ func (r *memReporter) state() audit.Status {
 // attributed to it, secrets stay out of the trail, changes made while the
 // feed is down arrive when it returns, and a lost slot is reported as a
 // gap.
+//
+// The allowlist follows the Forgejo anvil is built with. Against another
+// release (FORGEJO_IMAGE, as test-integration-minimum sets it) tables and
+// columns may be missing, so the exact schema check is skipped and the feed
+// may stream in SchemaDrift, as it does on such a forge.
 func TestAuditChangeFeed(t *testing.T) {
 	root := t.TempDir()
-	ini, pg := forgetest.MigratedDBContainer(t, forgetest.Image("FORGEJO_IMAGE", defaultImage),
+	image := forgetest.Image("FORGEJO_IMAGE", defaultImage)
+	ini, pg := forgetest.MigratedDBContainer(t, image,
 		"\n[repository]\nROOT = "+root+"\n", "-c", "wal_level=logical")
 	t.Setenv("GITEA_APP_INI", ini)
 	t.Setenv(audit.EnvAudit, "changefeed")
@@ -134,7 +140,12 @@ func TestAuditChangeFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("schema", func(t *testing.T) { checkMigratedSchema(t, owner) })
+	t.Run("schema", func(t *testing.T) {
+		if image != defaultImage {
+			t.Skipf("the allowlist follows %s, not %s", defaultImage, image)
+		}
+		checkMigratedSchema(t, owner)
+	})
 
 	creds := t.TempDir()
 	for k, v := range map[string]string{"username": "forge_audit", "password": "audit"} {
@@ -154,7 +165,11 @@ func TestAuditChangeFeed(t *testing.T) {
 		done := make(chan struct{})
 		go func() { _ = f.Start(fctx); close(done) }()
 		deadline := time.Now().Add(60 * time.Second)
-		for reporter.state().State != audit.StateDerived {
+		streaming := func() bool {
+			st := reporter.state().State
+			return st == audit.StateDerived || (image != defaultImage && st == audit.StateSchemaDrift)
+		}
+		for !streaming() {
 			if time.Now().After(deadline) {
 				cancel()
 				t.Fatalf("feed not streaming: %+v", reporter.state())
@@ -198,10 +213,7 @@ func TestAuditChangeFeed(t *testing.T) {
 
 	// Someone else's writes: a token, a promotion.
 	admin := account(ctx, t, "lower_name = ?", adminName)
-	tok := &auth.AccessToken{UID: admin.ID, Name: "agent", Scope: "write:repository"}
-	if err := auth.NewAccessToken(ctx, tok); err != nil {
-		t.Fatal(err)
-	}
+	tok := addToken(t, owner, admin.ID, "agent", "write:repository")
 	added := sink.wait(t, "user:accesstoken:add", "agent")
 	if added.Metadata["token_last_eight"] != tok.TokenLastEight || added.Metadata[audit.MetaAttribution] != audit.AttributionNone {
 		t.Errorf("token: %+v", added)
@@ -216,10 +228,7 @@ func TestAuditChangeFeed(t *testing.T) {
 	if _, err := owner.Exec(ctx, `UPDATE "user" SET is_restricted = false WHERE id = $1`, admin.ID); err != nil {
 		t.Fatal(err)
 	}
-	tok2 := &auth.AccessToken{UID: admin.ID, Name: "while-down", Scope: "read:issue"}
-	if err := auth.NewAccessToken(ctx, tok2); err != nil {
-		t.Fatal(err)
-	}
+	tok2 := addToken(t, owner, admin.ID, "while-down", "read:issue")
 	stop = start()
 	sink.wait(t, "user:accesstoken:add", "while-down")
 	sink.wait(t, "user:status:restricted", "Unrestricted")
@@ -255,6 +264,31 @@ func TestAuditChangeFeed(t *testing.T) {
 			}
 		}
 	}
+}
+
+// testToken is an access token addToken wrote.
+type testToken struct{ Token, TokenHash, TokenLastEight string }
+
+// addToken writes an access token as Forgejo does, in SQL rather than
+// through Forgejo's models: those follow the Forgejo anvil is built with,
+// and write columns an older release (FORGEJO_IMAGE) doesn't have.
+func addToken(t *testing.T, conn *pgx.Conn, uid int64, name, scope string) testToken {
+	t.Helper()
+	random := func(n int) string {
+		b := make([]byte, n)
+		_, _ = rand.Read(b)
+		return hex.EncodeToString(b)
+	}
+	tok := testToken{Token: random(20), TokenHash: random(50)}
+	tok.TokenLastEight = tok.Token[len(tok.Token)-8:]
+	now := time.Now().Unix()
+	if _, err := conn.Exec(t.Context(), `INSERT INTO access_token
+		(uid, name, token_hash, token_salt, token_last_eight, scope, created_unix, updated_unix)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
+		uid, name, tok.TokenHash, random(5), tok.TokenLastEight, scope, now); err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }
 
 // checkMigratedSchema checks the allowlist against the schema the Forgejo
