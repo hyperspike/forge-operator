@@ -39,9 +39,11 @@ const (
 	postgresPort  = "5432/tcp"
 	// dbName is the database, user and password.
 	dbName = "forge"
-	// superuser is the image's bootstrap superuser, used only to create the
-	// forge's role and to check it.
-	superuser = "postgres"
+	// Superuser is the image's bootstrap Superuser, whose password is its
+	// name. The helpers use it only to create the forge's role and check
+	// it; a suite uses it for what the Postgres operator does, such as
+	// creating the audit replication role.
+	Superuser = "postgres"
 )
 
 // initSQL gives the forge a role without SUPERUSER that owns its database,
@@ -92,8 +94,8 @@ func MigratedDBContainer(t *testing.T, image, extra string, postgresArgs ...stri
 		network.WithNetwork([]string{"db"}, nw),
 		testcontainers.WithExposedPorts(postgresPort),
 		testcontainers.WithEnv(map[string]string{
-			"POSTGRES_USER":     superuser,
-			"POSTGRES_PASSWORD": superuser,
+			"POSTGRES_USER":     Superuser,
+			"POSTGRES_PASSWORD": Superuser,
 		}),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(initSQL),
@@ -114,7 +116,7 @@ func MigratedDBContainer(t *testing.T, image, extra string, postgresArgs ...stri
 
 	// Fail loudly if the role somehow is a superuser: the point of the
 	// role is that it isn't.
-	code, out, err := pg.Exec(ctx, []string{"psql", "-U", superuser, "-tAc",
+	code, out, err := pg.Exec(ctx, []string{"psql", "-U", Superuser, "-tAc",
 		"SELECT rolsuper FROM pg_roles WHERE rolname = '" + dbName + "'"}, tcexec.Multiplexed())
 	if err != nil {
 		t.Fatal(err)

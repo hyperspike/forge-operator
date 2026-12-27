@@ -136,7 +136,14 @@ func TestAuditChangeFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = owner.Close(context.Background()) }()
-	if _, err := owner.Exec(ctx, `CREATE ROLE forge_audit LOGIN REPLICATION PASSWORD 'audit'`); err != nil {
+	// The Postgres operator creates the replication role, as a superuser:
+	// the forge's role can't.
+	super, err := pgx.Connect(ctx, "postgres://"+forgetest.Superuser+":"+forgetest.Superuser+"@"+host+"/forge?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = super.Close(context.Background()) }()
+	if _, err := super.Exec(ctx, `CREATE ROLE forge_audit LOGIN REPLICATION PASSWORD 'audit'`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -254,7 +261,7 @@ func TestAuditChangeFeed(t *testing.T) {
 
 	// Lost: the slot is dropped while the feed is down.
 	stop()
-	if _, err := owner.Exec(ctx, `SELECT pg_drop_replication_slot($1)`, audit.SlotName); err != nil {
+	if _, err := super.Exec(ctx, `SELECT pg_drop_replication_slot($1)`, audit.SlotName); err != nil {
 		t.Fatal(err)
 	}
 	if reporter.state().LastConfirmed == nil {
