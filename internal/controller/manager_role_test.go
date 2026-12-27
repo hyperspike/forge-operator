@@ -155,6 +155,9 @@ var _ = Describe("Manager role", func() {
 		cluster := &cnpgv1.Cluster{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-db", Namespace: DEFAULT}, cluster)).To(Succeed())
 		Expect(cluster.Spec.PostgresConfiguration.Parameters).To(HaveKeyWithValue("max_slot_wal_keep_size", "1024MB"))
+		// CloudNativePG's webhook refuses synchronizeLogicalDecoding without them.
+		Expect(cluster.Spec.PostgresConfiguration.Parameters).To(HaveKeyWithValue("hot_standby_feedback", "on"))
+		Expect(cluster.Spec.PostgresConfiguration.Parameters).To(HaveKeyWithValue("sync_replication_slots", "on"))
 		Expect(cluster.Spec.Managed.Roles).To(ContainElement(SatisfyAll(
 			HaveField("Name", name+"_audit"), HaveField("Replication", true), HaveField("Login", true),
 			HaveField("PasswordSecret.Name", name+"-db-audit"))))

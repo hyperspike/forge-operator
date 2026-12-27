@@ -35,7 +35,7 @@ const (
 	auditRunDir    = "/run/anvil"
 	accessLogPath  = auditRunDir + "/access.sock"
 	// disableQueryToken keeps tokens out of URLs, and so out of the log.
-	disableQueryToken = "DISABLE_QUERY_AUTH_TOKEN"
+	disableQueryToken = "DISABLE_QUERY_AUTH_TOKEN" // #nosec G101 -- a setting name, not a credential
 	// auditBotsKey is where the status ConfigMap lists the bot users;
 	// anvil's audit.BotsKey.
 	auditBotsKey = "bots"

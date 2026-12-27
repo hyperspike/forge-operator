@@ -75,7 +75,11 @@ spec:
   `zalando` it also sets `wal_level: logical`, which Patroni applies by
   **restarting Postgres once** when audit is first turned on: plan for a
   short database outage, replicas first, then a switchover. CloudNativePG
-  already runs `wal_level: logical`, so it doesn't restart. Turning audit
+  already runs `wal_level: logical`, so it doesn't restart; there the
+  operator keeps the slot on the replicas with
+  `replicationSlots.highAvailability.synchronizeLogicalDecoding`, which
+  needs `hot_standby_feedback` and `sync_replication_slots` on, and sets
+  both. Turning audit
   off takes the role out of the cluster's spec (the provider leaves the
   database role in place) but keeps `wal_level`, so turning audit on
   again doesn't restart Postgres either.

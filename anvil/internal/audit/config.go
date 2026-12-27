@@ -38,7 +38,7 @@ const (
 	// is mounted at, holding username and password. The Secret may appear
 	// after anvil starts (the Zalando operator creates it), so the files
 	// are read on every connection attempt.
-	EnvCredentials = "ANVIL_AUDIT_CREDENTIALS"
+	EnvCredentials = "ANVIL_AUDIT_CREDENTIALS" // #nosec G101 -- an environment variable name
 	// EnvFailover creates the slot with failover = true, which CNPG's
 	// synchronizeLogicalDecoding needs to keep it on standbys.
 	EnvFailover = "ANVIL_AUDIT_SLOT_FAILOVER"
