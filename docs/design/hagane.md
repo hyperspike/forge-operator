@@ -1,0 +1,250 @@
+# Design: deploying Hagane
+
+Status: proposed. Decided with Dan, 2026-12-27: a new kind, gitdb through gitdb-operator, CloudNativePG only, and OpenBao with a development key file.
+
+## Summary
+
+A `Hagane` resource deploys Hagane (the forge Hyperspike writes), with gitdb (its git storage), their Postgres databases and Valkey. Upgrading one runs Hagane's own pre-flight check first, follows the plan the check returns, and refuses an upgrade the check blocks. That last part is slice U3 of Hagane's [maintenance and upgrades](https://github.com/hyperspike/hagane/blob/main/docs/design/maintenance-and-upgrades.md) design.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Hagane
+metadata:
+  name: hagane
+spec:
+  version: "0.42.0"            # or image:
+  host: git.example.com
+  replicas: 2
+  certIssuer: letsencrypt
+  ingress: {}                  # or gateway:
+  postgres:
+    instances: 3
+  gitdb:
+    replicas: 3
+    storage: {size: 100Gi}
+  objectStorage:
+    type: s3
+    endpoint: https://s3.eu-west-1.amazonaws.com
+    region: eu-west-1
+  secrets:
+    bao:
+      address: https://bao.vault.svc:8200
+      tokenSecret: {name: hagane-bao, key: token}
+  licence: {name: hagane-licence}
+```
+
+## Background
+
+- **`Forge` is shaped for Gitea.**
+  - Its config is app.ini, and several CEL rules name app.ini keys.
+  - Its pod runs Gitea's init containers and the anvil sidecar.
+  - Its readiness and admin token come from Gitea's API, and the other controllers use Gitea's SDK.
+  - Hagane has none of these, so it gets its own kind. `Forge` is unchanged.
+- **Hagane is many processes.** All of them come from one image, `hagane`:
+  - **`hagane serve`:** the API replicas. HTTP on `HAGANE_ADDR`; operations (`/healthz`, `/readyz`, `/metrics`) on `HAGANE_METRICS_LISTEN`; the authz gRPC service that gitdb's router calls, on `HAGANE_AUTHZ_LISTEN` (TLS 1.3).
+  - **Search nodes:** `serve` with `HAGANE_SEARCH_DIR`, stateful, mTLS between them.
+  - **The registry:** `hagane registry`, in front of CNCF distribution.
+  - **One-shot commands:** `migrate`, `maintenance on|off`, `upgrade check|plan`, `licence install`, `idp add`, `sync-gitdb-users`.
+- **gitdb is separate.**
+  - Its nodes are a `NodeSet` (`gitdb.hyperspike.io/v1alpha1`), which gitdb-operator rolls.
+  - Its router, reconciler and migrate Job are templates in gitdb's Helm chart, not resources of gitdb-operator. forge-operator deploys those three itself.
+  - Hagane reaches gitdb's router on 9443 with a bearer token for the `forge/hagane` service account.
+  - The router calls back into Hagane's authz service.
+  - gitdb trusts Hagane's `HAGANE_BASE_URL` as an OIDC issuer for users' git tokens.
+- **Four databases.**
+  - `hagane` needs Postgres 15 or newer and `pg_trgm`.
+  - `hagane_signals` is created by `migrate` if missing.
+  - The code graph (`codeboard`) needs `vector` and pgGraph, so it runs on the `graph-postgres` image.
+  - `gitdb` needs Postgres 16 or newer.
+  - Migrations make `hagane_app` and the `codeboard_*` roles NOLOGIN, and the installer makes them logins. One graph role needs BYPASSRLS, which only a superuser can grant.
+- **Upgrades have a check.**
+  - `hagane upgrade check --json`, run with the new image and the install's environment, only reads.
+  - It returns a plan: `online` (exit 0), `maintenance` (exit 10) or `blocked` (exit 1).
+  - It also returns its results and the steps: gitdb first, then maintenance on, migrate, roll the API, then search, then the registry, then maintenance off.
+  - `hagane serve` refuses to start on a schema older than itself, so the migration always comes before the roll.
+- **What the reconciler reuses from `Forge`:**
+  - CloudNativePG `Cluster`, `Database` and `DatabaseRole`, as Woodpecker already uses them;
+  - Valkey through valkey-operator;
+  - object storage (buckets, IRSA, keys);
+  - certificates, ingress and gateway;
+  - network policy;
+  - the dependency table, the config hash, and status written once per reconcile;
+  - `guardImage`'s rule that an image change is held until it is safe.
+
+## Goals
+
+1. A `Hagane` resource installs a working Hagane and gitdb, single-replica or scaled, on CloudNativePG, with TLS, and reports `Ready`.
+2. Changing `version` or `image` upgrades it, as Hagane's plan says:
+   - an online plan migrates, then rolls;
+   - a maintenance plan drains, migrates, rolls, then ends the window;
+   - a blocked plan holds the old version and says why, in a condition and an event.
+3. An upgrade never runs the new binary's `serve` before its migration, and never migrates under a running process the migration's `min_binary` excludes.
+4. Secrets are sealed by OpenBao in production. Without it, a generated key file runs the install, and it is marked as development.
+5. Reconciles use watches, as the rest of the operator does: CNPG, Valkey, NodeSet, Jobs, Secrets.
+
+## Non-goals
+
+- Users, Orgs, Repos, Runners and OAuthApps on Hagane. Those controllers use Gitea's SDK. Hagane support needs an interface over a generated Hagane client, in a later design.
+- Zalando Postgres, and external databases.
+- Hagane's backups and restore, which are Hagane's own (base-backup catalogs, `restore reconcile`). The upgrade check refuses an upgrade with no recent restorable cut, which is the guard `Forge`'s pre-upgrade backup is.
+- Codeboard as its own deployment. `serve` runs the graph workers in-process.
+- Several cells. One `Hagane` is one cell.
+
+## Design
+
+### The resource
+
+`HaganeSpec`:
+
+| Field | What |
+|---|---|
+| `version` / `image` | The release, or an image. `version` picks `ghcr.io/hyperspike/hagane:<version>` and gitdb's matching release from a table in the operator. |
+| `host`, `ingress`, `gateway`, `certIssuer`, `certIssuerType`, `trustCertIssuer` | As `Forge`'s, by the same shared types. SSH is gitdb's router: `ssh.host`, `ssh.service`. |
+| `replicas` | API replicas (`hagane serve`). Default 1. |
+| `postgres` | `instances`, `resources`, `storage`. One CNPG `Cluster` for `hagane`, `hagane_signals` and `gitdb`. |
+| `graph` | Off by default. On: a second `Cluster` on the graph-postgres image, the graph's roles, and `HAGANE_GRAPH_*`. |
+| `valkey` | Default on, with AOF; maintenance windows and sessions need it. |
+| `gitdb` | `replicas`, `storage`, `routers`, `resources`; becomes the `NodeSet` and the router and reconciler Deployments. |
+| `search` | Off by default. On: `nodes`, `storage`; a StatefulSet of search nodes with their own CA. |
+| `registry` | Off by default. On: the registry door and distribution, with its bucket. |
+| `objectStorage` | `Forge`'s type. Blobs, LFS, attachments, artifacts, the registry, backups and the audit anchor each get their own bucket or prefix. |
+| `secrets.bao` | `address`, `tokenSecret`, `transitMount`, `transitKey`. Absent: the development key file. |
+| `smtp`, `licence`, `env` | Mail, as `Forge`'s; the licence Secret (`HAGANE_LICENCE_FILE`); extra `HAGANE_*`, refused for names the operator sets. |
+| `upgrade` | `maintenance: Allow \| Deny` (default Allow: a maintenance plan may run; Deny holds it for a person), `drain` (default 10m), `allowNoBackup` (default false). |
+
+The pod-level knobs (`nodeSelector`, `tolerations`, `affinity`, `resources`, `podAnnotations`) are copied from `ForgeSpec`. `extraContainers` is left out for now.
+
+`HaganeStatus` has `observedGeneration`, `conditions`, `version` (what runs), `image`, `host`, `gitdbVersion`, and `upgrade`. `upgrade` holds the plan, the check's results, from and to, and the step running.
+
+Conditions:
+- `Ready`, `DatabaseReady`, `CacheReady`, `GitdbReady`, `Migrated`, `InstanceReady`, `SearchReady`, `RegistryReady`;
+- `SecretsReady`, which is `False` with reason `DevelopmentKey` when there is no Bao;
+- `Upgrading`, and `UpgradeBlocked`.
+
+### Install, in order
+
+1. **Dependencies.** The `forgeDependencies` table gains CNPG, valkey-operator, gitdb-operator (the `NodeSet` CRD) and cert-manager. A missing one sets `Ready=False` with its reason, as it does for `Forge`.
+2. **Postgres.**
+   - A `Cluster` `<name>-db` (Postgres 17), whose superuser Secret only the operator reads.
+   - `Database`s for `hagane`, `hagane_signals` and `gitdb`, with `pg_trgm`.
+   - `DatabaseRole`s `hagane_owner` (the migrator; given `pg_create_restore_point`) and `gitdb_owner` (BYPASSRLS, CREATEROLE), each with a generated password Secret.
+   - The login roles (`hagane_app`, `gitdb_router`, `gitdb_reconciler`) come after migrations, below.
+   - With `graph`: a `Cluster` `<name>-graph` on the graph-postgres image, and `codeboard_*` the same way.
+3. **Valkey.** A `Valkey` `<name>-valkey`, with AOF on.
+4. **Certificates.**
+   - The public certificate for `host`.
+   - An internal CA, an `Issuer` the operator creates, for:
+     - gitdb's mTLS (the `NodeSet`'s `certificates.issuer`);
+     - the router's API certificate;
+     - Hagane's authz listener;
+     - the search nodes.
+5. **gitdb.**
+   - A Job `<name>-gitdb-migrate` (`gitdb-admin migrate up`), then the login roles' passwords (`gitdb-admin` does `node_<id>` itself).
+   - The `NodeSet` `<name>-gitdb`, and the router and reconciler Deployments, as gitdb's chart has them.
+   - A bootstrap Job, run once and idempotent:
+     - `gitdb-admin bootstrap`;
+     - the `forge` org and the `hagane` service account, with act-as and site-admin;
+     - `gitdb issuer add --oidc https://<host> --audience gitdb --user-tokens`.
+   - The account's token and principal id go into the Secret `<name>-gitdb-forge`.
+6. **Hagane's migrations.**
+   - A Job `<name>-migrate-<version>` runs `hagane migrate`, as `hagane_owner`.
+   - It then sets `hagane_app` to LOGIN with a generated password, and the graph logins likewise (`hagane graph create-login`).
+   - It is one Job per version, kept until the next succeeds, so a failed one stays visible. `Migrated` follows it.
+7. **Secrets.** With Bao: `HAGANE_BAO_*`, and the token Secret mounted as `HAGANE_BAO_TOKEN_FILE`. Without: a Secret `<name>-secrets-key`, made once with `hagane secrets keygen`, as `HAGANE_SECRETS_KEY_FILE`, and `SecretsReady=False/DevelopmentKey`.
+8. **Hagane.**
+   - A Deployment `<name>` of `replicas` `hagane serve`:
+     - `HAGANE_ADDR=:8080`;
+     - `HAGANE_METRICS_LISTEN=:9090`, for the probes (liveness `/healthz`, readiness `/readyz`);
+     - `HAGANE_AUTHZ_LISTEN=:9443`, with the internal CA's certificate;
+     - `HAGANE_BASE_URL=https://<host>`;
+     - `HAGANE_OPERATOR=forge-operator`;
+     - the DSNs, Valkey, gitdb and object storage settings.
+   - A config hash rolls it when any input Secret changes.
+   - Services for HTTP and authz; the Ingress or HTTPRoute; a PDB when `replicas > 1`.
+   - After the first ready pod, a Job runs `licence install` and `sync-gitdb-users`. The router's `authz_provider_addr` and `policy_hook_addr` point at the authz Service; the policy hook is turned on (`HAGANE_GITDB_POLICY_HOOK=1`) once the router answers.
+9. **Search and the registry,** when on: the search StatefulSet with stable `HAGANE_SEARCH_NODE` names; the registry door's Deployment, distribution's Deployment, and the JWKS Secret it reads at start.
+10. **Network policy.** Each of the above gets ingress from only its callers, as `desiredNetworkPoliciesFor` does for `Forge`:
+    - the API from the ingress, the operator and metrics;
+    - authz from the router;
+    - the router from the API and the ingress (git, SSH);
+    - the nodes from the router and from each other;
+    - the databases from their roles' pods.
+
+### Upgrades (U3)
+
+An upgrade starts when `spec.version` or `spec.image` differs from `status.version`/`status.image`. The reconciler holds the running image, as `guardImage` does, until each step is done. Every step is a Job named for the target version, so a restart of the operator picks up where it was.
+
+1. **Check.**
+   - A Job `<name>-upgrade-check-<to>` runs the new image's `hagane upgrade check --json`. It has the install's full environment, plus `--allow-no-backup` when `upgrade.allowNoBackup` is set.
+   - The operator reads its exit code and its JSON from the Job's log. The log is the one thing it reads from a pod, and only from that Job's pod.
+   - It stores the plan and results in `status.upgrade`.
+2. **Blocked** (exit 1).
+   - `UpgradeBlocked=True`, with the blocking results' details as the message.
+   - A `Warning` event; the old version keeps running.
+   - The check runs again after each change to the resource and every 10 minutes. Some blocks clear by themselves, such as a missing backup cut or work in flight.
+   - Downgrades and skipped releases are blocked by the check's version path, not by the operator.
+3. **Maintenance plan** (exit 10) with `upgrade.maintenance: Deny`.
+   - `UpgradeBlocked=True` with reason `MaintenanceNeeded`.
+   - The annotation `hyperspike.io/allow-maintenance=<to>` lets it run once.
+4. **gitdb, when its release changes.**
+   - The migrate Job of gitdb's new release runs first.
+   - Then the `NodeSet`'s `version` changes, and gitdb-operator rolls the nodes. The router and reconciler Deployments follow.
+   - The operator waits for the `NodeSet`'s `currentVersion`.
+   - gitdb keeps working with the Hagane release before its own, so Hagane is still the old release here.
+5. **Maintenance on** (maintenance plan only). A Job runs `hagane maintenance on --drain <drain> --reason "upgrade to <to>" --wait` with the old image. `Upgrading=True` with reason `Draining`, then `ReadOnly`.
+6. **Migrate.** The migrate Job of the new version, as at install.
+7. **Roll.**
+   - The Deployment's image changes; the search StatefulSet follows, then the registry.
+   - The operator waits for each to be available, with the new image.
+8. **Maintenance off** (maintenance plan only). A Job runs `hagane maintenance off`.
+9. **Done.**
+   - `status.version` and `image` change; `Upgrading` goes `False`.
+   - A `Normal` event says the plan and how long it took.
+
+If a step fails, the upgrade stops on it, with `Upgrading=True` and reason `Failed`:
+- A failed migrate keeps the old pods, which still run: an expand migration doesn't break the old binary.
+- A failed roll stays in maintenance, if it was in maintenance, rather than open writes on an unknown state.
+- Retrying is deleting the failed Job. Rolling back is setting `version` back, which the check answers: only while no contract migration ran.
+
+`Forge`'s `hyperspike.io/allow-image` has no equivalent. The check is the authority on whether an upgrade is safe, and its blocks name what to fix.
+
+### Hagane-side changes
+
+The operator needs these first, in the Hagane repo:
+
+1. **A published image,** `ghcr.io/hyperspike/hagane:<version>`. It has `hagane` only, amd64 and arm64, `CGO_ENABLED=0`, and is signed. It carries its release and `upgrades_from` by ldflags, as the demo image does. Also the `graph-postgres` image.
+2. **`HAGANE_GITDB_CA_FILE`:** Hagane dials gitdb's API with the system roots or plaintext only, and the router's certificate here is from the internal CA.
+3. **`hagane setup-roles`:** sets the login roles' passwords (`hagane_app` and the graph's) from files, idempotently. It does what `deploy/compose/setup.sh` does in SQL, so the operator's Job has no `psql`.
+4. **`--json` on `hagane maintenance status`,** so the Jobs' outcomes don't depend on its text.
+
+## Testing
+
+- **envtest, as the other controllers:**
+  - The install's resources and their order: the CNPG CRs, the `NodeSet`, the Jobs, the Deployment and the policies.
+  - The dependency waits.
+  - Status written once.
+  - Each upgrade plan, driven by fake check Jobs that finish with exit 0, 10 or 1 and a JSON log.
+  - A blocked upgrade holds the image; a maintenance plan with `Deny` waits for the annotation.
+  - A failed step stops; an operator restart resumes from the Jobs.
+- **Unit tests:** the check's JSON is parsed against the shape Hagane's `internal/upgrade` writes. A fixture is copied from Hagane, and a test in Hagane keeps the fixture current.
+- **e2e on minikube,** by hand as the rest is:
+  - an install with CNPG, valkey-operator, gitdb-operator and cert-manager;
+  - a push over HTTPS and SSH;
+  - an upgrade between two built images, one online and one with an `offline` migration.
+
+## Phases
+
+| | Repo | What |
+|---|---|---|
+| **H0** | hagane | The image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. |
+| **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. |
+| **H2** | forge-operator | Search nodes and the registry. |
+| **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). |
+| **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
+| **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
+
+## Open questions
+
+1. Is gitdb-operator installed by the user, as CNPG and valkey-operator are, or bundled in forge-operator's OLM dependencies? The proposal: by the user, and listed in the dependency table.
+2. Should one CNPG `Cluster` hold gitdb's database with Hagane's (fewer instances), or should gitdb have its own (separate failure and scaling)? The proposal: one `Cluster` by default, and `gitdb.postgres` for a separate one.
+3. The internal CA: is a self-signed `Issuer` per `Hagane` enough, or should it chain to `trustCertIssuer` when one is given? The proposal: per `Hagane`, chained when given.
