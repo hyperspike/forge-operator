@@ -515,7 +515,8 @@ type ForgeMCPSpec struct {
 	Enabled bool `json:"enabled"`
 
 	// image is the gitea-mcp image. Defaults to the release this operator
-	// version is tested with.
+	// version is tested with. The server is run as /app/gitea-mcp, where
+	// gitea-mcp's own images put it.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	// +optional

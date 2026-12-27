@@ -182,8 +182,11 @@ func mcpPod(gitea *hyperv1.Forge, ca []byte, openShift bool) corev1.PodTemplateS
 		PeriodSeconds: 10,
 	}
 	c := corev1.Container{
-		Name:           "mcp",
-		Image:          img,
+		Name:  "mcp",
+		Image: img,
+		// The image has no ENTRYPOINT, only CMD ["/app/gitea-mcp"], so
+		// args alone would replace the binary and run "-transport".
+		Command:        []string{mcpBinary},
 		Args:           args,
 		Ports:          []corev1.ContainerPort{{Name: mcpPortName, ContainerPort: mcpPort, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts:   mounts,
