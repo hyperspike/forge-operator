@@ -139,6 +139,71 @@ var _ = Describe("Object storage clients", Ordered, func() {
 		})
 	})
 
+	Context("b2", func() {
+		It("makes an encrypted bucket, a user with inline grants and a web identity role", func() {
+			ctx := context.Background()
+			GinkgoT().Setenv("B2_ACCESS_KEY_ID", "test")
+			GinkgoT().Setenv("B2_SECRET_ACCESS_KEY", "test")
+			saved := hclient.B2
+			hclient.B2 = hclient.B2Settings{IAMEndpoint: endpoint, STSEndpoint: endpoint, S3Endpoint: endpoint}
+			DeferCleanup(func() { hclient.B2 = saved })
+
+			const region, bucket, user = "us-west-004", "forge-operator-b2-it", "forge-operator-b2-it"
+			c, err := hclient.NewObjectClient(ctx, &hclient.ObjectOpts{CloudProvider: "b2", Region: region})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.CreateBucket(bucket)).To(Succeed())
+			Expect(c.ListBuckets()).To(ContainElement(bucket))
+
+			svc := s3.New(s3.Options{
+				Region: region, BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
+				Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+			})
+			enc, err := svc.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(enc.ServerSideEncryptionConfiguration.Rules).To(ConsistOf(HaveField(
+				"ApplyServerSideEncryptionByDefault.SSEAlgorithm", s3types.ServerSideEncryptionAes256)))
+			lc, err := svc.GetBucketLifecycleConfiguration(ctx,
+				&s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(bucket)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lc.Rules).To(HaveLen(1), "B2 refuses rules with overlapping prefixes")
+
+			access, _, err := c.Credentials(user, bucket)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(access).NotTo(BeEmpty())
+			again, _, err := c.Credentials(user, bucket)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again).NotTo(Equal(access), "a new key replaces the old")
+
+			ba := c.(hclient.BackupAccess)
+			who := hclient.Principal{User: user}
+			Expect(ba.GrantBackup(who, "forge-operator-backup-b2")).To(Succeed())
+			Expect(ba.GrantRestore(who, "forge-operator-backup-b2")).To(Succeed())
+			Expect(ba.RevokeBackup(who, "forge-operator-backup-b2")).To(Succeed())
+			Expect(ba.RevokeRestore(who, "forge-operator-backup-b2")).To(Succeed())
+			Expect(ba.RevokeRestore(who, "forge-operator-backup-b2")).To(Succeed(), "revoking twice")
+			Expect(c.DeleteUser(user)).To(Succeed())
+			Expect(c.DeleteUser(user)).To(Succeed(), "a missing user is deleted")
+
+			wi := c.(hclient.WorkloadIdentity)
+			opts := &hclient.RoleOpts{
+				Name: "forge-operator-b2-it", Bucket: bucket, Namespace: "code", ServiceAccount: "forge",
+				OIDCIssuer: "https://oidc.example.com/cluster",
+			}
+			arn, err := wi.EnsureRole(opts)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(arn).To(HaveSuffix(":role/forge-operator-b2-it"))
+			Expect(wi.EnsureRole(opts)).To(Equal(arn), "an unchanged role is kept")
+			opts.ServiceAccount = "renamed"
+			Expect(wi.EnsureRole(opts)).To(HaveSuffix(":role/forge-operator-b2-it"),
+				"a role trusting another account is made again")
+			Expect(wi.DeleteRole(opts)).To(Succeed())
+			Expect(wi.DeleteRole(opts)).To(Succeed(), "a missing role is deleted")
+
+			Expect(c.DeleteBucket(bucket)).To(Succeed())
+			Expect(c.ListBuckets()).NotTo(ContainElement(bucket))
+		})
+	})
+
 	// The detailed S3 and IAM specs run against fakes.AWS (aws_test.go). This
 	// one runs the client's whole lifecycle against Moto, in the operator's
 	// default region, to check the fake's model against an emulator.

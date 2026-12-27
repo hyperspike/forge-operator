@@ -239,7 +239,8 @@ spec:
                     description: region of the bucket.
                     type: string
                   type:
-                    description: 'type of object storage: s3, gcs, azure or rook.'
+                    description: 'type of object storage: s3, gcs, azure, rook or
+                      b2.'
                     type: string
                 required:
                 - bucket

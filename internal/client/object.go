@@ -97,6 +97,12 @@ func NewObjectClient(ctx context.Context, opts *ObjectOpts) (ObjectClient, error
 			return nil, err
 		}
 		return a, nil
+	case "b2":
+		b := &B2ObjectClient{ctx: ctx}
+		if err := b.Auth(opts); err != nil {
+			return nil, err
+		}
+		return b, nil
 	case "azure":
 		a := &AzureObjectClient{ctx: ctx}
 		if err := a.Auth(opts); err != nil {

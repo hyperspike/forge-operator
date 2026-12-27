@@ -70,6 +70,7 @@ For a `Forge` named `<name>`, in its namespace:
 | Certificate and Secret for the Gateway listener, and ReferenceGrant | `<name>-gateway-tls` | `gateway.certificate` |
 | LoadBalancer Service for SSH | `<name>-ssh` | `externalSSH: true` |
 | Secret: object storage credentials | `<name>-object` | `objectStorage` with `credentials: accessKey` |
+| Projected ServiceAccount token for B2's STS, in the forge pod | volume `b2-token` | `objectStorage.type: b2` with `credentials: webIdentity` |
 | Bucket, encryption key, cloud identity | see [object storage](object-storage/README.md) | `objectStorage` |
 | ObjectBucketClaim, whose ConfigMap and Secret Rook writes | the bucket's name | `objectStorage.type: rook` |
 | Backup bucket and `Backup`s | `forge-operator-backup-<name>-<namespace>-<uid>` | `backup` |

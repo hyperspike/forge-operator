@@ -5,7 +5,8 @@ Gitea's bucket, its encryption key and the credentials Gitea uses, rotates
 those credentials, and deletes them with the Gitea. To do that, the operator
 needs an identity in the cloud with the permissions listed on these pages, and
 no more. In a cluster running [Rook](rook.md), `type: rook` claims a bucket
-on its Ceph object store instead, with no cloud identity.
+on its Ceph object store instead, with no cloud identity. `type: b2` uses [Backblaze B2](b2.md) through its S3 and
+IAM APIs.
 
 | `type`  | Cloud                | Gitea | Forgejo | Gitea authenticates with                       | Backups |
 |---------|----------------------|-------|---------|------------------------------------------------|---------|
@@ -13,8 +14,10 @@ on its Ceph object store instead, with no cloud identity.
 | `gcs`   | [Google Cloud](gcp.md) | yes | yes     | an HMAC key of a service account                | yes     |
 | `azure` | [Azure](azure.md)    | yes   | no      | a storage account key                          | yes     |
 | `rook`  | [Rook / Ceph RGW](rook.md) | yes | yes   | the key of the claim's gateway user, not rotated | yes   |
+| `b2`    | [Backblaze B2](b2.md) | yes  | yes     | a B2 IAM user's access key, or web identity (Gitea only) | yes |
 
-Whichever cloud you use (Rook differs; see [its page](rook.md)):
+Whichever cloud you use (Rook and B2 differ; see [Rook](rook.md) and
+[B2](b2.md)):
 
 - The operator authenticates with the cloud's workload identity: IRSA or EKS
   Pod Identity, GKE Workload Identity, or AKS workload identity. Static keys

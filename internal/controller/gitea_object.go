@@ -25,6 +25,9 @@ const (
 	credentialsAccessKey   = "accessKey"
 	credentialsIRSA        = "irsa"
 	credentialsPodIdentity = "podIdentity"
+	// credentialsWebIdentity trades Gitea's ServiceAccount token at B2's
+	// STS, for type b2.
+	credentialsWebIdentity = "webIdentity"
 
 	// keyRotation is how often the access key Gitea uses is replaced.
 	keyRotation = 7 * 24 * time.Hour
@@ -104,6 +107,11 @@ func (r *ForgeReconciler) upsertObject(ctx context.Context, gitea *hyperv1.Forge
 	// Forgejo has no Azure Blob storage, and Azure no S3 API.
 	if objectStorageType(gitea) == Azure && isForgejo(forgeImage(gitea)) {
 		return objectAccess{}, errors.New("forgejo can't use object storage of type azure")
+	}
+	// Forgejo's storage asks EC2's metadata address for web identity
+	// credentials, and can't be pointed at B2's STS.
+	if objectCredentials(gitea) == credentialsWebIdentity && isForgejo(forgeImage(gitea)) {
+		return objectAccess{}, errors.New("forgejo can't use object storage credentials webIdentity")
 	}
 	objClient, err := r.objectClient(ctx, objectStorageOpts(gitea))
 	if err != nil {
@@ -259,7 +267,7 @@ func (r *ForgeReconciler) upsertObjectKey(ctx context.Context, gitea *hyperv1.Fo
 		}
 	}
 	// Minio's keys are the user's, given to the operator.
-	if t := gitea.Spec.ObjectStorage.Type; t != S3 && t != GCS && t != Azure {
+	if t := gitea.Spec.ObjectStorage.Type; t != S3 && t != GCS && t != Azure && t != B2 {
 		return objectAccess{access: data[objectAccessKey], secret: data[objectSecretKey]}, nil
 	}
 

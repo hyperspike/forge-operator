@@ -592,11 +592,15 @@ func (a *AWSObjectClient) ListBuckets() ([]string, error) {
 // bucket. A bucket that doesn't exist is already deleted, so it isn't an
 // error, as with DeleteUser.
 func (a *AWSObjectClient) emptyAndDelete(bucket string) error {
+	return emptyAndDeleteBucket(a.ctx, a.svc, bucket)
+}
+
+func emptyAndDeleteBucket(ctx context.Context, svc *s3.Client, bucket string) error {
 	// ListObjectVersions returns at most 1000 entries a page, and
 	// DeleteObjects takes at most 1000 keys.
-	pages := s3.NewListObjectVersionsPaginator(a.svc, &s3.ListObjectVersionsInput{Bucket: &bucket})
+	pages := s3.NewListObjectVersionsPaginator(svc, &s3.ListObjectVersionsInput{Bucket: &bucket})
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(a.ctx)
+		page, err := pages.NextPage(ctx)
 		if isNoSuchBucket(err) {
 			return nil
 		}
@@ -610,11 +614,11 @@ func (a *AWSObjectClient) emptyAndDelete(bucket string) error {
 		for _, m := range page.DeleteMarkers {
 			ids = append(ids, types.ObjectIdentifier{Key: m.Key, VersionId: m.VersionId})
 		}
-		if err := a.deleteObjects(bucket, ids); err != nil {
+		if err := deleteObjects(ctx, svc, bucket, ids); err != nil {
 			return err
 		}
 	}
-	_, err := a.svc.DeleteBucket(a.ctx, &s3.DeleteBucketInput{Bucket: &bucket})
+	_, err := svc.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &bucket})
 	if isNoSuchBucket(err) {
 		return nil
 	}
@@ -623,10 +627,6 @@ func (a *AWSObjectClient) emptyAndDelete(bucket string) error {
 
 // deleteObjects deletes up to 1000 object versions in one request.
 // DeleteObjects reports per-key failures in its response, not as an error.
-func (a *AWSObjectClient) deleteObjects(bucketName string, ids []types.ObjectIdentifier) error {
-	return deleteObjects(a.ctx, a.svc, bucketName, ids)
-}
-
 func deleteObjects(ctx context.Context, svc *s3.Client, bucketName string, ids []types.ObjectIdentifier) error {
 	if len(ids) == 0 {
 		return nil

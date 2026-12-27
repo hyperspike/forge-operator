@@ -104,7 +104,7 @@ func (r *ForgeReconciler) upsertBackupStorage(ctx context.Context, gitea *hyperv
 	ba, ok := c.(hclient.BackupAccess)
 	if !ok {
 		if gitea.Spec.Backup != nil {
-			return fmt.Errorf("backups need object storage type s3, gcs or azure")
+			return fmt.Errorf("backups need object storage type s3, gcs, azure, rook or b2")
 		}
 		return nil
 	}

@@ -203,6 +203,15 @@ and the pod waits for it.
       name: {{ include "forge-operator.azureIdentityConfigMap" . }}
       key: clientId
 {{- end }}
+{{- with .Values.cloud.b2.secretName }}
+{{- range list "B2_ACCESS_KEY_ID" "B2_SECRET_ACCESS_KEY" }}
+- name: {{ . }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $.Values.cloud.b2.secretName }}
+      key: {{ . }}
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*

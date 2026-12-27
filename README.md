@@ -22,7 +22,8 @@ repositories, runners and login sources inside them.
 - **Cache**: optional [Valkey](https://github.com/hyperspike/valkey-operator).
 - **TLS**: certificates from a [cert-manager](https://cert-manager.io) `Issuer` or `ClusterIssuer`.
 - **Object storage**: MinIO, S3, GCS, Azure Blob Storage (Gitea only), or a
-  Ceph RADOS Gateway bucket claimed from [Rook](docs/object-storage/rook.md). Cloud
+  Ceph RADOS Gateway bucket claimed from [Rook](docs/object-storage/rook.md), or
+  [Backblaze B2](docs/object-storage/b2.md). Cloud
   buckets block public access, keep object versions for 30 days and are
   encrypted with a customer-managed key. Gitea reaches them with a
   weekly-rotated key, or on EKS through IRSA or EKS Pod Identity
