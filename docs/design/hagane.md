@@ -1,6 +1,6 @@
 # Design: deploying Hagane
 
-Status: proposed. Decided with Dan, 2026-12-27: a new kind, gitdb through gitdb-operator, CloudNativePG only, and OpenBao with a development key file.
+Status: decided with Dan, 2026-12-27: a new kind, gitdb through gitdb-operator, CloudNativePG on Hagane's own Postgres image, OpenBao with a development key file, and the three questions at the end as proposed. H0 (Hagane's part) is built on Hagane's `driver-h0` branch.
 
 ## Summary
 
@@ -54,7 +54,7 @@ spec:
 - **Four databases.**
   - `hagane` needs Postgres 15 or newer and `pg_trgm`.
   - `hagane_signals` is created by `migrate` if missing.
-  - The code graph (`codeboard`) needs `vector` and pgGraph, so it runs on the `graph-postgres` image.
+  - The code graph (`codeboard`) needs `vector` and pgGraph.
   - `gitdb` needs Postgres 16 or newer.
   - Migrations make `hagane_app` and the `codeboard_*` roles NOLOGIN, and the installer makes them logins. One graph role needs BYPASSRLS, which only a superuser can grant.
 - **Upgrades have a check.**
@@ -101,8 +101,8 @@ spec:
 | `version` / `image` | The release, or an image. `version` picks `ghcr.io/hyperspike/hagane:<version>` and gitdb's matching release from a table in the operator. |
 | `host`, `ingress`, `gateway`, `certIssuer`, `certIssuerType`, `trustCertIssuer` | As `Forge`'s, by the same shared types. SSH is gitdb's router: `ssh.host`, `ssh.service`. |
 | `replicas` | API replicas (`hagane serve`). Default 1. |
-| `postgres` | `instances`, `resources`, `storage`. One CNPG `Cluster` for `hagane`, `hagane_signals` and `gitdb`. |
-| `graph` | Off by default. On: a second `Cluster` on the graph-postgres image, the graph's roles, and `HAGANE_GRAPH_*`. |
+| `postgres` | `instances`, `resources`, `storage`, `image`. One CNPG `Cluster` for `hagane`, `hagane_signals`, `gitdb` and, with `graph`, `codeboard`, on Hagane's Postgres image. |
+| `graph` | Off by default. On: the `codeboard` database, the graph's roles, and `HAGANE_GRAPH_*`. |
 | `valkey` | Default on, with AOF; maintenance windows and sessions need it. |
 | `gitdb` | `replicas`, `storage`, `routers`, `resources`; becomes the `NodeSet` and the router and reconciler Deployments. |
 | `search` | Off by default. On: `nodes`, `storage`; a StatefulSet of search nodes with their own CA. |
@@ -125,11 +125,11 @@ Conditions:
 
 1. **Dependencies.** The `forgeDependencies` table gains CNPG, valkey-operator, gitdb-operator (the `NodeSet` CRD) and cert-manager. A missing one sets `Ready=False` with its reason, as it does for `Forge`.
 2. **Postgres.**
-   - A `Cluster` `<name>-db` (Postgres 17), whose superuser Secret only the operator reads.
+   - A `Cluster` `<name>-db` on Hagane's Postgres image, `ghcr.io/hyperspike/hagane-postgres:18`. It is CloudNativePG's own standard image (uid 26, pgvector) with pgGraph, hypopg, pg_qualstats and pg_stat_kcache added, built from Hagane's `deploy/graph-postgres` (`make image-postgres`). Its `spec.postgresql.shared_preload_libraries` is `graph`, `pg_stat_statements`, `pg_stat_kcache`, `pg_qualstats` and `auto_explain`, with the settings that Dockerfile's compose stage passes on its command line. The superuser Secret is read only by the operator.
    - `Database`s for `hagane`, `hagane_signals` and `gitdb`, with `pg_trgm`.
    - `DatabaseRole`s `hagane_owner` (the migrator; given `pg_create_restore_point`) and `gitdb_owner` (BYPASSRLS, CREATEROLE), each with a generated password Secret.
    - The login roles (`hagane_app`, `gitdb_router`, `gitdb_reconciler`) come after migrations, below.
-   - With `graph`: a `Cluster` `<name>-graph` on the graph-postgres image, and `codeboard_*` the same way.
+   - With `graph`: a `Database` `codeboard` with `vector` and `graph`, and its owner role. The `codeboard_graph_reader` role needs BYPASSRLS, which only the superuser can grant, so the operator does that one.
 3. **Valkey.** A `Valkey` `<name>-valkey`, with AOF on.
 4. **Certificates.**
    - The public certificate for `host`.
@@ -148,7 +148,7 @@ Conditions:
    - The account's token and principal id go into the Secret `<name>-gitdb-forge`.
 6. **Hagane's migrations.**
    - A Job `<name>-migrate-<version>` runs `hagane migrate`, as `hagane_owner`.
-   - It then sets `hagane_app` to LOGIN with a generated password, and the graph logins likewise (`hagane graph create-login`).
+   - It then runs `hagane setup-roles --app-password-file … [--graph-login app=…:… …]`, which gives `hagane_app` and the graph logins their generated passwords, created or reset.
    - It is one Job per version, kept until the next succeeds, so a failed one stays visible. `Migrated` follows it.
 7. **Secrets.** With Bao: `HAGANE_BAO_*`, and the token Secret mounted as `HAGANE_BAO_TOKEN_FILE`. Without: a Secret `<name>-secrets-key`, made once with `hagane secrets keygen`, as `HAGANE_SECRETS_KEY_FILE`, and `SecretsReady=False/DevelopmentKey`.
 8. **Hagane.**
@@ -212,7 +212,7 @@ If a step fails, the upgrade stops on it, with `Upgrading=True` and reason `Fail
 
 The operator needs these first, in the Hagane repo:
 
-1. **A published image,** `ghcr.io/hyperspike/hagane:<version>`. It has `hagane` only, amd64 and arm64, `CGO_ENABLED=0`, and is signed. It carries its release and `upgrades_from` by ldflags, as the demo image does. Also the `graph-postgres` image.
+1. **A published image,** `ghcr.io/hyperspike/hagane:<version>` (`deploy/image`, `make image`). It has `hagane` only, on distroless as uid 65532, amd64 and arm64, `CGO_ENABLED=0`. It carries its release and `upgrades_from` by ldflags, as the demo image does. Also the CloudNativePG Postgres image (`make image-postgres`). Publishing and signing them is a release step; Hagane has no CI yet.
 2. **`HAGANE_GITDB_CA_FILE`:** Hagane dials gitdb's API with the system roots or plaintext only, and the router's certificate here is from the internal CA.
 3. **`hagane setup-roles`:** sets the login roles' passwords (`hagane_app` and the graph's) from files, idempotently. It does what `deploy/compose/setup.sh` does in SQL, so the operator's Job has no `psql`.
 4. **`--json` on `hagane maintenance status`,** so the Jobs' outcomes don't depend on its text.
@@ -236,15 +236,17 @@ The operator needs these first, in the Hagane repo:
 
 | | Repo | What |
 |---|---|---|
-| **H0** | hagane | The image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. |
+| **H0** | hagane | The image, the CloudNativePG Postgres image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. Built. |
 | **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. |
 | **H2** | forge-operator | Search nodes and the registry. |
 | **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). |
 | **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
 | **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
 
-## Open questions
+## Decided
 
-1. Is gitdb-operator installed by the user, as CNPG and valkey-operator are, or bundled in forge-operator's OLM dependencies? The proposal: by the user, and listed in the dependency table.
-2. Should one CNPG `Cluster` hold gitdb's database with Hagane's (fewer instances), or should gitdb have its own (separate failure and scaling)? The proposal: one `Cluster` by default, and `gitdb.postgres` for a separate one.
-3. The internal CA: is a self-signed `Issuer` per `Hagane` enough, or should it chain to `trustCertIssuer` when one is given? The proposal: per `Hagane`, chained when given.
+Dan, 2026-12-27:
+1. **gitdb-operator is installed by the user,** as CNPG and valkey-operator are, and is listed in the dependency table.
+2. **One CNPG `Cluster` holds gitdb's database with Hagane's** by default; `gitdb.postgres` gives gitdb one of its own.
+3. **The internal CA is one per `Hagane`,** chained to `trustCertIssuer` when one is given.
+4. **Every `Cluster` runs Hagane's own Postgres image** for CloudNativePG, so the code graph's extensions are there whenever `graph` is turned on.
