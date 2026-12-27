@@ -55,7 +55,7 @@ const (
 	obcPortKey      = "BUCKET_PORT"
 	obcRegionKey    = "BUCKET_REGION"
 	obcAccessKeyKey = "AWS_ACCESS_KEY_ID"
-	obcSecretKeyKey = "AWS_SECRET_ACCESS_KEY"
+	obcSecretKeyKey = "AWS_SECRET_ACCESS_KEY" // #nosec G101 -- a Secret key name, not a credential
 	obcBound        = "Bound"
 
 	// Annotations on a claim: the BucketConfigVersion its bucket was
