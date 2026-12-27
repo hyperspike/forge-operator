@@ -312,7 +312,9 @@ func forgeAgentSpecs(ns string, forgejo bool, base *string, reforward func()) {
 		// pr:create event under the bot, through its token.
 		query := fmt.Sprintf("select action from audit_event where actor_name = '%s' and action like 'pr:%%'", faBot)
 		Eventually(func(g Gomega) {
-			out, err := kubectl("exec", "-n", ns, forgeName+"-"+forgeName+"-0", "-c", "postgres", "--",
+			primary, err := postgresPrimary(ns)
+			g.Expect(err).NotTo(HaveOccurred())
+			out, err := kubectl("exec", "-n", ns, primary, "-c", "postgres", "--",
 				"psql", "-U", "postgres", "-d", forgeName, "-tAc", query)
 			if forgejo && err != nil && strings.Contains(err.Error(), "does not exist") {
 				Skip("Forgejo's audit log keeps no audit_event table: " + err.Error())
@@ -321,4 +323,27 @@ func forgeAgentSpecs(ns string, forgejo bool, base *string, reforward func()) {
 			g.Expect(strings.Fields(out)).To(ContainElement("pr:create"))
 		}, 2*time.Minute, 10*time.Second).Should(Succeed())
 	})
+}
+
+// postgresPrimary names the forge's Postgres primary pod, by the Forge's
+// spec.postgres.provider: CloudNativePG's <forge>-db instance with the
+// primary role, or Zalando's (the default) <forge>-<forge> pod Patroni
+// labels master.
+func postgresPrimary(ns string) (string, error) {
+	provider, err := jsonpath(ns, "forges.hyperspike.io/"+forgeName, ".spec.postgres.provider")
+	if err != nil {
+		return "", err
+	}
+	selector := "cluster-name=" + forgeName + "-" + forgeName + ",spilo-role=master"
+	if provider == "cnpg" {
+		selector = "cnpg.io/cluster=" + forgeName + "-db,cnpg.io/instanceRole=primary"
+	}
+	out, err := kubectl("get", "pods", "-n", ns, "-l", selector, "-o", "jsonpath={.items[0].metadata.name}")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("no Postgres primary pod matches %s", selector)
+	}
+	return "pod/" + strings.TrimSpace(out), nil
 }
