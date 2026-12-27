@@ -126,6 +126,8 @@ make test-e2e E2E_FOCUS='!agent' # skip the agent specs
 
 The suite creates and deletes namespaces, so it refuses any kubeconfig
 context but minikube's `north`. `E2E_CONTEXT=<context>` names another one.
+Every kubectl call it makes names the context it checked at the start, so
+switching contexts while it runs doesn't move it to another cluster.
 `E2E_GITEA_IMAGE` and `E2E_FORGEJO_IMAGE` pick the forge images.
 `E2E_AGENT_IMAGE` picks the agent job image, which needs bash, git, curl
 and jq (default `ghcr.io/catthehacker/ubuntu:act-24.04`), and
