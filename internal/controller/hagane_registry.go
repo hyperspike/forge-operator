@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
@@ -42,7 +41,8 @@ import (
 // The OCI registry (Hagane's docs/guides/registry.md): Hagane's door,
 // hagane registry, in front of a CNCF distribution that only Hagane
 // reaches. distribution trusts the tokens the door signs through a JWKS
-// file it reads only at start, which a hagane registry-jwks Job prints;
+// file it reads only at start, which a hagane registry-jwks Job writes to
+// its termination message;
 // the operator keeps it in a Secret and rolls distribution when it changes.
 
 const (
@@ -70,9 +70,6 @@ const (
 	// image.
 	jwksPrintedAt    = "hyperspike.io/jwks-printed-at"
 	jwksPrintedImage = "hyperspike.io/jwks-image"
-
-	// maxJWKS bounds the JWKS read from the Job's log.
-	maxJWKS = 64 << 10
 )
 
 func haganeRegistry(h *hyperv1.Hagane) string     { return h.Name + "-registry" }
@@ -101,43 +98,32 @@ type RegistryJWKSReader interface {
 	JWKS(ctx context.Context, job *batchv1.Job) ([]byte, bool, error)
 }
 
-// PodLogJWKSReader reads the JWKS from the Job's pod's log: Hagane's image
-// has no shell to write it anywhere else, and registry-jwks has no flag to.
-type PodLogJWKSReader struct {
-	Client    client.Client
-	Clientset kubernetes.Interface
+// PodStatusJWKSReader reads the JWKS from the Job's pod's termination
+// message, where `hagane registry-jwks --out /dev/termination-log` wrote
+// it: public keys, a few hundred bytes each.
+type PodStatusJWKSReader struct {
+	Client client.Client
 }
 
 // JWKS implements RegistryJWKSReader.
-func (p PodLogJWKSReader) JWKS(ctx context.Context, job *batchv1.Job) ([]byte, bool, error) {
-	if p.Clientset == nil {
-		return nil, false, fmt.Errorf("no clientset to read registry-jwks' log")
-	}
+func (p PodStatusJWKSReader) JWKS(ctx context.Context, job *batchv1.Job) ([]byte, bool, error) {
 	pods := &corev1.PodList{}
 	if err := p.Client.List(ctx, pods, client.InNamespace(job.Namespace),
 		client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
 		return nil, false, err
 	}
 	for i := range pods.Items {
-		pod := &pods.Items[i]
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.Name != jwksContainer || cs.State.Terminated == nil || cs.State.Terminated.ExitCode != 0 {
-				continue
+		for _, cs := range pods.Items[i].Status.ContainerStatuses {
+			if cs.Name == jwksContainer && cs.State.Terminated != nil && cs.State.Terminated.ExitCode == 0 {
+				return []byte(cs.State.Terminated.Message), true, nil
 			}
-			limit := int64(maxJWKS)
-			out, err := p.Clientset.CoreV1().Pods(pod.Namespace).
-				GetLogs(pod.Name, &corev1.PodLogOptions{Container: jwksContainer, LimitBytes: &limit}).DoRaw(ctx)
-			if err != nil {
-				return nil, false, fmt.Errorf("the registry-jwks log: %w", err)
-			}
-			return out, true, nil
 		}
 	}
 	return nil, false, nil
 }
 
-// parseJWKS takes the JSON object in out, the last line that is one (the
-// log may hold other lines before it), and checks it is a key set with a
+// parseJWKS takes the JSON object in out, the last line that is one, and
+// checks it is a key set with a
 // key.
 func parseJWKS(out []byte) ([]byte, error) {
 	for _, line := range slices.Backward(strings.Split(strings.TrimSpace(string(out)), "\n")) {
@@ -355,7 +341,7 @@ func (r *HaganeReconciler) reconcileRegistryJWKS(ctx context.Context, h *hyperv1
 		return have, left, nil
 	}
 	name := haganeRegistryJWKS(h) + "-" + haganeVersionSuffix(haganeImage(h))
-	spec := haganeCommandJob(h, haganeImage(h), jwksContainer, "registry-jwks")
+	spec := haganeCommandJob(h, haganeImage(h), jwksContainer, "registry-jwks", "--out", corev1.TerminationMessagePathDefault)
 	spec.Template.Labels = haganeSelector(h, jwksComponent)
 	state, err := r.runJob(ctx, h, name, jwksComponent, spec)
 	if err != nil {
@@ -404,7 +390,7 @@ func (r *HaganeReconciler) jwksReader() RegistryJWKSReader {
 	if r.RegistryJWKS != nil {
 		return r.RegistryJWKS
 	}
-	return PodLogJWKSReader{Client: r.Client}
+	return PodStatusJWKSReader{Client: r.Client}
 }
 
 // upsertHaganeRegistry keeps the registry when spec.registry is set, and

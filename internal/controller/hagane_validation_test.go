@@ -94,8 +94,9 @@ var _ = Describe("Hagane validation", func() {
 	It("needs exactly one of an identity provider's issuer and Entra tenant", func() {
 		idp := func(mutate func(*hyperv1.HaganeIdentityProviderSpec)) func(*hyperv1.Hagane) {
 			return func(h *hyperv1.Hagane) {
-				p := hyperv1.HaganeIdentityProviderSpec{Slug: "kc", Enterprise: testOrgName, ClientID: "hagane"}
+				p := hyperv1.HaganeIdentityProviderSpec{Slug: "kc", ClientID: "hagane-kc"}
 				mutate(&p)
+				h.Spec.Enterprise = &hyperv1.HaganeEnterpriseSpec{Slug: testOrgName}
 				h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{p}
 			}
 		}
@@ -109,6 +110,21 @@ var _ = Describe("Hagane validation", func() {
 			p.EntraTenant = "0b5d3f5e-1111-4222-8333-444455556666"
 			p.SubjectClaim = "sub"
 		}))).NotTo(Succeed())
+	})
+	It("needs an enterprise for identity providers, and keeps its slug", func() {
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{{Slug: "kc", ClientID: "hagane-kc", Issuer: "https://kc.example.com"}}
+		})).NotTo(Succeed())
+		h := haganeSample("hagane-ent")
+		h.Spec.Enterprise = &hyperv1.HaganeEnterpriseSpec{Slug: testOrgName}
+		Expect(k8sClient.Create(ctx, h)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, h)).To(Succeed()) })
+		h.Spec.Enterprise.Name = "Acme"
+		Expect(k8sClient.Update(ctx, h)).To(Succeed(), "the name may change")
+		h.Spec.Enterprise.Slug = "acme-two"
+		Expect(k8sClient.Update(ctx, h)).NotTo(Succeed())
+		h.Spec.Enterprise = nil
+		Expect(k8sClient.Update(ctx, h)).NotTo(Succeed(), "nor may it go")
 	})
 	It("needs blobs for the registry's bytes in the bucket", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Registry = &hyperv1.HaganeRegistrySpec{} })).To(Succeed())

@@ -18,9 +18,9 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -32,12 +32,15 @@ import (
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
 
-// Identity providers: each of spec.identityProviders is added once by a
-// `hagane idp add` Job, and its client secret set by `hagane idp secret`
-// whenever the Secret's value changes. status.identityProviders keeps the
-// hashes of what was applied. Hagane's CLI can't change a provider once
-// added, nor remove one, so a changed one is reported, not applied, and a
-// removed one stays in Hagane.
+// Identity providers: spec.enterprise is made first, by a `hagane
+// enterprise create` Job, which changes nothing for one that exists. Each of
+// spec.identityProviders is then added once by `hagane idp add`, its client
+// id, name and auto-provisioning kept by `hagane idp set`, and its client
+// secret set by `hagane idp secret` whenever the Secret's value changes.
+// One that leaves the spec is disabled with `idp set --disabled=true`, and
+// enabled again if it comes back. status.identityProviders keeps the hashes
+// of what was applied. Hagane keeps a provider's issuer, Entra tenant and
+// subject claim, so a change to those is reported, not applied.
 
 const (
 	conditionIdentityProvidersReady = "IdentityProvidersReady"
@@ -46,16 +49,35 @@ const (
 	idpSecretDir                    = "/etc/hagane/idp"
 )
 
-// idpAddHash is the hash of what idp add takes from p.
+// idpAddHash is the hash of what Hagane keeps from idp add: the issuer,
+// Entra tenant and subject claim.
 func idpAddHash(p hyperv1.HaganeIdentityProviderSpec) string {
-	p.ClientSecret = nil
-	b, _ := json.Marshal(p)
-	return shortHash(b)
+	return shortHash([]byte(p.Issuer + "|" + p.EntraTenant + "|" + p.SubjectClaim))
+}
+
+// idpSettingsHash is the hash of what idp set changes.
+func idpSettingsHash(p hyperv1.HaganeIdentityProviderSpec) string {
+	return shortHash([]byte(p.ClientID + "|" + idpName(p) + "|" + strconv.FormatBool(p.AutoProvision)))
+}
+
+// idpName is the sign-in button's words: idp add's default is the slug.
+func idpName(p hyperv1.HaganeIdentityProviderSpec) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return p.Slug
+}
+
+// idpSetArgs are idp set's arguments: every setting the spec gives, and
+// enabled.
+func idpSetArgs(p hyperv1.HaganeIdentityProviderSpec) []string {
+	return []string{"idp", "set", p.Slug, "--client-id", p.ClientID, "--name", idpName(p),
+		"--auto-provision=" + strconv.FormatBool(p.AutoProvision), "--disabled=false"}
 }
 
 // idpAddArgs are idp add's arguments for p.
-func idpAddArgs(p hyperv1.HaganeIdentityProviderSpec) []string {
-	args := []string{"idp", "add", p.Slug, "--enterprise", p.Enterprise, "--client-id", p.ClientID}
+func idpAddArgs(enterprise string, p hyperv1.HaganeIdentityProviderSpec) []string {
+	args := []string{"idp", "add", p.Slug, "--enterprise", enterprise, "--client-id", p.ClientID}
 	if p.EntraTenant != "" {
 		args = append(args, "--entra-tenant", p.EntraTenant)
 	} else {
@@ -131,93 +153,171 @@ func (r *HaganeReconciler) idpStep(ctx context.Context, h *hyperv1.Hagane, name 
 	return true, "", client.IgnoreNotFound(r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
+// reconcileEnterprise makes spec.enterprise once. It says whether it is
+// there.
+func (r *HaganeReconciler) reconcileEnterprise(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	e := h.Spec.Enterprise
+	if e == nil {
+		return false, nil
+	}
+	if h.Status.Enterprise == e.Slug {
+		return true, nil
+	}
+	name := h.Name + "-enterprise-" + shortHash([]byte(e.Slug))[:10]
+	args := []string{"enterprise", "create", e.Slug}
+	if e.Name != "" {
+		args = append(args, "--name", e.Name)
+	}
+	done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, hyperv1.HaganeIdentityProviderSpec{}, args...))
+	switch {
+	case err != nil:
+		return false, err
+	case done:
+		h.Status.Enterprise = e.Slug
+		return true, nil
+	case msg != "":
+		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionFalse, "Failed",
+			"making the enterprise "+e.Slug+": "+lastLine(msg)+"; delete the Job "+name+" to run it again")
+		return false, nil
+	}
+	r.wait(h, conditionIdentityProvidersReady, reasonProgressing, "making the enterprise "+e.Slug)
+	return false, nil
+}
+
+// idpOutcome gathers what each provider's step came to.
+type idpOutcome struct{ waiting, failed, changed []string }
+
+func (o *idpOutcome) step(slug string, done bool, msg string) bool {
+	switch {
+	case done:
+		return true
+	case msg != "":
+		o.failed = append(o.failed, slug+": "+lastLine(msg))
+	default:
+		o.waiting = append(o.waiting, slug)
+	}
+	return false
+}
+
 // reconcileIdentityProviders applies spec.identityProviders.
 func (r *HaganeReconciler) reconcileIdentityProviders(ctx context.Context, h *hyperv1.Hagane) error {
 	want := h.Spec.IdentityProviders
-	h.Status.IdentityProviders = slices.DeleteFunc(h.Status.IdentityProviders, func(s hyperv1.HaganeIdentityProviderStatus) bool {
-		return !slices.ContainsFunc(want, func(p hyperv1.HaganeIdentityProviderSpec) bool { return p.Slug == s.Slug })
-	})
-	if len(want) == 0 {
+	if len(want) == 0 && len(h.Status.IdentityProviders) == 0 {
 		meta.RemoveStatusCondition(&h.Status.Conditions, conditionIdentityProvidersReady)
 		return nil
 	}
-	var waiting, failed, changed []string
+	if ok, err := r.reconcileEnterprise(ctx, h); err != nil || !ok {
+		return err
+	}
+	enterprise := h.Spec.Enterprise.Slug
+	var o idpOutcome
 	for _, p := range want {
-		i := slices.IndexFunc(h.Status.IdentityProviders, func(s hyperv1.HaganeIdentityProviderStatus) bool { return s.Slug == p.Slug })
-		if i < 0 {
-			h.Status.IdentityProviders = append(h.Status.IdentityProviders, hyperv1.HaganeIdentityProviderStatus{Slug: p.Slug})
-			i = len(h.Status.IdentityProviders) - 1
+		if err := r.applyIdentityProvider(ctx, h, enterprise, p, &o); err != nil {
+			return err
 		}
+	}
+	// Those that left the spec are disabled, and kept as such.
+	for i := range h.Status.IdentityProviders {
 		st := &h.Status.IdentityProviders[i]
-		secret, ok, err := r.secretKey(ctx, h, p.ClientSecret)
+		if st.Disabled || st.Added == "" ||
+			slices.ContainsFunc(want, func(p hyperv1.HaganeIdentityProviderSpec) bool { return p.Slug == st.Slug }) {
+			continue
+		}
+		name := h.Name + "-idp-disable-" + shortHash([]byte(st.Slug))[:10]
+		done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, hyperv1.HaganeIdentityProviderSpec{},
+			"idp", "set", st.Slug, "--disabled=true"))
 		if err != nil {
 			return err
 		}
-		if !ok {
-			waiting = append(waiting, p.Slug+" (its client secret's Secret)")
-			continue
-		}
-		secretHash := ""
-		if p.ClientSecret != nil {
-			secretHash = shortHash([]byte(strings.TrimSpace(secret)))
-		}
-		addHash := idpAddHash(p)
-		switch {
-		case st.Added == "":
-			name := h.Name + "-idp-add-" + shortHash([]byte(p.Slug + "|" + addHash + "|" + secretHash))[:10]
-			done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, p, idpAddArgs(p)...))
-			switch {
-			case err != nil:
-				return err
-			case done:
-				st.Added, st.Secret = addHash, secretHash
-			case alreadyAdded(msg):
-				// Added before, by someone or an earlier status: take it
-				// as it is, and set its secret.
-				st.Added = addHash
-				if err := r.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}},
-					client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
-					return err
-				}
-				r.Recorder.Eventf(h, nil, corev1.EventTypeNormal, "IdentityProviderExists", "IdP",
-					"%s was already in Hagane; its settings are kept as they are there", p.Slug)
-				waiting = append(waiting, p.Slug)
-			case msg != "":
-				failed = append(failed, p.Slug+": "+lastLine(msg))
-			default:
-				waiting = append(waiting, p.Slug)
-			}
-		case st.Added != addHash:
-			changed = append(changed, p.Slug)
-		case secretHash != "" && secretHash != st.Secret:
-			name := h.Name + "-idp-secret-" + shortHash([]byte(p.Slug + "|" + secretHash))[:10]
-			done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, p, "idp", "secret", p.Slug,
-				"--client-secret-file", idpSecretDir+"/client-secret"))
-			switch {
-			case err != nil:
-				return err
-			case done:
-				st.Secret = secretHash
-			case msg != "":
-				failed = append(failed, p.Slug+": "+lastLine(msg))
-			default:
-				waiting = append(waiting, p.Slug)
-			}
+		if o.step(st.Slug, done, msg) {
+			st.Disabled = true
 		}
 	}
+	// One never added that left the spec is forgotten.
+	h.Status.IdentityProviders = slices.DeleteFunc(h.Status.IdentityProviders, func(s hyperv1.HaganeIdentityProviderStatus) bool {
+		return s.Added == "" && !slices.ContainsFunc(want, func(p hyperv1.HaganeIdentityProviderSpec) bool { return p.Slug == s.Slug })
+	})
 	switch {
-	case len(failed) > 0:
+	case len(o.failed) > 0:
 		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionFalse, "Failed",
-			strings.Join(failed, "; ")+"; delete the Job to run it again")
-	case len(changed) > 0:
+			strings.Join(o.failed, "; ")+"; delete the Job to run it again")
+	case len(o.changed) > 0:
 		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionFalse, "ChangedInSpec", fmt.Sprintf(
-			"%s changed in the spec, but Hagane's CLI can't change a provider once added: change it in the enterprise's settings",
-			strings.Join(changed, ", ")))
-	case len(waiting) > 0:
-		r.wait(h, conditionIdentityProvidersReady, reasonProgressing, "applying "+strings.Join(waiting, ", "))
+			"%s changed its issuer, Entra tenant or subject claim, which Hagane keeps: add it again under a new slug",
+			strings.Join(o.changed, ", ")))
+	case len(o.waiting) > 0:
+		r.wait(h, conditionIdentityProvidersReady, reasonProgressing, "applying "+strings.Join(o.waiting, ", "))
 	default:
 		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionTrue, reasonSynced,
-			fmt.Sprintf("%d identity providers applied", len(want)))
+			fmt.Sprintf("%d identity providers applied in the enterprise %s", len(want), enterprise))
+	}
+	return nil
+}
+
+// applyIdentityProvider takes one provider of the spec a step towards it.
+func (r *HaganeReconciler) applyIdentityProvider(ctx context.Context, h *hyperv1.Hagane, enterprise string,
+	p hyperv1.HaganeIdentityProviderSpec, o *idpOutcome) error {
+	i := slices.IndexFunc(h.Status.IdentityProviders, func(s hyperv1.HaganeIdentityProviderStatus) bool { return s.Slug == p.Slug })
+	if i < 0 {
+		h.Status.IdentityProviders = append(h.Status.IdentityProviders, hyperv1.HaganeIdentityProviderStatus{Slug: p.Slug})
+		i = len(h.Status.IdentityProviders) - 1
+	}
+	st := &h.Status.IdentityProviders[i]
+	secret, ok, err := r.secretKey(ctx, h, p.ClientSecret)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		o.waiting = append(o.waiting, p.Slug+" (its client secret's Secret)")
+		return nil
+	}
+	secretHash := ""
+	if p.ClientSecret != nil {
+		secretHash = shortHash([]byte(strings.TrimSpace(secret)))
+	}
+	addHash, settings := idpAddHash(p), idpSettingsHash(p)
+	switch {
+	case st.Added == "":
+		name := h.Name + "-idp-add-" + shortHash([]byte(p.Slug + "|" + addHash + "|" + settings + "|" + secretHash))[:10]
+		done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, p, idpAddArgs(enterprise, p)...))
+		switch {
+		case err != nil:
+			return err
+		case alreadyAdded(msg):
+			// Added before, by someone or an earlier status: take it,
+			// and have idp set and idp secret make it the spec's.
+			st.Added, st.Settings, st.Secret = addHash, "", ""
+			if err := r.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}},
+				client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			r.Recorder.Eventf(h, nil, corev1.EventTypeNormal, "IdentityProviderExists", "IdP",
+				"%s was already in Hagane; its settings and secret are set from the spec", p.Slug)
+			o.waiting = append(o.waiting, p.Slug)
+		case o.step(p.Slug, done, msg):
+			st.Added, st.Settings, st.Secret, st.Disabled = addHash, settings, secretHash, false
+		}
+	case st.Added != addHash:
+		o.changed = append(o.changed, p.Slug)
+	case st.Settings != settings || st.Disabled:
+		name := h.Name + "-idp-set-" + shortHash([]byte(p.Slug + "|" + settings))[:10]
+		done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, p, idpSetArgs(p)...))
+		if err != nil {
+			return err
+		}
+		if o.step(p.Slug, done, msg) {
+			st.Settings, st.Disabled = settings, false
+		}
+	case secretHash != "" && secretHash != st.Secret:
+		name := h.Name + "-idp-secret-" + shortHash([]byte(p.Slug + "|" + secretHash))[:10]
+		done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, p, "idp", "secret", p.Slug,
+			"--client-secret-file", idpSecretDir+"/client-secret"))
+		if err != nil {
+			return err
+		}
+		if o.step(p.Slug, done, msg) {
+			st.Secret = secretHash
+		}
 	}
 	return nil
 }

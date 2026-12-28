@@ -29,7 +29,6 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -346,8 +345,7 @@ func main() {
 		namedController{"MigrateRepo", &controller.MigrateRepoReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Recorder: mgr.GetEventRecorder("gitea-migraterepo-controller")}},
 		namedController{"Hagane", &controller.HaganeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr),
-			RegistryJWKS: haganeJWKSReader(mgr)}},
+			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr)}},
 	)
 	if err := (&controller.ForgeAgentReconciler{
 		Client:     mgr.GetClient(),
@@ -433,14 +431,4 @@ func mustInstallCRDs(cfg *rest.Config) {
 // haganeCheckReader reads Hagane's upgrade checks from their pods' status.
 func haganeCheckReader(mgr ctrl.Manager) controller.UpgradeCheckReader {
 	return controller.PodStatusCheckReader{Client: mgr.GetClient()}
-}
-
-// haganeJWKSReader reads the registry's JWKS from registry-jwks' log.
-func haganeJWKSReader(mgr ctrl.Manager) controller.RegistryJWKSReader {
-	cs, err := kubernetes.NewForConfig(mgr.GetConfig())
-	if err != nil {
-		setupLog.Error(err, "unable to create a clientset for Hagane's registry keys")
-		os.Exit(1)
-	}
-	return controller.PodLogJWKSReader{Client: mgr.GetClient(), Clientset: cs}
 }

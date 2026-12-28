@@ -192,30 +192,35 @@ and every hour, so the Secret can be rotated in place.
 
 ## Identity providers
 
-Each of `spec.identityProviders` is an enterprise's OIDC provider: an
-`issuer`, or for Entra ID an `entraTenant`, and a `clientID`, with an
-optional `clientSecret` Secret key, `name`, `subjectClaim` and
-`autoProvision`. The operator adds each once with a `hagane idp add` Job,
-and runs `hagane idp secret` whenever the secret's value changes.
-`status.identityProviders` records what it applied. One that Hagane
-already has is taken as it is there.
+`spec.enterprise` is the install's enterprise, which a
+`hagane enterprise create` Job makes (one that exists is left as it is).
+Its slug can't change, and it can't be removed. Each of
+`spec.identityProviders` is one of its OIDC providers: an `issuer`, or for
+Entra ID an `entraTenant`, and a `clientID`, with an optional
+`clientSecret` Secret key, `name`, `subjectClaim` and `autoProvision`.
 
 ```yaml
 spec:
+  enterprise:
+    slug: acme
+    name: Acme
   identityProviders:
     - slug: keycloak
-      enterprise: acme
       name: Keycloak
       issuer: https://keycloak.example.com/realms/hagane
       clientID: hagane
       clientSecret: {name: keycloak-client, key: secret}
 ```
 
-Hagane's CLI can't change a provider once it's added, or remove one. If
-the spec changes, `IdentityProvidersReady` is False with
-`ChangedInSpec`: change the provider in the enterprise's settings.
-Removing it from the spec leaves it in Hagane. The enterprise must exist
-first.
+The operator adds each provider once with `hagane idp add`, keeps its
+client id, name and auto-provisioning with `hagane idp set`, and runs
+`hagane idp secret` whenever the secret's value changes. A provider Hagane
+already has is taken over and set from the spec. One removed from the
+spec is disabled (`idp set --disabled=true`), not deleted, and enabled
+again if it comes back. `status.identityProviders` records what was
+applied. Hagane keeps a provider's issuer, Entra tenant and subject claim:
+if those change, `IdentityProvidersReady` is False with `ChangedInSpec`,
+and the provider needs adding again under a new slug.
 
 ## Upgrading
 

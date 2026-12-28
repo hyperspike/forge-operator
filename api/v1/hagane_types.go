@@ -29,6 +29,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.replicas) || self.replicas <= 1",message="more than one replica needs blobs: an object store they share"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)",message="registry.bucket needs blobs"
+// +kubebuilder:validation:XValidation:rule="!has(self.identityProviders) || size(self.identityProviders) == 0 || has(self.enterprise)",message="identityProviders need an enterprise"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.enterprise) || has(self.enterprise)",message="the enterprise can't be removed"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || !has(self.smtp.skipVerify) || !self.smtp.skipVerify",message="Hagane always verifies the mail server's certificate"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.search) || (has(self.search.nodes) && self.search.nodes <= 1)",message="more than one search node (three unless set) needs blobs: an object store they share"
 type HaganeSpec struct {
@@ -131,10 +133,20 @@ type HaganeSpec struct {
 	// +optional
 	SMTP *SMTPSpec `json:"smtp,omitempty"`
 
-	// identityProviders are the enterprises' OIDC identity providers,
-	// added with `hagane idp add`, and their client secrets set with
-	// `hagane idp secret` whenever the Secret changes. Hagane's CLI can't
-	// change a provider once added: change it in the enterprise's settings.
+	// enterprise is the install's enterprise, made with `hagane enterprise
+	// create`: the tenancy above orgs, whose people the identity providers
+	// sign in. Needed with identityProviders. Its slug can't change; a
+	// changed name isn't applied to one that exists.
+	// +optional
+	Enterprise *HaganeEnterpriseSpec `json:"enterprise,omitempty"`
+
+	// identityProviders are spec.enterprise's OIDC identity providers,
+	// added with `hagane idp add`, their client id, name and
+	// auto-provisioning changed with `hagane idp set`, and their client
+	// secrets set with `hagane idp secret` whenever the Secret changes. One
+	// removed from the list is disabled, not deleted. Hagane keeps a
+	// provider's issuer and subject claim, so a change to those is
+	// reported, for a person to make as a new provider.
 	// +listType=map
 	// +listMapKey=slug
 	// +kubebuilder:validation:MaxItems=32
@@ -249,12 +261,6 @@ type HaganeIdentityProviderSpec struct {
 	// +required
 	Slug string `json:"slug"`
 
-	// enterprise is the slug of the enterprise whose people it signs in.
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
-	// +kubebuilder:validation:MaxLength=63
-	// +required
-	Enterprise string `json:"enterprise"`
-
 	// name is what the sign-in button says. Defaults to the slug.
 	// +kubebuilder:validation:MaxLength=128
 	// +optional
@@ -301,13 +307,37 @@ type HaganeIdentityProviderStatus struct {
 	// +required
 	Slug string `json:"slug"`
 
-	// added is the hash of the settings it was added with.
+	// added is the hash of what it was added with that Hagane keeps: its
+	// issuer, Entra tenant and subject claim.
 	// +optional
 	Added string `json:"added,omitempty"`
+
+	// settings is the hash of the client id, name and auto-provisioning
+	// last set.
+	// +optional
+	Settings string `json:"settings,omitempty"`
+
+	// disabled is true once it left the spec and was disabled.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
 
 	// secret is the hash of the client secret last set.
 	// +optional
 	Secret string `json:"secret,omitempty"`
+}
+
+// HaganeEnterpriseSpec is the install's enterprise.
+// +kubebuilder:validation:XValidation:rule="self.slug == oldSelf.slug",message="the enterprise's slug can't change"
+type HaganeEnterpriseSpec struct {
+	// slug names the enterprise.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`
+	// +required
+	Slug string `json:"slug"`
+
+	// name is shown to people. Defaults to the slug.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	Name string `json:"name,omitempty"`
 }
 
 // HaganeRegistrySpec is the OCI registry.
@@ -667,6 +697,10 @@ type HaganeStatus struct {
 	// when the running release is the one asked for.
 	// +optional
 	Upgrade *HaganeUpgradeStatus `json:"upgrade,omitempty"`
+
+	// enterprise is the slug of the enterprise the operator made, or found.
+	// +optional
+	Enterprise string `json:"enterprise,omitempty"`
 
 	// identityProviders are the providers the operator has applied.
 	// +listType=map

@@ -1025,6 +1025,27 @@ spec:
                 - ClusterIssuer
                 - Issuer
                 type: string
+              enterprise:
+                description: |-
+                  enterprise is the install's enterprise, made with `hagane enterprise
+                  create`: the tenancy above orgs, whose people the identity providers
+                  sign in. Needed with identityProviders. Its slug can't change; a
+                  changed name isn't applied to one that exists.
+                properties:
+                  name:
+                    description: name is shown to people. Defaults to the slug.
+                    maxLength: 128
+                    type: string
+                  slug:
+                    description: slug names the enterprise.
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$
+                    type: string
+                required:
+                - slug
+                type: object
+                x-kubernetes-validations:
+                - message: the enterprise's slug can't change
+                  rule: self.slug == oldSelf.slug
               env:
                 description: |-
                   env adds environment variables to Hagane's pods, such as
@@ -1561,10 +1582,13 @@ spec:
                 type: object
               identityProviders:
                 description: |-
-                  identityProviders are the enterprises' OIDC identity providers,
-                  added with `hagane idp add`, and their client secrets set with
-                  `hagane idp secret` whenever the Secret changes. Hagane's CLI can't
-                  change a provider once added: change it in the enterprise's settings.
+                  identityProviders are spec.enterprise's OIDC identity providers,
+                  added with `hagane idp add`, their client id, name and
+                  auto-provisioning changed with `hagane idp set`, and their client
+                  secrets set with `hagane idp secret` whenever the Secret changes. One
+                  removed from the list is disabled, not deleted. Hagane keeps a
+                  provider's issuer and subject claim, so a change to those is
+                  reported, for a person to make as a new provider.
                 items:
                   description: |-
                     HaganeIdentityProviderSpec is one OIDC identity provider of an
@@ -1604,12 +1628,6 @@ spec:
                       - key
                       type: object
                       x-kubernetes-map-type: atomic
-                    enterprise:
-                      description: enterprise is the slug of the enterprise whose
-                        people it signs in.
-                      maxLength: 63
-                      pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
-                      type: string
                     entraTenant:
                       description: |-
                         entraTenant is an Entra ID tenant's id, which pins the provider to
@@ -1641,7 +1659,6 @@ spec:
                       type: string
                   required:
                   - clientID
-                  - enterprise
                   - slug
                   type: object
                   x-kubernetes-validations:
@@ -2442,6 +2459,11 @@ spec:
               rule: has(self.blobs) || !has(self.replicas) || self.replicas <= 1
             - message: registry.bucket needs blobs
               rule: has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)
+            - message: identityProviders need an enterprise
+              rule: '!has(self.identityProviders) || size(self.identityProviders)
+                == 0 || has(self.enterprise)'
+            - message: the enterprise can't be removed
+              rule: '!has(oldSelf.enterprise) || has(self.enterprise)'
             - message: Hagane always verifies the mail server's certificate
               rule: '!has(self.smtp) || !has(self.smtp.skipVerify) || !self.smtp.skipVerify'
             - message: 'more than one search node (three unless set) needs blobs:
@@ -2516,6 +2538,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              enterprise:
+                description: enterprise is the slug of the enterprise the operator
+                  made, or found.
+                type: string
               gitdbVersion:
                 description: gitdbVersion is the gitdb release its nodes run.
                 maxLength: 128
@@ -2529,11 +2555,21 @@ spec:
                     provider.
                   properties:
                     added:
-                      description: added is the hash of the settings it was added
-                        with.
+                      description: |-
+                        added is the hash of what it was added with that Hagane keeps: its
+                        issuer, Entra tenant and subject claim.
                       type: string
+                    disabled:
+                      description: disabled is true once it left the spec and was
+                        disabled.
+                      type: boolean
                     secret:
                       description: secret is the hash of the client secret last set.
+                      type: string
+                    settings:
+                      description: |-
+                        settings is the hash of the client id, name and auto-provisioning
+                        last set.
                       type: string
                     slug:
                       description: slug of the provider.

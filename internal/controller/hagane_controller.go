@@ -82,7 +82,8 @@ type HaganeReconciler struct {
 	GitdbURL func(*hyperv1.Hagane) string
 	// UpgradeCheck reads a finished upgrade check Job (PodStatusCheckReader).
 	UpgradeCheck UpgradeCheckReader
-	// RegistryJWKS reads a finished registry-jwks Job (PodLogJWKSReader).
+	// RegistryJWKS reads a finished registry-jwks Job; nil is
+	// PodStatusJWKSReader.
 	RegistryJWKS RegistryJWKSReader
 }
 
@@ -97,7 +98,6 @@ type HaganeReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete;patch
-// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;delete;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
