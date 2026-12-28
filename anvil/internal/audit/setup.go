@@ -146,6 +146,16 @@ func (s *Schema) prepare(ctx context.Context, conn *pgx.Conn, publication, audit
 	if _, err := conn.Exec(ctx, "GRANT SELECT ON TABLE "+list+" TO "+pgx.Identifier{auditRole}.Sanitize()); err != nil {
 		return missing, fmt.Errorf("granting the audit role SELECT: %w", err)
 	}
+	// CloudNativePG revokes CONNECT on the forge's database from PUBLIC,
+	// so the audit role can't connect without its own grant. The forge's
+	// role owns the database and may give it.
+	var db string
+	if err := conn.QueryRow(ctx, `SELECT current_database()`).Scan(&db); err != nil {
+		return missing, err
+	}
+	if _, err := conn.Exec(ctx, "GRANT CONNECT ON DATABASE "+pgx.Identifier{db}.Sanitize()+" TO "+pgx.Identifier{auditRole}.Sanitize()); err != nil {
+		return missing, fmt.Errorf("granting the audit role CONNECT: %w", err)
+	}
 	return missing, nil
 }
 

@@ -75,6 +75,7 @@ ALTER TABLE access_token REPLICA IDENTITY FULL;  -- each published table
 - **Why `REPLICA IDENTITY FULL`.** Without it, a `DELETE` carries only the primary key. A deleted token would then have no name or owner.
 - **Cost.** The published tables are small, low-write tables, so the extra WAL is small.
 - **Drift check.** anvil checks the publication's table list and each table's `relreplident` on every start and repairs them if needed. Forgejo migrations that recreate a table reset its replica identity.
+- **Grants.** As the forge's role, anvil also grants the audit role `SELECT` on the published tables and `CONNECT` on the database. CloudNativePG revokes `CONNECT` from `PUBLIC` on the database it bootstraps, so without that grant the audit role can't connect there (#997).
 
 **Slot.** Logical slot `anvil_audit` with plugin `pgoutput`, `proto_version` 2 and `messages true`.
 
