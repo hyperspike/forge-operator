@@ -67,6 +67,20 @@ func anvilImage(gitea *hyperv1.Forge) string {
 	return defaultImage(anvilRepository + ":" + tag)
 }
 
+// anvilPullPolicy is the pull policy of anvil's containers. A development
+// build's latest-forgejo tag moves with every release, but Kubernetes only
+// defaults to Always for a tag named exactly latest: a node that once
+// pulled latest-forgejo would keep running that release's anvil, which
+// may lack what the operator expects of it (an anvil from before the audit
+// change feed never reports, leaving a Forgejo's AuditReady Unknown). A
+// release's tag never moves, so it keeps the default.
+func anvilPullPolicy() corev1.PullPolicy {
+	if releaseTag.MatchString(Version) {
+		return ""
+	}
+	return corev1.PullAlways
+}
+
 // isForgejo reports whether an image reference names a Forgejo image, e.g.
 // codeberg.org/forgejo/forgejo:17.0.2. Only the repository is matched, so a
 // tag or digest can't trigger it. GiteaSpec's CEL rule against Forgejo on

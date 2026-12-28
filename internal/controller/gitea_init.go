@@ -72,11 +72,12 @@ func initContainers(gitea *hyperv1.Forge) []corev1.Container {
 	}
 	return []corev1.Container{
 		{
-			Name:         initDirsContainer,
-			Env:          env(nil),
-			Image:        anvilImage(gitea),
-			VolumeMounts: volumes(nil),
-			Command:      []string{anvilBinary, "init-dirs"},
+			Name:            initDirsContainer,
+			Env:             env(nil),
+			Image:           anvilImage(gitea),
+			ImagePullPolicy: anvilPullPolicy(),
+			VolumeMounts:    volumes(nil),
+			Command:         []string{anvilBinary, "init-dirs"},
 			// Root, to give a volume a previous pod or image left to root
 			// to the git user.
 			SecurityContext: &corev1.SecurityContext{RunAsUser: new(int64(0))},
@@ -85,6 +86,7 @@ func initContainers(gitea *hyperv1.Forge) []corev1.Container {
 			Name:            initAppIniContainer,
 			Env:             env(nil),
 			Image:           anvilImage(gitea),
+			ImagePullPolicy: anvilPullPolicy(),
 			VolumeMounts:    volumes(map[string]string{"inline-config-sources": "/env-to-ini-mounts/inlines/"}),
 			Command:         []string{anvilBinary, "env-to-ini"},
 			SecurityContext: asGit.DeepCopy(),
@@ -102,6 +104,7 @@ func initContainers(gitea *hyperv1.Forge) []corev1.Container {
 			Name:            configureContainer,
 			Env:             env(map[string]string{homeEnv: gitHome}),
 			Image:           anvilImage(gitea),
+			ImagePullPolicy: anvilPullPolicy(),
 			VolumeMounts:    volumes(nil),
 			Command:         []string{anvilBinary, "configure"},
 			SecurityContext: asGit.DeepCopy(),

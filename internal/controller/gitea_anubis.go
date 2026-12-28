@@ -296,8 +296,9 @@ func anubisTLSProxy(gitea *hyperv1.Forge, vols *[]corev1.Volume) corev1.Containe
 		PeriodSeconds: 10,
 	}
 	return corev1.Container{
-		Name:  tlsVolume,
-		Image: anvilImage(gitea),
+		Name:            tlsVolume,
+		Image:           anvilImage(gitea),
+		ImagePullPolicy: anvilPullPolicy(),
 		Args: []string{"tls-proxy", "-passthrough",
 			"-listen", fmt.Sprintf(":%d", anubisTLSPort),
 			"-upstream", fmt.Sprintf("http://%s:%d", loopback, anubisPort),

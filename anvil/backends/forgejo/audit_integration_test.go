@@ -146,6 +146,12 @@ func TestAuditChangeFeed(t *testing.T) {
 	if _, err := super.Exec(ctx, `CREATE ROLE forge_audit LOGIN REPLICATION PASSWORD 'audit'`); err != nil {
 		t.Fatal(err)
 	}
+	// As CloudNativePG does for the database it bootstraps: only roles
+	// granted CONNECT may connect, so the feed must grant it to the audit
+	// role.
+	if _, err := super.Exec(ctx, `REVOKE CONNECT ON DATABASE forge FROM PUBLIC`); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("schema", func(t *testing.T) {
 		if image != defaultImage {

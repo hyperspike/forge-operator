@@ -119,9 +119,10 @@ It has no Valkey, TLS, Prometheus or Ingress. The suite checks that:
   labelled issue into a pull request through the forge's MCP server
   (`spec.mcp`), with a stand-in agent command and its own bot, orgs and
   agent `Runner`. The pull request comes from the agent's fork, by the
-  bot, and the issue's text reaches the agent only as data. On Gitea,
-  `spec.audit` is on, and the bot's `pr:create` must be in the audit log;
-  on Forgejo that check is skipped until `AuditReady` is True.
+  bot, and the issue's text reaches the agent only as data. `spec.audit`
+  is on: on Gitea the bot's `pr:create` must be in the audit log; on
+  Forgejo `AuditReady` must become `Derived`, and the agent's fork must be
+  in the log anvil derives, since that log leaves pull requests out.
 
 A run takes about 15–30 minutes, longer with the agent specs, whose job
 image is large. That is too heavy for CI's runners, so CI
@@ -186,7 +187,9 @@ registry. A release fails if either secret is missing or the chart doesn't
 verify against the committed `KEYS`. [Verifying releases](signing.md#setting-up-or-rotating-the-key)
 covers creating and rotating the key with `hack/chart-signing-key.sh`.
 
-A development build (no `VERSION=`) runs the last release's `anvil:latest`.
+A development build (no `VERSION=`) runs the last release's `anvil:latest`
+(`latest-forgejo` for Forgejo), and pulls it every time the pod starts, so
+a node's cached copy of an earlier release isn't used.
 Only a tagged candidate tests the operator and anvil together as they ship.
 
 ## Deploying from source

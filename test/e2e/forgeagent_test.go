@@ -135,8 +135,7 @@ spec:
 }
 
 // mcpAndAudit turns on the forge's MCP server and its audit log. Forgejo's
-// audit log is the operator's derived one, which may not be built yet; the
-// audit spec skips while AuditReady isn't True there.
+// audit log is the one anvil derives from the database's change feed.
 const mcpAndAudit = `{"spec":{"mcp":{"enabled":true},"audit":{"enabled":true}}}`
 
 // forgeAgentSpecs runs a ForgeAgent on a forge that forgeSpecs brought up.
@@ -198,6 +197,15 @@ func forgeAgentSpecs(ns string, forgejo bool, base *string, reforward func()) {
 			Expect(s).To(Equal("True"))
 		}
 		Expect(waitReady(ns, forgeObj, 10*time.Minute)).To(Succeed())
+		if forgejo {
+			// anvil streams the change feed once the Postgres operator has
+			// made its replication role; changes before that aren't in it.
+			Eventually(func(g Gomega) {
+				s, err := jsonpath(ns, forgeObj, `.status.conditions[?(@.type=="AuditReady")].reason`)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(s).To(Equal("Derived"))
+			}, 10*time.Minute, 10*time.Second).Should(Succeed())
+		}
 		reforward()
 	})
 
@@ -304,10 +312,19 @@ func forgeAgentSpecs(ns string, forgejo bool, base *string, reforward func()) {
 	It("records the bot's actions in the forge's audit log", func() {
 		s, err := jsonpath(ns, forgeObj, `.status.conditions[?(@.type=="AuditReady")].status`)
 		Expect(err).NotTo(HaveOccurred())
-		if forgejo && s != "True" {
-			Skip("Forgejo's audit log isn't on this operator yet (AuditReady " + s + ")")
-		}
 		Expect(s).To(Equal("True"))
+		if forgejo {
+			// Forgejo's derived log is anvil's stdout. It treats pull
+			// requests as content, so it can't show the PR; the agent's
+			// fork, made after the feed started, is in it.
+			fork := faOrg + "/" + faMainOrg + "-" + faRepo
+			Eventually(func(g Gomega) {
+				out, err := kubectl("logs", "-n", ns, "pod/"+forgeName+"-0", "-c", "anvil")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(auditActions(out, fork)).To(ContainElement("repository:fork:create"))
+			}, 2*time.Minute, 10*time.Second).Should(Succeed())
+			return
+		}
 		// Gitea's audit log is in its database: the agent's PR is a
 		// pr:create event under the bot, through its token.
 		query := fmt.Sprintf("select action from audit_event where actor_name = '%s' and action like 'pr:%%'", faBot)
@@ -316,13 +333,29 @@ func forgeAgentSpecs(ns string, forgejo bool, base *string, reforward func()) {
 			g.Expect(err).NotTo(HaveOccurred())
 			out, err := kubectl("exec", "-n", ns, primary, "-c", "postgres", "--",
 				"psql", "-U", "postgres", "-d", forgeName, "-tAc", query)
-			if forgejo && err != nil && strings.Contains(err.Error(), "does not exist") {
-				Skip("Forgejo's audit log keeps no audit_event table: " + err.Error())
-			}
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.Fields(out)).To(ContainElement("pr:create"))
 		}, 2*time.Minute, 10*time.Second).Should(Succeed())
 	})
+}
+
+// auditActions are the actions of the audit events in anvil's log whose
+// scope is name. The events are anvil's JSON lines on stdout; its own log
+// lines, also JSON, have no action.
+func auditActions(logs, name string) []string {
+	var actions []string
+	for line := range strings.Lines(logs) {
+		var ev struct {
+			Action string `json:"action"`
+			Scope  struct {
+				Name string `json:"name"`
+			} `json:"scope"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Action != "" && ev.Scope.Name == name {
+			actions = append(actions, ev.Action)
+		}
+	}
+	return actions
 }
 
 // postgresPrimary names the forge's Postgres primary pod, by the Forge's
