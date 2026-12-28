@@ -686,6 +686,195 @@ var _ = Describe("Hagane upgrades", func() {
 		Expect(serverEnv()).NotTo(HaveKey("HAGANE_REGISTRY_STORAGE_URL"))
 	})
 
+	It("turns the code graph on: its database, roles and logins, migrated, and serve's DSNs", func() {
+		setSpec(func(h *hyperv1.Hagane) {
+			h.Spec.Graph = &hyperv1.HaganeGraphSpec{Builders: new(int32(2)), Analysis: new(false)}
+		})
+		reconcileOnce()
+		owner := &corev1.Secret{}
+		get(owner, "hu-graph-owner")
+		Expect(owner.Type).To(Equal(corev1.SecretTypeBasicAuth))
+		Expect(string(owner.Data[corev1.BasicAuthUsernameKey])).To(Equal(graphOwnerRole))
+		cl := &cnpgv1.Cluster{}
+		get(cl, "hu-db")
+		Expect(cl.Spec.Managed).NotTo(BeNil(), "set on the existing Cluster too")
+		Expect(cl.Spec.Managed.Roles).To(ContainElement(SatisfyAll(
+			HaveField("Name", graphReaderRole), HaveField("BypassRLS", true), HaveField("Login", false))))
+		Expect(cl.Spec.Managed.Roles).To(ContainElement(SatisfyAll(
+			HaveField("Name", graphOwnerRole), HaveField("CreateRole", true),
+			HaveField("InRoles", []string{graphReaderRole}), HaveField("PasswordSecret.Name", "hu-graph-owner"))))
+		db := &cnpgv1.Database{}
+		get(db, "hu-codeboard")
+		Expect(db.Spec.Name).To(Equal(graphDatabase))
+		Expect(db.Spec.Owner).To(Equal(graphOwnerRole))
+		Expect(db.Spec.Extensions).To(HaveLen(3))
+		Expect(condition(conditionDatabaseReady).Status).To(Equal(metav1.ConditionFalse), "until codeboard is made")
+		dbSecret := &corev1.Secret{}
+		get(dbSecret, "hu-db")
+		Expect(string(dbSecret.Data["graph-migrate-url"])).To(HavePrefix("postgres://hagane_graph_owner:"))
+		Expect(string(dbSecret.Data["graph-app-url"])).To(ContainSubstring("hagane_graph_app:"))
+		Expect(string(dbSecret.Data["graph-app-url"])).To(ContainSubstring("/codeboard?sslmode=verify-full"))
+
+		db.Status.Applied = new(true)
+		Expect(c.Status().Update(ctx, db)).To(Succeed())
+		reconcileOnce()
+		migrate := oneJob(haganeMigrateJobName(h, oldImage))
+		Expect(migrate.Name).NotTo(Equal("hu-migrate-"+haganeVersionSuffix(oldImage)), "a migration of its own, for the graph")
+		pod := migrate.Spec.Template.Spec
+		Expect(pod.InitContainers[0].Env).To(ContainElement(HaveField("Name", "HAGANE_GRAPH_MIGRATE_DATABASE_URL")))
+		Expect(pod.Containers[0].Args).To(Equal([]string{"setup-roles", "--app-password-file", "/etc/hagane/db/app-password",
+			"--graph-login", "app=hagane_graph_app:/etc/hagane/db/graph-app-password",
+			"--graph-login", "graph=hagane_graph_analytics:/etc/hagane/db/graph-analytics-password",
+			"--graph-login", "reference=hagane_graph_reference:/etc/hagane/db/graph-reference-password"}))
+		Expect(pod.Volumes).To(ContainElement(SatisfyAll(HaveField("Name", "db"), HaveField("Secret.Items", HaveLen(4)))))
+		finishJob(migrate.Name, true)
+		reconcileOnce()
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		env := map[string]string{}
+		refs := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				refs[e.Name] = e.ValueFrom.SecretKeyRef.Key
+			}
+		}
+		Expect(refs).To(HaveKeyWithValue("HAGANE_GRAPH_DATABASE_URL", "graph-app-url"))
+		Expect(refs).To(HaveKeyWithValue("HAGANE_GRAPH_ANALYTICS_DATABASE_URL", "graph-analytics-url"))
+		Expect(refs).To(HaveKeyWithValue("HAGANE_GRAPH_REFERENCE_DATABASE_URL", "graph-reference-url"))
+		Expect(refs).NotTo(HaveKey("HAGANE_GRAPH_MIGRATE_DATABASE_URL"), "serve doesn't migrate the graph")
+		Expect(env).To(HaveKeyWithValue("HAGANE_GRAPH_BUILDERS", "2"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_GRAPH_ANALYSIS", "off"))
+
+		By("leaving the roles alone when it is turned off")
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Graph = nil })
+		reconcileOnce()
+		get(cl, "hu-db")
+		Expect(cl.Spec.Managed).To(BeNil())
+	})
+
+	It("mails through spec.smtp, its login from the spec's Secrets", func() {
+		setSpec(func(h *hyperv1.Hagane) {
+			h.Spec.SMTP = &hyperv1.SMTPSpec{Host: "mail.example.com", Protocol: "smtps", From: "Hagane <hagane@example.com>",
+				User:     &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "mail"}, Key: "username"},
+				Password: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "mail"}, Key: PASSWORD}}
+		})
+		reconcileOnce()
+		Expect(condition(conditionMailReady).Reason).To(Equal("SecretMissing"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-smtp"), &corev1.Secret{}))).To(BeTrue())
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		Expect(dep.Spec.Template.Spec.Containers[0].Env).To(ContainElement(SatisfyAll(
+			HaveField("Name", "HAGANE_SMTP_URL"), HaveField("ValueFrom.SecretKeyRef.Optional", HaveValue(BeTrue())))),
+			"Hagane starts without mail until then")
+		Expect(serverEnv()).To(HaveKeyWithValue("HAGANE_EMAIL_FROM", "Hagane <hagane@example.com>"))
+		before := dep.Spec.Template.Annotations[haganeConfigHash]
+
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "mail", Namespace: DEFAULT},
+			Data: map[string][]byte{"username": []byte("hagane"), PASSWORD: []byte("p@ss/word")}})).To(Succeed())
+		reconcileOnce()
+		smtp := &corev1.Secret{}
+		get(smtp, "hu-smtp")
+		Expect(string(smtp.Data[smtpURLKey])).To(Equal("smtps://hagane:p%40ss%2Fword@mail.example.com:465"))
+		Expect(condition(conditionMailReady).Status).To(Equal(metav1.ConditionTrue))
+		get(dep, "hu")
+		Expect(dep.Spec.Template.Annotations[haganeConfigHash]).NotTo(Equal(before), "a new URL rolls the pods")
+		Expect(haganeSMTPURL(&hyperv1.SMTPSpec{Host: "relay.local", Protocol: "smtp"}, "", "")).To(Equal("smtp://relay.local:25?tls=off"))
+		Expect(haganeSMTPURL(&hyperv1.SMTPSpec{Host: "mx", Port: 2525}, "u", "")).To(Equal("smtp://u@mx:2525"))
+	})
+
+	It("mounts the licence where serve installs it from", func() {
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Licence = &corev1.LocalObjectReference{Name: "hagane-licence"} })
+		reconcileOnce()
+		Expect(serverEnv()).To(HaveKeyWithValue("HAGANE_LICENCE_FILE", "/etc/hagane/licence/licence"))
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		Expect(dep.Spec.Template.Spec.Volumes).To(ContainElement(SatisfyAll(HaveField("Name", "licence"),
+			HaveField("Secret.SecretName", "hagane-licence"), HaveField("Secret.Items", HaveLen(1)))))
+		Expect(haganeInputSecrets(h)).To(ContainElement("hagane-licence"), "a new licence rolls the pods")
+	})
+
+	It("adds identity providers once, sets their secrets when they change, and reports what it can't change", func() {
+		const kcSlug = "keycloak"
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kc", Namespace: DEFAULT},
+			Data: map[string][]byte{"value": []byte("s1\n")}})).To(Succeed())
+		idp := hyperv1.HaganeIdentityProviderSpec{Slug: kcSlug, Enterprise: testOrgName, Name: "Keycloak",
+			Issuer: "https://kc.example.com/realms/hagane", ClientID: "hagane",
+			ClientSecret: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "kc"}, Key: "value"}}
+		entra := hyperv1.HaganeIdentityProviderSpec{Slug: "entra", Enterprise: testOrgName, ClientID: "hagane-entra",
+			EntraTenant: "0b5d3f5e-1111-4222-8333-444455556666", AutoProvision: true}
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{idp, entra} })
+		reconcileOnce()
+		jobs := jobsLike("hu-idp-add-")
+		Expect(jobs).To(HaveLen(2))
+		args := map[string][]string{}
+		for _, name := range jobs {
+			job := &batchv1.Job{}
+			get(job, name)
+			a := job.Spec.Template.Spec.Containers[0].Args
+			args[a[2]] = a
+			if a[2] == kcSlug {
+				Expect(job.Spec.Template.Spec.Volumes).To(ContainElement(SatisfyAll(
+					HaveField("Name", "idp-secret"), HaveField("Secret.SecretName", "kc"))))
+			}
+		}
+		Expect(args[kcSlug]).To(Equal([]string{"idp", "add", kcSlug, "--enterprise", testOrgName, "--client-id", "hagane",
+			"--issuer", "https://kc.example.com/realms/hagane", "--name", "Keycloak",
+			"--client-secret-file", "/etc/hagane/idp/client-secret"}))
+		Expect(args["entra"]).To(Equal([]string{"idp", "add", "entra", "--enterprise", testOrgName, "--client-id", "hagane-entra",
+			"--entra-tenant", "0b5d3f5e-1111-4222-8333-444455556666", "--auto-provision"}))
+		Expect(condition(conditionIdentityProvidersReady).Status).To(Equal(metav1.ConditionFalse))
+
+		By("taking a provider that is already there as added")
+		var kcJob, entraJob string
+		for _, name := range jobs {
+			job := &batchv1.Job{}
+			get(job, name)
+			if job.Spec.Template.Spec.Containers[0].Args[2] == kcSlug {
+				kcJob = name
+			} else {
+				entraJob = name
+			}
+		}
+		finishJob(kcJob, true)
+		finishJob(entraJob, false)
+		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: entraJob + "-x", Namespace: DEFAULT,
+			Labels: map[string]string{batchv1.JobNameLabel: entraJob}}})).To(Succeed())
+		pod := &corev1.Pod{}
+		get(pod, entraJob+"-x")
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: idpContainer, State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{ExitCode: 1,
+				Message: `level=ERROR msg=hagane err="ERROR: duplicate key value violates unique constraint (SQLSTATE 23505)"`}}}}
+		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		reconcileOnce()
+		Expect(jobsLike("hu-idp-")).To(BeEmpty(), "both done")
+		Expect(h.Status.IdentityProviders).To(HaveLen(2))
+		reconcileOnce()
+		Expect(condition(conditionIdentityProvidersReady).Status).To(Equal(metav1.ConditionTrue))
+
+		By("setting a changed secret with idp secret")
+		kc := &corev1.Secret{}
+		get(kc, "kc")
+		kc.Data["value"] = []byte("s2")
+		Expect(c.Update(ctx, kc)).To(Succeed())
+		reconcileOnce()
+		secretJob := oneJob("hu-idp-secret-")
+		Expect(secretJob.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"idp", objectSecretKey, kcSlug,
+			"--client-secret-file", "/etc/hagane/idp/client-secret"}))
+		finishJob(secretJob.Name, true)
+		reconcileOnce()
+		Expect(jobsLike("hu-idp-")).To(BeEmpty())
+		Expect(condition(conditionIdentityProvidersReady).Status).To(Equal(metav1.ConditionTrue))
+
+		By("reporting a change the CLI can't make")
+		idp.Issuer = "https://kc2.example.com/realms/hagane"
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{idp} })
+		reconcileOnce()
+		Expect(jobsLike("hu-idp-")).To(BeEmpty())
+		Expect(condition(conditionIdentityProvidersReady).Reason).To(Equal("ChangedInSpec"))
+		Expect(h.Status.IdentityProviders).To(HaveLen(1), "entra's left the spec")
+	})
+
 	It("drains, migrates, rolls and ends the window, in that order, on a maintenance plan", func() {
 		upgradeTo(10, checkLog(planMaintenance, "schema: hagane=warn"))
 		reconcileOnce()

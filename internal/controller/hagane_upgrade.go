@@ -448,7 +448,7 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 		c := meta.FindStatusCondition(h.Status.Conditions, conditionMigrated)
 		switch {
 		case c != nil && c.Reason == "MigrationFailed":
-			r.failed(ctx, h, u, h.Name+"-migrate-"+haganeVersionSuffix(u.To))
+			r.failed(ctx, h, u, haganeMigrateJobName(h, u.To))
 			return ctrl.Result{}, nil
 		case c == nil || c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, u.To):
 			r.mark(h, conditionUpgrading, metav1.ConditionTrue, "Migrating", "migrating Hagane's database for "+u.To)

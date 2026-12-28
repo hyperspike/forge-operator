@@ -153,6 +153,70 @@ spec:
 
 `RegistryReady` says whether the door and distribution are available.
 
+## The code graph
+
+`spec.graph` turns on Hagane's code graph. The operator adds the database
+`codeboard` to the Cluster, with the `vector`, `graph` and `pg_trgm`
+extensions made by CloudNativePG (graph needs the superuser), and two
+managed roles: `codeboard_graph_reader` (NOLOGIN BYPASSRLS, which only the
+superuser can make) and the database's owner `hagane_graph_owner`, a
+member of it, with its password in `<name>-graph-owner`. The migrate Job
+then migrates `codeboard` too and makes serve's logins,
+`hagane_graph_app`, `hagane_graph_analytics` and, unless
+`graph.dependencies` is false, `hagane_graph_reference`, whose DSNs are
+in `<name>-db`. `graph.builders` and `graph.analysis` set
+`HAGANE_GRAPH_BUILDERS` and `HAGANE_GRAPH_ANALYSIS`. Symbol embeddings
+need a model, so their worker isn't set up.
+
+```yaml
+spec:
+  graph:
+    builders: 2
+```
+
+## Mail
+
+`spec.smtp` is `Forge`'s SMTP block. The operator writes
+`HAGANE_SMTP_URL`, with the login from `smtp.user` and `smtp.password`,
+to `<name>-smtp`, and sets `HAGANE_EMAIL_FROM` to `smtp.from`. `smtps`
+is implicit TLS, `smtp+starttls` STARTTLS and `smtp` the clear, for a
+local relay. Hagane always verifies the server's certificate, so
+`skipVerify` is refused; `notifyMail` and the like are Gitea's. Until the
+Secrets exist, `MailReady` is False and Hagane mails nothing.
+
+## Licence
+
+`spec.licence` names a Secret with the licence in its key `licence`.
+It is mounted as `HAGANE_LICENCE_FILE`, which Hagane installs at start
+and every hour, so the Secret can be rotated in place.
+
+## Identity providers
+
+Each of `spec.identityProviders` is an enterprise's OIDC provider: an
+`issuer`, or for Entra ID an `entraTenant`, and a `clientID`, with an
+optional `clientSecret` Secret key, `name`, `subjectClaim` and
+`autoProvision`. The operator adds each once with a `hagane idp add` Job,
+and runs `hagane idp secret` whenever the secret's value changes.
+`status.identityProviders` records what it applied. One that Hagane
+already has is taken as it is there.
+
+```yaml
+spec:
+  identityProviders:
+    - slug: keycloak
+      enterprise: acme
+      name: Keycloak
+      issuer: https://keycloak.example.com/realms/hagane
+      clientID: hagane
+      clientSecret: {name: keycloak-client, key: secret}
+```
+
+Hagane's CLI can't change a provider once it's added, or remove one. If
+the spec changes, `IdentityProvidersReady` is False with
+`ChangedInSpec`: change the provider in the enterprise's settings.
+Removing it from the spec leaves it in Hagane. The enterprise must exist
+first.
+
 ## Upgrading
 
 Change `spec.version` (or `spec.image`, or `spec.gitdb.version`). The
@@ -188,8 +252,7 @@ check enforces.
 
 ## Not yet
 
-Git over SSH from outside the cluster and
-the code graph come in later releases of the operator, as do fields for
-mail and identity providers. Until then, `spec.env` passes Hagane any
-other `HAGANE_*` setting, such as `HAGANE_SMTP_URL`; the ones the operator
-sets keep its values.
+Git over SSH from outside the cluster comes in a later release of the
+operator, as do SAML identity providers and the embedding worker. Until
+then, `spec.env` passes Hagane any other `HAGANE_*` setting; the ones the
+operator sets keep its values.

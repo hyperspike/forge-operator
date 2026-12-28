@@ -185,6 +185,7 @@ func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
 			PostInitTemplateSQL:    template,
 			PostInitApplicationSQL: app,
 		}},
+		Managed: withGraphRoles(h, nil),
 		Certificates: &cnpgv1.CertificatesConfiguration{
 			ClientCASecret:       haganePGClientCA(h),
 			ReplicationTLSSecret: haganeReplicationTLS(h),
@@ -209,6 +210,12 @@ func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
 // does. ready is true once the cluster is healthy and both are applied,
 // and DatabaseReady says so.
 func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	if haganeGraphOn(h) {
+		// Before the Cluster, whose managed role reads it.
+		if _, err := r.upsertGraphOwner(ctx, h); err != nil {
+			return false, err
+		}
+	}
 	cl := &cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: haganeDBCluster(h), Namespace: h.Namespace}}
 	desired := haganeCluster(h)
 	if err := r.upsert(ctx, h, cl, "database", func() error {
@@ -226,24 +233,36 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 		cl.Spec.PostgresConfiguration.Parameters = desired.PostgresConfiguration.Parameters
 		cl.Spec.PostgresConfiguration.AdditionalLibraries = desired.PostgresConfiguration.AdditionalLibraries
 		cl.Spec.PostgresConfiguration.PgHBA = desired.PostgresConfiguration.PgHBA
+		cl.Spec.Managed = withGraphRoles(h, cl.Spec.Managed)
 		return nil
 	}); err != nil {
 		return false, err
 	}
 	applied := true
-	for _, d := range []struct{ object, name, owner string }{
+	dbs := []struct{ object, name, owner string }{
 		{h.Name + "-hagane-signals", haganeSignalsDatabase, haganeOwnerRole},
 		{h.Name + "-gitdb", gitdbDatabase, gitdbMigratorRole},
-	} {
+	}
+	if haganeGraphOn(h) {
+		dbs = append(dbs, struct{ object, name, owner string }{h.Name + "-codeboard", graphDatabase, graphOwnerRole})
+	}
+	for _, d := range dbs {
 		db := &cnpgv1.Database{ObjectMeta: metav1.ObjectMeta{Name: d.object, Namespace: h.Namespace}}
 		if err := r.upsert(ctx, h, db, "database", func() error {
 			db.Spec.Name = d.name
 			db.Spec.Owner = d.owner
 			db.Spec.ClusterRef = corev1.LocalObjectReference{Name: haganeDBCluster(h)}
 			db.Spec.ReclaimPolicy = cnpgv1.DatabaseReclaimRetain
-			if d.name == gitdbDatabase {
+			switch d.name {
+			case gitdbDatabase:
 				db.Spec.Extensions = []cnpgv1.ExtensionSpec{{DatabaseObjectSpec: cnpgv1.DatabaseObjectSpec{
 					Name: "pg_trgm", Ensure: cnpgv1.EnsurePresent}}}
+			case graphDatabase:
+				// As the superuser: graph is untrusted.
+				for _, ext := range []string{"vector", "graph", "pg_trgm"} {
+					db.Spec.Extensions = append(db.Spec.Extensions, cnpgv1.ExtensionSpec{
+						DatabaseObjectSpec: cnpgv1.DatabaseObjectSpec{Name: ext, Ensure: cnpgv1.EnsurePresent}})
+				}
 			}
 			return nil
 		}); err != nil {
@@ -259,7 +278,7 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 		return false, nil
 	case !applied:
 		r.mark(h, conditionDatabaseReady, metav1.ConditionFalse, "Provisioning",
-			"waiting for CloudNativePG to create the hagane_signals and gitdb databases")
+			"waiting for CloudNativePG to create the databases beside Hagane's")
 		return false, nil
 	}
 	r.mark(h, conditionDatabaseReady, metav1.ConditionTrue, "Running", "Postgres "+cl.Name+" is ready")
@@ -321,6 +340,12 @@ func (r *HaganeReconciler) upsertHaganeSecrets(ctx context.Context, h *hyperv1.H
 	if err != nil {
 		return err
 	}
+	var graphPassword string
+	if haganeGraphOn(h) {
+		if graphPassword, err = r.upsertGraphOwner(ctx, h); err != nil {
+			return err
+		}
+	}
 	_, err = r.keepSecret(ctx, h, haganeDBSecret(h), "database", func(data map[string][]byte) error {
 		if len(data["app-password"]) == 0 {
 			p, err := randString(32)
@@ -331,6 +356,9 @@ func (r *HaganeReconciler) upsertHaganeSecrets(ctx context.Context, h *hyperv1.H
 		}
 		data["app-url"] = []byte(haganeDSN(h, haganeAppRole, string(data["app-password"])))
 		data["migrate-url"] = []byte(haganeDSN(h, string(owner.Data["username"]), string(owner.Data[PASSWORD])))
+		if haganeGraphOn(h) {
+			return fillGraphLogins(h, data, graphPassword)
+		}
 		return nil
 	})
 	return err

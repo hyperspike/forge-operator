@@ -88,11 +88,20 @@ func haganeMigrateJob(h *hyperv1.Hagane) batchv1.JobSpec {
 		{Name: "db", MountPath: "/etc/hagane/db", ReadOnly: true},
 		{Name: tmpVolume, MountPath: tmpDir},
 	}
+	env := haganeDBEnv(h)
+	if haganeGraphOn(h) {
+		env = append(env, secretEnv("HAGANE_GRAPH_MIGRATE_DATABASE_URL", haganeDBSecret(h), "graph-migrate-url"))
+	}
 	c := func(name string, args ...string) corev1.Container {
 		return corev1.Container{
-			Name: name, Image: haganeImage(h), Args: args, Env: haganeDBEnv(h),
+			Name: name, Image: haganeImage(h), Args: args, Env: env,
 			SecurityContext: haganeContainerSecurity(), VolumeMounts: mounts,
 		}
+	}
+	graphArgs, graphKeys := graphSetupArgs(h)
+	db := secretKeyVolume("db", haganeDBSecret(h), "app-password", "app-password")
+	for _, k := range graphKeys {
+		db.Secret.Items = append(db.Secret.Items, corev1.KeyToPath{Key: k, Path: k})
 	}
 	return batchv1.JobSpec{
 		BackoffLimit: new(int32(3)),
@@ -104,15 +113,26 @@ func haganeMigrateJob(h *hyperv1.Hagane) batchv1.JobSpec {
 				SecurityContext:              haganePodSecurity(),
 				ImagePullSecrets:             h.Spec.ImagePullSecrets,
 				InitContainers:               []corev1.Container{c("migrate", "migrate")},
-				Containers:                   []corev1.Container{c("setup-roles", "setup-roles", "--app-password-file", "/etc/hagane/db/app-password")},
+				Containers: []corev1.Container{c("setup-roles", append([]string{"setup-roles",
+					"--app-password-file", "/etc/hagane/db/app-password"}, graphArgs...)...)},
 				Volumes: []corev1.Volume{
 					secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
-					secretKeyVolume("db", haganeDBSecret(h), "app-password", "app-password"),
+					db,
 					{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 				},
 			},
 		},
 	}
+}
+
+// haganeMigrateJobName is the migrate Job of image: one per image, and
+// another when the graph is on, whose database it migrates too and whose
+// logins it makes.
+func haganeMigrateJobName(h *hyperv1.Hagane, image string) string {
+	if haganeGraphOn(h) {
+		image += "|graph"
+	}
+	return h.Name + "-migrate-" + haganeVersionSuffix(image)
 }
 
 // reconcileHaganeMigration runs the migrate Job of the image, one per
@@ -128,7 +148,7 @@ func (r *HaganeReconciler) reconcileHaganeMigration(ctx context.Context, h *hype
 		}
 		return false, err
 	}
-	name := h.Name + "-migrate-" + haganeVersionSuffix(haganeImage(h))
+	name := haganeMigrateJobName(h, haganeImage(h))
 	state, err := r.runJob(ctx, h, name, "hagane-migrate", haganeMigrateJob(h))
 	if err != nil {
 		return false, err
@@ -258,6 +278,8 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		volumes = append(volumes, key)
 	}
 	env = append(env, haganeRegistryEnv(h)...)
+	env = append(env, haganeGraphEnv(h)...)
+	env = append(env, haganeMailEnv(h)...)
 	env = haganeOperatorEnv(env, h.Spec.Env)
 	c := corev1.Container{
 		Name:    haganeApp,
@@ -323,6 +345,9 @@ func haganeInputSecrets(h *hyperv1.Hagane) []string {
 	}
 	if b := h.Spec.Blobs; b != nil && b.CredentialsSecret != nil {
 		s = append(s, b.CredentialsSecret.Name)
+	}
+	if h.Spec.SMTP != nil {
+		s = append(s, haganeSMTP(h))
 	}
 	return s
 }

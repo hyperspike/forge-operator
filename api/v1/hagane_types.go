@@ -29,6 +29,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.replicas) || self.replicas <= 1",message="more than one replica needs blobs: an object store they share"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)",message="registry.bucket needs blobs"
+// +kubebuilder:validation:XValidation:rule="!has(self.smtp) || !has(self.smtp.skipVerify) || !self.smtp.skipVerify",message="Hagane always verifies the mail server's certificate"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.search) || (has(self.search.nodes) && self.search.nodes <= 1)",message="more than one search node (three unless set) needs blobs: an object store they share"
 type HaganeSpec struct {
 	// version is the Hagane release to run, such as 0.42.0. It picks the
@@ -116,6 +117,30 @@ type HaganeSpec struct {
 	// +optional
 	Licence *corev1.LocalObjectReference `json:"licence,omitempty"`
 
+	// graph turns on the code graph: its database, codeboard, on the same
+	// Cluster with the vector and graph extensions, its roles and logins,
+	// and the builders that make a graph of each pushed branch. Unset,
+	// Hagane serves no graphs.
+	// +optional
+	Graph *HaganeGraphSpec `json:"graph,omitempty"`
+
+	// smtp is the mail server notifications are sent through. Unset,
+	// Hagane mails nothing. Hagane always verifies the server's
+	// certificate, so smtp.skipVerify is refused, and notifyMail and the
+	// like are Gitea's and not used.
+	// +optional
+	SMTP *SMTPSpec `json:"smtp,omitempty"`
+
+	// identityProviders are the enterprises' OIDC identity providers,
+	// added with `hagane idp add`, and their client secrets set with
+	// `hagane idp secret` whenever the Secret changes. Hagane's CLI can't
+	// change a provider once added: change it in the enterprise's settings.
+	// +listType=map
+	// +listMapKey=slug
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	IdentityProviders []HaganeIdentityProviderSpec `json:"identityProviders,omitempty"`
+
 	// env adds environment variables to Hagane's pods, such as
 	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
 	// sets keeps the operator's value.
@@ -188,6 +213,101 @@ type HaganeSearchSpec struct {
 	// resources of each node, in place of spec.resources.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// HaganeGraphSpec is the code graph.
+type HaganeGraphSpec struct {
+	// builders is how many graphs each API pod builds at once from pushed
+	// branches. Defaults to Hagane's, 1.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=16
+	// +optional
+	Builders *int32 `json:"builders,omitempty"`
+
+	// analysis runs Codeboard's analysers in each build (Go vet, the
+	// security, source and graph rules) and stores their findings.
+	// Defaults to true.
+	// +optional
+	Analysis *bool `json:"analysis,omitempty"`
+
+	// dependencies fetches the public packages repos use (Go, Cargo, npm,
+	// PyPI, Maven, NuGet) into the dependency graphs, with their
+	// advisories, which needs egress to their registries. Defaults to
+	// true.
+	// +optional
+	Dependencies *bool `json:"dependencies,omitempty"`
+}
+
+// HaganeIdentityProviderSpec is one OIDC identity provider of an
+// enterprise.
+// +kubebuilder:validation:XValidation:rule="has(self.issuer) != has(self.entraTenant)",message="set exactly one of issuer and entraTenant"
+// +kubebuilder:validation:XValidation:rule="!has(self.entraTenant) || !has(self.subjectClaim)",message="entraTenant sets the subject claim (oid)"
+type HaganeIdentityProviderSpec struct {
+	// slug names the provider in its sign-in URL, /login/<slug>.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Slug string `json:"slug"`
+
+	// enterprise is the slug of the enterprise whose people it signs in.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Enterprise string `json:"enterprise"`
+
+	// name is what the sign-in button says. Defaults to the slug.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// issuer is the provider's issuer URL. Not for Entra ID: use
+	// entraTenant.
+	// +kubebuilder:validation:Pattern=`^https://`
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Issuer string `json:"issuer,omitempty"`
+
+	// entraTenant is an Entra ID tenant's id, which pins the provider to
+	// that tenant and signs people in by their oid.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+	// +optional
+	EntraTenant string `json:"entraTenant,omitempty"`
+
+	// subjectClaim is the ID token's claim that is the person's subject.
+	// Defaults to sub.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	SubjectClaim string `json:"subjectClaim,omitempty"`
+
+	// clientID is Hagane's client id at the provider.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +required
+	ClientID string `json:"clientID"`
+
+	// clientSecret is a Secret's key holding the client secret.
+	// +optional
+	ClientSecret *corev1.SecretKeySelector `json:"clientSecret,omitempty"`
+
+	// autoProvision creates a user on an unknown subject's first sign-in.
+	// +optional
+	AutoProvision bool `json:"autoProvision,omitempty"`
+}
+
+// HaganeIdentityProviderStatus is what the operator last applied of one
+// provider.
+type HaganeIdentityProviderStatus struct {
+	// slug of the provider.
+	// +required
+	Slug string `json:"slug"`
+
+	// added is the hash of the settings it was added with.
+	// +optional
+	Added string `json:"added,omitempty"`
+
+	// secret is the hash of the client secret last set.
+	// +optional
+	Secret string `json:"secret,omitempty"`
 }
 
 // HaganeRegistrySpec is the OCI registry.
@@ -547,6 +667,12 @@ type HaganeStatus struct {
 	// when the running release is the one asked for.
 	// +optional
 	Upgrade *HaganeUpgradeStatus `json:"upgrade,omitempty"`
+
+	// identityProviders are the providers the operator has applied.
+	// +listType=map
+	// +listMapKey=slug
+	// +optional
+	IdentityProviders []HaganeIdentityProviderStatus `json:"identityProviders,omitempty"`
 }
 
 // +kubebuilder:object:root=true

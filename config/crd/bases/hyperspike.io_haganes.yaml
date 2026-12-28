@@ -1530,6 +1530,130 @@ spec:
                 required:
                 - version
                 type: object
+              graph:
+                description: |-
+                  graph turns on the code graph: its database, codeboard, on the same
+                  Cluster with the vector and graph extensions, its roles and logins,
+                  and the builders that make a graph of each pushed branch. Unset,
+                  Hagane serves no graphs.
+                properties:
+                  analysis:
+                    description: |-
+                      analysis runs Codeboard's analysers in each build (Go vet, the
+                      security, source and graph rules) and stores their findings.
+                      Defaults to true.
+                    type: boolean
+                  builders:
+                    description: |-
+                      builders is how many graphs each API pod builds at once from pushed
+                      branches. Defaults to Hagane's, 1.
+                    format: int32
+                    maximum: 16
+                    minimum: 0
+                    type: integer
+                  dependencies:
+                    description: |-
+                      dependencies fetches the public packages repos use (Go, Cargo, npm,
+                      PyPI, Maven, NuGet) into the dependency graphs, with their
+                      advisories, which needs egress to their registries. Defaults to
+                      true.
+                    type: boolean
+                type: object
+              identityProviders:
+                description: |-
+                  identityProviders are the enterprises' OIDC identity providers,
+                  added with `hagane idp add`, and their client secrets set with
+                  `hagane idp secret` whenever the Secret changes. Hagane's CLI can't
+                  change a provider once added: change it in the enterprise's settings.
+                items:
+                  description: |-
+                    HaganeIdentityProviderSpec is one OIDC identity provider of an
+                    enterprise.
+                  properties:
+                    autoProvision:
+                      description: autoProvision creates a user on an unknown subject's
+                        first sign-in.
+                      type: boolean
+                    clientID:
+                      description: clientID is Hagane's client id at the provider.
+                      maxLength: 256
+                      minLength: 1
+                      type: string
+                    clientSecret:
+                      description: clientSecret is a Secret's key holding the client
+                        secret.
+                      properties:
+                        key:
+                          description: The key of the secret to select from.  Must
+                            be a valid secret key.
+                          type: string
+                        name:
+                          default: ""
+                          description: |-
+                            Name of the referent.
+                            This field is effectively required, but due to backwards compatibility is
+                            allowed to be empty. Instances of this type with an empty value here are
+                            almost certainly wrong.
+                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                          type: string
+                        optional:
+                          description: Specify whether the Secret or its key must
+                            be defined
+                          type: boolean
+                      required:
+                      - key
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    enterprise:
+                      description: enterprise is the slug of the enterprise whose
+                        people it signs in.
+                      maxLength: 63
+                      pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                      type: string
+                    entraTenant:
+                      description: |-
+                        entraTenant is an Entra ID tenant's id, which pins the provider to
+                        that tenant and signs people in by their oid.
+                      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                      type: string
+                    issuer:
+                      description: |-
+                        issuer is the provider's issuer URL. Not for Entra ID: use
+                        entraTenant.
+                      maxLength: 512
+                      pattern: ^https://
+                      type: string
+                    name:
+                      description: name is what the sign-in button says. Defaults
+                        to the slug.
+                      maxLength: 128
+                      type: string
+                    slug:
+                      description: slug names the provider in its sign-in URL, /login/<slug>.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    subjectClaim:
+                      description: |-
+                        subjectClaim is the ID token's claim that is the person's subject.
+                        Defaults to sub.
+                      maxLength: 64
+                      type: string
+                  required:
+                  - clientID
+                  - enterprise
+                  - slug
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set exactly one of issuer and entraTenant
+                    rule: has(self.issuer) != has(self.entraTenant)
+                  - message: entraTenant sets the subject claim (oid)
+                    rule: '!has(self.entraTenant) || !has(self.subjectClaim)'
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - slug
+                x-kubernetes-list-type: map
               image:
                 description: |-
                   image of Hagane, in place of the one version picks. Every Hagane
@@ -2104,6 +2228,106 @@ spec:
                     - tokenSecret
                     type: object
                 type: object
+              smtp:
+                description: |-
+                  smtp is the mail server notifications are sent through. Unset,
+                  Hagane mails nothing. Hagane always verifies the server's
+                  certificate, so smtp.skipVerify is refused, and notifyMail and the
+                  like are Gitea's and not used.
+                properties:
+                  from:
+                    description: from address of outgoing mail, e.g. "Gitea <gitea@example.com>".
+                    minLength: 1
+                    type: string
+                  host:
+                    description: host of the SMTP server, without a port.
+                    minLength: 1
+                    type: string
+                  notifyMail:
+                    description: |-
+                      notifyMail enables email notifications to users (watched repos,
+                      mentions, reviews). Defaults to true.
+                    type: boolean
+                  password:
+                    description: password references a Secret key holding the SMTP
+                      password.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  port:
+                    description: |-
+                      port of the SMTP server. Defaults to 465 for smtps, 587 for
+                      smtp+starttls and 25 for smtp.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  protocol:
+                    default: smtp+starttls
+                    description: |-
+                      protocol used to talk to the server: smtps (implicit TLS),
+                      smtp+starttls, or smtp (unencrypted).
+                    enum:
+                    - smtp
+                    - smtps
+                    - smtp+starttls
+                    type: string
+                  skipVerify:
+                    description: skipVerify disables verification of the server's
+                      TLS certificate.
+                    type: boolean
+                  user:
+                    description: |-
+                      user references a Secret key holding the SMTP username. Omit both user
+                      and password for servers that don't require authentication.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                required:
+                - from
+                - host
+                type: object
+                x-kubernetes-validations:
+                - message: user and password must be set together
+                  rule: has(self.user) == has(self.password)
               storage:
                 description: storage is the volume for blobs when blobs is unset.
                 properties:
@@ -2218,6 +2442,8 @@ spec:
               rule: has(self.blobs) || !has(self.replicas) || self.replicas <= 1
             - message: registry.bucket needs blobs
               rule: has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)
+            - message: Hagane always verifies the mail server's certificate
+              rule: '!has(self.smtp) || !has(self.smtp.skipVerify) || !self.smtp.skipVerify'
             - message: 'more than one search node (three unless set) needs blobs:
                 an object store they share'
               rule: has(self.blobs) || !has(self.search) || (has(self.search.nodes)
@@ -2294,6 +2520,31 @@ spec:
                 description: gitdbVersion is the gitdb release its nodes run.
                 maxLength: 128
                 type: string
+              identityProviders:
+                description: identityProviders are the providers the operator has
+                  applied.
+                items:
+                  description: |-
+                    HaganeIdentityProviderStatus is what the operator last applied of one
+                    provider.
+                  properties:
+                    added:
+                      description: added is the hash of the settings it was added
+                        with.
+                      type: string
+                    secret:
+                      description: secret is the hash of the client secret last set.
+                      type: string
+                    slug:
+                      description: slug of the provider.
+                      type: string
+                  required:
+                  - slug
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - slug
+                x-kubernetes-list-type: map
               image:
                 description: image is the Hagane image running.
                 maxLength: 1024

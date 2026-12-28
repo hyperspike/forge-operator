@@ -221,6 +221,12 @@ The operator needs these first, in the Hagane repo:
 4. **`--json` on `hagane maintenance status`,** so the Jobs' outcomes don't depend on its text.
 5. **`hagane upgrade check --summary-file`,** the plan and what didn't pass in at most 4 KiB, for the check pod's termination message; **`HAGANE_BAO_CA_FILE`;** and a **group-readable `HAGANE_SECRETS_KEY_FILE`** (0440, as a Secret mounts under `fsGroup`). Found missing while building H1 and H3; on Hagane's `driver-h0` branch, not yet its main.
 
+Found missing while building H2 and H4, and not yet made:
+
+6. **A way to make an enterprise** (`hagane enterprise create <slug>`, or one made by the first migration). Only the test fixtures insert into `enterprises`, so on a new install `idp add` fails with `no enterprise`, and so do the operator's identity provider Jobs.
+7. **`hagane idp add --update`** (or `idp set`), to change a provider's settings from the spec, and `idp remove`; until then the operator reports a changed provider rather than applying it.
+8. **`--out FILE` on `hagane registry-jwks`,** so the operator can read the JWKS from the termination message instead of the pod's log (`pods/log`).
+
 ## Testing
 
 - **envtest, as the other controllers:**
@@ -244,7 +250,7 @@ The operator needs these first, in the Hagane repo:
 | **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. Built; see below for where it differs. |
 | **H2** | forge-operator | Search nodes and the registry. Built; see below. |
 | **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). Built; see below. |
-| **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
+| **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). Built; see below. |
 | **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
 
 ## As built in H1
@@ -287,6 +293,14 @@ H3 follows the upgrade steps above, with these choices:
 - **The JWKS comes from the Job's log.** `hagane registry-jwks` prints to stdout and the image has no shell, so the operator reads the finished pod's log (`pods/log`, at most 64 KiB, the last line that is a JSON object with keys) into `<name>-registry-jwks`, with when and by which image it was printed, and deletes the Job. It prints again hourly and with each new image; distribution's pod template carries the hash of the JWKS and its config, so a change rolls it, in turn with a bucket and by replacement on a volume. With a `--out` flag on `registry-jwks` (a Hagane-side change not yet made) it could use the termination message, as the check does.
 - **Bytes in the bucket or on a volume.** `registry.bucket` puts them in `spec.blobs`' bucket under `<prefix>/registry`, sets `HAGANE_REGISTRY_BUCKET_URL` so Hagane collects garbage while pushes go on, and disables redirects when `blobs.endpoint` is set; on a volume, distribution runs one replica and collecting is distribution's own `garbage-collect`, which isn't automated.
 - **"Rolled after the API" means the upgrade waits for the nodes.** With search on, the nodes are the API, and their template changes with the Deployment's, so an upgrade's roll is done only when the Deployment (at zero) and then the StatefulSet have every replica on the new image and ready, with the StatefulSet's revisions equal, and then the registry's door.
+
+## As built in H4
+
+- **The graph's superuser steps are CloudNativePG's.** The `graph` extension is untrusted and `codeboard_graph_reader` must be BYPASSRLS, so neither can come from a migration that runs as an owner. The `codeboard` Database's `extensions` (vector, graph, pg_trgm) make the extensions, and the Cluster's managed roles make `codeboard_graph_reader` and the owner, `hagane_graph_owner` (LOGIN CREATEROLE, `inRoles: [codeboard_graph_reader]`, so the migrations may make it their functions' owner). Managed roles work on an existing Cluster, unlike `postInitSQL`. Turning the graph off drops them from the managed list, which leaves them in Postgres.
+- **The graph's logins come from `setup-roles --graph-login`** in the migrate Job, which is named for the image and, with the graph on, `|graph` too, so turning the graph on migrates again. `--graph-login` is on Hagane's `driver-h0` branch, not yet its main. The embedding worker's login is left out: it needs a model.
+- **The mail URL is a Secret of the operator's,** `<name>-smtp`, made from `smtp.user` and `smtp.password`, read through an optional reference, so Hagane starts without mail while they're missing. `skipVerify` is refused by CEL (Hagane has no such option); Gitea's mail fields aren't used.
+- **The licence needed nothing new:** H1 already mounted it as `HAGANE_LICENCE_FILE`, which serve installs at start and hourly, and its Secret is in the pods' input hash.
+- **Identity providers are added once.** Hagane's CLI has `idp add`, which fails on a slug that exists, and `idp secret`, but no update or delete. The operator keeps hashes of what it added and of the secret in `status.identityProviders`: a new slug runs `idp add` (with `--client-secret-file` from the Secret); an `idp add` that failed with SQLSTATE 23505 (read from the termination message, its log's tail) counts as added, so a lost status or a provider made by hand is taken over; a changed secret runs `idp secret`; changed settings set `IdentityProvidersReady=False` with `ChangedInSpec`, since only the API can change them. OIDC and Entra only: SAML needs its metadata as a file, which can come later.
 
 ## Decided
 

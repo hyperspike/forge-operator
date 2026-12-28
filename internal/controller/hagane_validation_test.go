@@ -85,6 +85,31 @@ var _ = Describe("Hagane validation", func() {
 			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://bucket/hagane"}
 		})).To(Succeed())
 	})
+	It("refuses skipVerify, which Hagane doesn't do", func() {
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.SMTP = &hyperv1.SMTPSpec{Host: "mx", From: "h@example.com", SkipVerify: true}
+		})).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.SMTP = &hyperv1.SMTPSpec{Host: "mx", From: "h@example.com"} })).To(Succeed())
+	})
+	It("needs exactly one of an identity provider's issuer and Entra tenant", func() {
+		idp := func(mutate func(*hyperv1.HaganeIdentityProviderSpec)) func(*hyperv1.Hagane) {
+			return func(h *hyperv1.Hagane) {
+				p := hyperv1.HaganeIdentityProviderSpec{Slug: "kc", Enterprise: testOrgName, ClientID: "hagane"}
+				mutate(&p)
+				h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{p}
+			}
+		}
+		Expect(create(idp(func(*hyperv1.HaganeIdentityProviderSpec) {}))).NotTo(Succeed())
+		Expect(create(idp(func(p *hyperv1.HaganeIdentityProviderSpec) { p.Issuer = "https://kc.example.com" }))).To(Succeed())
+		Expect(create(idp(func(p *hyperv1.HaganeIdentityProviderSpec) {
+			p.Issuer = "https://kc.example.com"
+			p.EntraTenant = "0b5d3f5e-1111-4222-8333-444455556666"
+		}))).NotTo(Succeed())
+		Expect(create(idp(func(p *hyperv1.HaganeIdentityProviderSpec) {
+			p.EntraTenant = "0b5d3f5e-1111-4222-8333-444455556666"
+			p.SubjectClaim = "sub"
+		}))).NotTo(Succeed())
+	})
 	It("needs blobs for the registry's bytes in the bucket", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Registry = &hyperv1.HaganeRegistrySpec{} })).To(Succeed())
 		Expect(create(func(h *hyperv1.Hagane) {

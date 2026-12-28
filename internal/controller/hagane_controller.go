@@ -292,6 +292,9 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 	if err := r.upsertHaganeSecrets(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.upsertHaganeMail(ctx, h); err != nil {
+		return ctrl.Result{}, err
+	}
 	if !dbReady {
 		r.wait(h, conditionReady, "DatabaseNotReady", "waiting for the Postgres cluster "+haganeDBCluster(h))
 		return ctrl.Result{}, nil
@@ -330,6 +333,9 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 		return res, nil
 	}
 	r.mark(h, conditionInstanceReady, metav1.ConditionTrue, "Available", "Hagane's API is available")
+	if err := r.reconcileIdentityProviders(ctx, h); err != nil {
+		return ctrl.Result{}, err
+	}
 	hash, err := r.haganeSecretsHash(ctx, h)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -419,6 +425,12 @@ func (r *HaganeReconciler) haganesReading(ctx context.Context, secret client.Obj
 	for i := range list.Items {
 		h := &list.Items[i]
 		names := append(haganeInputSecrets(h), haganeDBCluster(h)+"-app")
+		names = append(names, haganeMailSecrets(h)...)
+		for _, p := range h.Spec.IdentityProviders {
+			if p.ClientSecret != nil {
+				names = append(names, p.ClientSecret.Name)
+			}
+		}
 		if slices.Contains(names, secret.GetName()) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(h)})
 		}

@@ -1253,6 +1253,68 @@ _Appears in:_
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node. |  | Optional: \{\} <br /> |
 
 
+#### HaganeGraphSpec
+
+
+
+HaganeGraphSpec is the code graph.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `builders` _integer_ | builders is how many graphs each API pod builds at once from pushed<br />branches. Defaults to Hagane's, 1. |  | Maximum: 16 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `analysis` _boolean_ | analysis runs Codeboard's analysers in each build (Go vet, the<br />security, source and graph rules) and stores their findings.<br />Defaults to true. |  | Optional: \{\} <br /> |
+| `dependencies` _boolean_ | dependencies fetches the public packages repos use (Go, Cargo, npm,<br />PyPI, Maven, NuGet) into the dependency graphs, with their<br />advisories, which needs egress to their registries. Defaults to<br />true. |  | Optional: \{\} <br /> |
+
+
+#### HaganeIdentityProviderSpec
+
+
+
+HaganeIdentityProviderSpec is one OIDC identity provider of an
+enterprise.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slug` _string_ | slug names the provider in its sign-in URL, /login/<slug>. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `enterprise` _string_ | enterprise is the slug of the enterprise whose people it signs in. |  | MaxLength: 63 <br />Pattern: `^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$` <br />Required: \{\} <br /> |
+| `name` _string_ | name is what the sign-in button says. Defaults to the slug. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `issuer` _string_ | issuer is the provider's issuer URL. Not for Entra ID: use<br />entraTenant. |  | MaxLength: 512 <br />Pattern: `^https://` <br />Optional: \{\} <br /> |
+| `entraTenant` _string_ | entraTenant is an Entra ID tenant's id, which pins the provider to<br />that tenant and signs people in by their oid. |  | Pattern: `^[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$` <br />Optional: \{\} <br /> |
+| `subjectClaim` _string_ | subjectClaim is the ID token's claim that is the person's subject.<br />Defaults to sub. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `clientID` _string_ | clientID is Hagane's client id at the provider. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `clientSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | clientSecret is a Secret's key holding the client secret. |  | Optional: \{\} <br /> |
+| `autoProvision` _boolean_ | autoProvision creates a user on an unknown subject's first sign-in. |  | Optional: \{\} <br /> |
+
+
+#### HaganeIdentityProviderStatus
+
+
+
+HaganeIdentityProviderStatus is what the operator last applied of one
+provider.
+
+
+
+_Appears in:_
+- [HaganeStatus](#haganestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slug` _string_ | slug of the provider. |  | Required: \{\} <br /> |
+| `added` _string_ | added is the hash of the settings it was added with. |  | Optional: \{\} <br /> |
+| `secret` _string_ | secret is the hash of the client secret last set. |  | Optional: \{\} <br /> |
+
+
 #### HaganePostgresSpec
 
 
@@ -1376,6 +1438,9 @@ _Appears in:_
 | `blobs` _[HaganeBlobsSpec](#haganeblobsspec)_ | blobs is the object store for attachments, LFS, releases, packages<br />and Actions artifacts. Unset, they are kept on a volume of<br />storage.size, which only one replica can use. |  | Optional: \{\} <br /> |
 | `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is the volume for blobs when blobs is unset. |  | Optional: \{\} <br /> |
 | `licence` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | licence is a Secret with Hagane's licence in its key "licence".<br />Hagane installs it at start and checks it hourly. Unset, Hagane runs<br />its trial. |  | Optional: \{\} <br /> |
+| `graph` _[HaganeGraphSpec](#haganegraphspec)_ | graph turns on the code graph: its database, codeboard, on the same<br />Cluster with the vector and graph extensions, its roles and logins,<br />and the builders that make a graph of each pushed branch. Unset,<br />Hagane serves no graphs. |  | Optional: \{\} <br /> |
+| `smtp` _[SMTPSpec](#smtpspec)_ | smtp is the mail server notifications are sent through. Unset,<br />Hagane mails nothing. Hagane always verifies the server's<br />certificate, so smtp.skipVerify is refused, and notifyMail and the<br />like are Gitea's and not used. |  | Optional: \{\} <br /> |
+| `identityProviders` _[HaganeIdentityProviderSpec](#haganeidentityproviderspec) array_ | identityProviders are the enterprises' OIDC identity providers,<br />added with `hagane idp add`, and their client secrets set with<br />`hagane idp secret` whenever the Secret changes. Hagane's CLI can't<br />change a provider once added: change it in the enterprise's settings. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | env adds environment variables to Hagane's pods, such as<br />HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator<br />sets keeps the operator's value. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each Hagane pod. |  | Optional: \{\} <br /> |
 | `nodeSelector` _object (keys:string, values:string)_ | nodeSelector for Hagane's pods. |  | Optional: \{\} <br /> |
@@ -1407,6 +1472,7 @@ _Appears in:_
 | `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `gitdbVersion` _string_ | gitdbVersion is the gitdb release its nodes run. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
 | `upgrade` _[HaganeUpgradeStatus](#haganeupgradestatus)_ | upgrade is the upgrade under way, or the last one blocked; empty<br />when the running release is the one asked for. |  | Optional: \{\} <br /> |
+| `identityProviders` _[HaganeIdentityProviderStatus](#haganeidentityproviderstatus) array_ | identityProviders are the providers the operator has applied. |  | Optional: \{\} <br /> |
 
 
 #### HaganeStorageSpec
@@ -2368,6 +2434,7 @@ SMTPSpec configures Gitea's mailer.
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
