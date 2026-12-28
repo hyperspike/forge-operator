@@ -28,6 +28,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || (has(self.ingress.host) && size(self.ingress.host) > 0)",message="ingress needs a host"
 // +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.replicas) || self.replicas <= 1",message="more than one replica needs blobs: an object store they share"
+// +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)",message="registry.bucket needs blobs"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.search) || (has(self.search.nodes) && self.search.nodes <= 1)",message="more than one search node (three unless set) needs blobs: an object store they share"
 type HaganeSpec struct {
 	// version is the Hagane release to run, such as 0.42.0. It picks the
@@ -153,6 +154,12 @@ type HaganeSpec struct {
 	// +optional
 	Search *HaganeSearchSpec `json:"search,omitempty"`
 
+	// registry serves an OCI registry, container images and Helm charts,
+	// at the repos' addresses, through Hagane's registry door in front of
+	// a private CNCF distribution that keeps the bytes. Unset, there is
+	// none.
+	// +optional
+	Registry *HaganeRegistrySpec `json:"registry,omitempty"`
 
 	// upgrade says how a change of version or image is carried out. Each
 	// upgrade first runs the new image's `hagane upgrade check`, which says
@@ -181,6 +188,67 @@ type HaganeSearchSpec struct {
 	// resources of each node, in place of spec.resources.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// HaganeRegistrySpec is the OCI registry.
+type HaganeRegistrySpec struct {
+	// host is the registry's own host, if it has one: clients then find
+	// /v2/ only there. Unset, the registry is at Hagane's host. It is
+	// added to the Ingress or HTTPRoute, whose certificate must cover it.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Host string `json:"host,omitempty"`
+
+	// replicas of the door (hagane registry) and, with a bucket, of
+	// distribution; on a volume, distribution runs one. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// bucket keeps the bytes in spec.blobs' bucket, under prefix
+	// (default registry), rather than on a volume. Needs spec.blobs.
+	// +optional
+	Bucket *HaganeRegistryBucketSpec `json:"bucket,omitempty"`
+
+	// storage is distribution's volume, when the bytes aren't in a
+	// bucket. Defaults to 10Gi.
+	// +optional
+	Storage *HaganeStorageSpec `json:"storage,omitempty"`
+
+	// image is distribution's image, 3.1.5 or later. Defaults to the
+	// release this operator is tested with.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// resources of distribution's pods.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// HaganeRegistryBucketSpec is where in spec.blobs' bucket the registry
+// keeps its bytes.
+type HaganeRegistryBucketSpec struct {
+	// region is the bucket's region, which distribution needs. Defaults
+	// to us-east-1, which a custom endpoint such as MinIO accepts.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Region string `json:"region,omitempty"`
+
+	// prefix is the registry's directory in the bucket, after the prefix
+	// of spec.blobs.url. Defaults to registry.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// redirect sends pulls to the bucket itself. Clients, kubelets too,
+	// must reach it. Defaults to true without spec.blobs.endpoint, false
+	// with one, as one is often reached only inside the cluster.
+	// +optional
+	Redirect *bool `json:"redirect,omitempty"`
 }
 
 // HaganeUpgradeSpec is how upgrades run.

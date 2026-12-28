@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -54,6 +55,13 @@ import (
 type fakeCheckReader struct {
 	mu      sync.Mutex
 	results map[string]fakeCheck
+}
+
+// fakeJWKS prints the same key set for every registry-jwks Job.
+type fakeJWKS string
+
+func (f fakeJWKS) JWKS(context.Context, *batchv1.Job) ([]byte, bool, error) {
+	return []byte("starting\n" + string(f) + "\n"), true, nil
 }
 
 type fakeCheck struct {
@@ -214,6 +222,16 @@ var _ = Describe("Hagane upgrades", func() {
 		get(dep, "hu")
 		return dep.Spec.Template.Spec.Containers[0].Image
 	}
+	serverEnv := func() map[string]string {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		env := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		return env
+	}
 	// setSpec changes the spec, with the generation the API server would
 	// give it (the fake client doesn't).
 	setSpec := func(f func(*hyperv1.Hagane)) {
@@ -320,7 +338,7 @@ var _ = Describe("Hagane upgrades", func() {
 		r = &HaganeReconciler{Client: c, Scheme: s, Recorder: events.NewFakeRecorder(1000),
 			HTTP:         func([]byte) *http.Client { return srv.Client() },
 			GitdbURL:     func(*hyperv1.Hagane) string { return srv.URL },
-			UpgradeCheck: checks}
+			UpgradeCheck: checks, RegistryJWKS: fakeJWKS(`{"keys":[{"kty":"EC","kid":"k1"}]}`)}
 		install()
 	})
 
@@ -526,6 +544,146 @@ var _ = Describe("Hagane upgrades", func() {
 		get(dep, "hu")
 		Expect(*dep.Spec.Replicas).To(Equal(int32(1)))
 		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionSearchReady)).To(BeNil())
+	})
+
+	It("serves the registry: the door, distribution with the keys it trusts, and their routes", func() {
+		setSpec(func(h *hyperv1.Hagane) {
+			h.Spec.Registry = &hyperv1.HaganeRegistrySpec{Host: "cr.example.com"}
+		})
+		reconcileOnce()
+		Expect(condition(conditionRegistryReady).Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition(conditionReady).Reason).To(Equal("RegistryNotReady"))
+		jwksJob := oneJob("hu-registry-jwks-")
+		Expect(jwksJob.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"registry-jwks"}))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-distribution"), &appsv1.Deployment{}))).To(BeTrue(),
+			"distribution reads the keys only at start, so it waits for them")
+
+		finishJob(jwksJob.Name, true)
+		reconcileOnce()
+		jwks := &corev1.Secret{}
+		get(jwks, "hu-registry-jwks")
+		Expect(string(jwks.Data[jwksKey])).To(Equal(`{"keys":[{"kty":"EC","kid":"k1"}]}` + "\n"))
+		Expect(jwks.Annotations).To(HaveKeyWithValue(jwksPrintedImage, oldImage))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn(jwksJob.Name), &batchv1.Job{}))).To(BeTrue(), "the Job is deleted once read")
+
+		dist := &appsv1.Deployment{}
+		get(dist, "hu-distribution")
+		Expect(dist.Spec.Strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType), "one volume")
+		Expect(dist.Spec.Template.Spec.Containers[0].Image).To(Equal(distributionImage))
+		firstHash := dist.Spec.Template.Annotations[haganeConfigHash]
+		cfg := &corev1.Secret{}
+		get(cfg, "hu-distribution")
+		Expect(string(cfg.Data[distributionConfigKey])).To(ContainSubstring(`"rootdirectory": "/var/lib/registry"`))
+		Expect(string(cfg.Data[distributionConfigKey])).To(ContainSubstring(`"issuer": "hagane-registry"`))
+		Expect(cfg.Data["http-secret"]).To(HaveLen(32))
+		Expect(c.Get(ctx, nn("hu-distribution"), &corev1.PersistentVolumeClaim{})).To(Succeed())
+
+		door := &appsv1.Deployment{}
+		get(door, "hu-registry")
+		pod := door.Spec.Template.Spec
+		Expect(pod.Containers[0].Args).To(Equal([]string{"registry"}))
+		Expect(pod.Volumes).NotTo(ContainElement(HaveField("Name", "blobs")), "the API's volume is serve's alone")
+		env := map[string]string{}
+		for _, e := range pod.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		Expect(env).To(HaveKeyWithValue("HAGANE_REGISTRY_STORAGE_URL", "http://hu-distribution.default.svc:5000"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_REGISTRY_URL", "https://cr.example.com"))
+		Expect(env).NotTo(HaveKey("HAGANE_REGISTRY_BUCKET_URL"), "Hagane can't reach distribution's volume")
+		Expect(serverEnv()).To(HaveKeyWithValue("HAGANE_REGISTRY_STORAGE_URL", "http://hu-distribution.default.svc:5000"))
+
+		ing := &netv1.Ingress{}
+		get(ing, "hu")
+		Expect(ing.Spec.TLS[0].Hosts).To(ContainElement("cr.example.com"))
+		Expect(ing.Spec.Rules).To(HaveLen(2))
+		Expect(ing.Spec.Rules[0].HTTP.Paths[0].Path).To(Equal(registryPath))
+		Expect(ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name).To(Equal("hu-registry"))
+		Expect(ing.Spec.Rules[1].Host).To(Equal("cr.example.com"))
+		cert := &certv1.Certificate{}
+		get(cert, "hu-tls")
+		Expect(cert.Spec.DNSNames).To(ContainElement("cr.example.com"))
+		np := &netv1.NetworkPolicy{}
+		get(np, "hu-distribution")
+		Expect(np.Spec.Ingress[0].From).To(HaveLen(2), "the door and serve only")
+
+		for _, name := range []string{"hu-registry", "hu-distribution"} {
+			d := &appsv1.Deployment{}
+			get(d, name)
+			d.Status.ObservedGeneration = d.Generation
+			d.Status.Replicas, d.Status.UpdatedReplicas, d.Status.AvailableReplicas = 1, 1, 1
+			Expect(c.Status().Update(ctx, d)).To(Succeed())
+		}
+		res := reconcileOnce()
+		Expect(condition(conditionRegistryReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(res.RequeueAfter).To(BeNumerically("<=", jwksRefresh), "to print the keys again")
+
+		By("printing the keys again an hour on, and rolling distribution when they change")
+		get(jwks, "hu-registry-jwks")
+		jwks.Annotations[jwksPrintedAt] = time.Now().Add(-2 * jwksRefresh).UTC().Format(time.RFC3339)
+		Expect(c.Update(ctx, jwks)).To(Succeed())
+		r.RegistryJWKS = fakeJWKS(`{"keys":[{"kty":"EC","kid":"k1"},{"kty":"EC","kid":"k2"}]}`)
+		reconcileOnce()
+		finishJob(oneJob("hu-registry-jwks-").Name, true)
+		reconcileOnce()
+		get(dist, "hu-distribution")
+		Expect(dist.Spec.Template.Annotations[haganeConfigHash]).NotTo(Equal(firstHash))
+
+		By("rolling the door last in an upgrade")
+		upgradeTo(0, checkLog(planOnline))
+		reconcileOnce()
+		finishMigration(oneJob("hu-migrate-"+haganeVersionSuffix(newImage)).Name, true)
+		reconcileOnce()
+		rollOut()
+		get(door, "hu-registry")
+		door.Status.UpdatedReplicas = 0
+		Expect(c.Status().Update(ctx, door)).To(Succeed())
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("registry door"))
+		get(door, "hu-registry")
+		Expect(door.Spec.Template.Spec.Containers[0].Image).To(Equal(newImage))
+		door.Status.UpdatedReplicas = 1
+		Expect(c.Status().Update(ctx, door)).To(Succeed())
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(oneJob("hu-registry-jwks-").Spec.Template.Spec.Containers[0].Image).To(Equal(newImage),
+			"a new image prints the keys again")
+	})
+
+	It("keeps the registry's bytes in spec.blobs' bucket when asked", func() {
+		setSpec(func(h *hyperv1.Hagane) {
+			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://hagane/blobs", Endpoint: "http://minio:9000", PathStyle: true,
+				CredentialsSecret: &corev1.LocalObjectReference{Name: "s3"}}
+			h.Spec.Registry = &hyperv1.HaganeRegistrySpec{Replicas: new(int32(2)), Bucket: &hyperv1.HaganeRegistryBucketSpec{}}
+		})
+		reconcileOnce()
+		finishJob(oneJob("hu-registry-jwks-").Name, true)
+		reconcileOnce()
+		cfg := &corev1.Secret{}
+		get(cfg, "hu-distribution")
+		var parsed struct {
+			Storage map[string]map[string]any `json:"storage"`
+		}
+		Expect(json.Unmarshal(cfg.Data[distributionConfigKey], &parsed)).To(Succeed())
+		Expect(parsed.Storage["s3"]).To(Equal(map[string]any{"region": "us-east-1", "bucket": "hagane",
+			"rootdirectory": "/blobs/registry", "regionendpoint": "http://minio:9000", "forcepathstyle": true}))
+		Expect(parsed.Storage["redirect"]).To(HaveKeyWithValue("disable", true), "a custom endpoint may be the cluster's only")
+		dist := &appsv1.Deployment{}
+		get(dist, "hu-distribution")
+		Expect(*dist.Spec.Replicas).To(Equal(int32(2)))
+		Expect(dist.Spec.Template.Spec.Containers[0].EnvFrom[0].SecretRef.Name).To(Equal("s3"))
+		Expect(serverEnv()).To(HaveKeyWithValue("HAGANE_REGISTRY_BUCKET_URL", "s3://hagane/blobs/registry"))
+		Expect(serverEnv()).To(HaveKeyWithValue("HAGANE_REGISTRY_BUCKET_S3_PATH_STYLE", "1"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-distribution"), &corev1.PersistentVolumeClaim{}))).To(BeTrue())
+
+		By("deleting the door and distribution, and keeping the bytes, without spec.registry")
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Registry = nil })
+		reconcileOnce()
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-registry"), &appsv1.Deployment{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-distribution"), &appsv1.Deployment{}))).To(BeTrue())
+		Expect(c.Get(ctx, nn("hu-distribution"), &corev1.Secret{})).To(Succeed())
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionRegistryReady)).To(BeNil())
+		Expect(serverEnv()).NotTo(HaveKey("HAGANE_REGISTRY_STORAGE_URL"))
 	})
 
 	It("drains, migrates, rolls and ends the window, in that order, on a maintenance plan", func() {

@@ -109,6 +109,50 @@ spec:
       size: 20Gi
 ```
 
+## Registry
+
+With `spec.registry`, Hagane serves an OCI registry (container images,
+Helm charts) at the repos' addresses: `<host>/<owner>/<repo>[/<image>]`.
+The operator runs:
+
+- **the door,** `hagane registry`, as the Deployment `<name>-registry`
+  (`spec.registry.replicas`), which the Ingress or HTTPRoute sends `/v2/`
+  and `/api/registry/token` to;
+- **CNCF distribution,** the Deployment `<name>-distribution`, which keeps
+  the bytes and takes only the door and Hagane's API (network policy). Its
+  configuration and generated HTTP secret are in the Secret
+  `<name>-distribution`;
+- **the keys distribution trusts,** printed by a `hagane registry-jwks`
+  Job into the Secret `<name>-registry-jwks`. distribution reads them only
+  at start, so the operator prints them again every hour and with each new
+  image, and restarts distribution when they change. After
+  `hagane rotate-signing-key registry`, wait for that (an hour at most)
+  before rotating again.
+
+The bytes are on a volume, `<name>-distribution` (`spec.registry.storage`,
+10Gi by default), with one distribution replica, or with
+`spec.registry.bucket` in `spec.blobs`' bucket under `<blobs prefix>/registry`.
+There Hagane collects unused bytes itself; on the volume, distribution's
+`garbage-collect` does (Hagane's registry guide). Pulls from the bucket are
+sent to it, unless `spec.blobs.endpoint` is set or `bucket.redirect` is
+false: then the bytes stream through Hagane.
+
+`spec.registry.host` gives the registry a host of its own, added to the
+Ingress or HTTPRoute and to its certificate. Removing `spec.registry`
+deletes the door and distribution and keeps the volume and the Secrets.
+
+```yaml
+spec:
+  blobs:
+    url: s3://hagane/blobs
+  registry:
+    host: cr.example.com
+    replicas: 2
+    bucket: {}
+```
+
+`RegistryReady` says whether the door and distribution are available.
+
 ## Upgrading
 
 Change `spec.version` (or `spec.image`, or `spec.gitdb.version`). The
@@ -129,7 +173,8 @@ found:
 
 When gitdb's release changes too, gitdb goes first: its migration, then
 its nodes and routers, before Hagane's. With search on, the upgrade isn't
-done until every search node runs the new image and is ready.
+done until every search node runs the new image and is ready, and then
+the registry's door.
 
 `Upgrading` follows each step. If one of its Jobs fails, the upgrade stops
 there, with reason `Failed` naming the Job; delete the Job to run it again.
@@ -143,7 +188,7 @@ check enforces.
 
 ## Not yet
 
-Git over SSH from outside the cluster, the registry and
+Git over SSH from outside the cluster and
 the code graph come in later releases of the operator, as do fields for
 mail and identity providers. Until then, `spec.env` passes Hagane any
 other `HAGANE_*` setting, such as `HAGANE_SMTP_URL`; the ones the operator

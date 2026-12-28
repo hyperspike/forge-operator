@@ -56,7 +56,36 @@ func haganePublicCertSpec(h *hyperv1.Hagane, c *hyperv1.CertificateIssuerSpec) *
 	} else {
 		spec.DNSNames = []string{host}
 	}
+	if host := haganeRegistryHost(h); host != "" {
+		spec.DNSNames = append(spec.DNSNames, host)
+	}
 	return spec
+}
+
+// haganeRegistryHost is spec.registry.host, if the registry has one.
+func haganeRegistryHost(h *hyperv1.Hagane) string {
+	if haganeRegistryOn(h) {
+		return h.Spec.Registry.Host
+	}
+	return ""
+}
+
+// The registry door's paths: OCI's, and its token endpoint
+// (Hagane's server.RegistryTokenPath).
+const (
+	registryPath      = "/v2/"
+	registryTokenPath = "/api/registry/token"
+)
+
+// haganeRegistryIngressPaths send the registry's paths to the door.
+func haganeRegistryIngressPaths(h *hyperv1.Hagane) []netv1.HTTPIngressPath {
+	prefix, exact := netv1.PathTypePrefix, netv1.PathTypeExact
+	door := netv1.IngressBackend{Service: &netv1.IngressServiceBackend{
+		Name: haganeRegistry(h), Port: netv1.ServiceBackendPort{Name: httpPortName}}}
+	return []netv1.HTTPIngressPath{
+		{Path: registryPath, PathType: &prefix, Backend: door},
+		{Path: registryTokenPath, PathType: &exact, Backend: door},
+	}
 }
 
 // haganeIngressSpec routes the host to Hagane's HTTP Service, over TLS
@@ -68,22 +97,32 @@ func haganeIngressSpec(h *hyperv1.Hagane) netv1.IngressSpec {
 	}
 	prefix := netv1.PathTypePrefix
 	host := haganeHost(h)
-	return netv1.IngressSpec{
+	paths := []netv1.HTTPIngressPath{{
+		Path:     "/",
+		PathType: &prefix,
+		Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{
+			Name: h.Name, Port: netv1.ServiceBackendPort{Name: httpPortName},
+		}},
+	}}
+	if haganeRegistryOn(h) {
+		paths = append(haganeRegistryIngressPaths(h), paths...)
+	}
+	spec := netv1.IngressSpec{
 		IngressClassName: new(class),
 		TLS:              []netv1.IngressTLS{{Hosts: []string{host}, SecretName: haganePublicCert(h)}},
 		Rules: []netv1.IngressRule{{
-			Host: host,
-			IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{
-				Paths: []netv1.HTTPIngressPath{{
-					Path:     "/",
-					PathType: &prefix,
-					Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{
-						Name: h.Name, Port: netv1.ServiceBackendPort{Name: httpPortName},
-					}},
-				}},
-			}},
+			Host:             host,
+			IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: paths}},
 		}},
 	}
+	if rh := haganeRegistryHost(h); rh != "" {
+		spec.TLS[0].Hosts = append(spec.TLS[0].Hosts, rh)
+		spec.Rules = append(spec.Rules, netv1.IngressRule{
+			Host:             rh,
+			IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: haganeRegistryIngressPaths(h)}},
+		})
+	}
+	return spec
 }
 
 // haganeHTTPRouteSpec routes the host to Hagane's HTTP Service.
@@ -99,19 +138,39 @@ func haganeHTTPRouteSpec(h *hyperv1.Hagane) gwv1.HTTPRouteSpec {
 	}
 	group, kind := gwv1.Group(""), gwv1.Kind("Service")
 	port, weight := gwv1.PortNumber(80), int32(1)
+	backend := func(svc string) []gwv1.HTTPBackendRef {
+		return []gwv1.HTTPBackendRef{{BackendRef: gwv1.BackendRef{
+			BackendObjectReference: gwv1.BackendObjectReference{
+				Group: &group, Kind: &kind, Name: gwv1.ObjectName(svc), Port: &port,
+			},
+			Weight: &weight,
+		}}}
+	}
 	pathType, path := gwv1.PathMatchPathPrefix, "/"
+	rules := []gwv1.HTTPRouteRule{{
+		Matches:     []gwv1.HTTPRouteMatch{{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &path}}},
+		BackendRefs: backend(h.Name),
+	}}
+	if haganeRegistryOn(h) {
+		// The longest match wins, so the door's paths come before "/" on
+		// every hostname; Hagane answers /v2/ only on the registry's own
+		// host when it has one.
+		exact, v2, token := gwv1.PathMatchExact, registryPath, registryTokenPath
+		rules = append(rules, gwv1.HTTPRouteRule{
+			Matches: []gwv1.HTTPRouteMatch{
+				{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &v2}},
+				{Path: &gwv1.HTTPPathMatch{Type: &exact, Value: &token}},
+			},
+			BackendRefs: backend(haganeRegistry(h)),
+		})
+		if rh := haganeRegistryHost(h); rh != "" && hostnames != nil {
+			hostnames = append(hostnames, gwv1.Hostname(rh))
+		}
+	}
 	return gwv1.HTTPRouteSpec{
 		CommonRouteSpec: gwv1.CommonRouteSpec{ParentRefs: parents},
 		Hostnames:       hostnames,
-		Rules: []gwv1.HTTPRouteRule{{
-			Matches: []gwv1.HTTPRouteMatch{{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &path}}},
-			BackendRefs: []gwv1.HTTPBackendRef{{BackendRef: gwv1.BackendRef{
-				BackendObjectReference: gwv1.BackendObjectReference{
-					Group: &group, Kind: &kind, Name: gwv1.ObjectName(h.Name), Port: &port,
-				},
-				Weight: &weight,
-			}}},
-		}},
+		Rules:           rules,
 	}
 }
 

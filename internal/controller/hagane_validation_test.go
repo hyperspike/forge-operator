@@ -75,4 +75,23 @@ var _ = Describe("Hagane validation", func() {
 			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://bucket/hagane"}
 		})).To(Succeed())
 	})
+	It("needs blobs for more than one search node, which is the default", func() {
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Search = &hyperv1.HaganeSearchSpec{} })).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Search = &hyperv1.HaganeSearchSpec{Nodes: new(int32(1))}
+		})).To(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://bucket/hagane"}
+		})).To(Succeed())
+	})
+	It("needs blobs for the registry's bytes in the bucket", func() {
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Registry = &hyperv1.HaganeRegistrySpec{} })).To(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Registry = &hyperv1.HaganeRegistrySpec{Bucket: &hyperv1.HaganeRegistryBucketSpec{}}
+		})).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Registry = &hyperv1.HaganeRegistrySpec{Host: "Bad_Host"}
+		})).NotTo(Succeed())
+	})
 })

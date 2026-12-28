@@ -80,8 +80,10 @@ type HaganeReconciler struct {
 	HTTP func(ca []byte) *http.Client
 	// GitdbURL is the routers' admin API; nil is their Service.
 	GitdbURL func(*hyperv1.Hagane) string
-	// UpgradeCheck reads a finished upgrade check Job (PodLogCheckReader).
+	// UpgradeCheck reads a finished upgrade check Job (PodStatusCheckReader).
 	UpgradeCheck UpgradeCheckReader
+	// RegistryJWKS reads a finished registry-jwks Job (PodLogJWKSReader).
+	RegistryJWKS RegistryJWKSReader
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganes,verbs=get;list;watch;create;update;patch;delete
@@ -95,6 +97,7 @@ type HaganeReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete;patch
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;delete;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
@@ -327,6 +330,20 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 		return res, nil
 	}
 	r.mark(h, conditionInstanceReady, metav1.ConditionTrue, "Available", "Hagane's API is available")
+	hash, err := r.haganeSecretsHash(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	registryReady, wake, err := r.upsertHaganeRegistry(ctx, h, hash)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	res = soonest(res, ctrl.Result{RequeueAfter: wake})
+	if haganeRegistryOn(h) && !registryReady {
+		markCondition(h, &h.Status.Conditions, conditionReady, metav1.ConditionFalse, "RegistryNotReady",
+			conditionMessage(h, conditionRegistryReady))
+		return res, nil
+	}
 	if h.Status.Upgrade == nil && h.Status.Image == "" {
 		// The first install; an upgrade sets them when it is done.
 		h.Status.Image = haganeImage(h)

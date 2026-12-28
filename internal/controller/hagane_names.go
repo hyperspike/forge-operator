@@ -183,6 +183,7 @@ const (
 	certManagerGroup  = "cert-manager.io"
 	fieldName         = "name"
 	fieldKey          = "key"
+	fieldStorage      = "storage"
 	gitdbOperatorPart = "operator"
 	haganeApp         = "hagane"
 	schemePostgres    = "postgres"

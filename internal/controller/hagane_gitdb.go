@@ -408,7 +408,7 @@ func (r *HaganeReconciler) upsertNodeSet(ctx context.Context, h *hyperv1.Hagane)
 		"version":     h.Spec.Gitdb.Version,
 		"image":       gitdbImage(h, "node"),
 		"serviceName": name,
-		"storage":     storage,
+		fieldStorage:  storage,
 		schemePostgres: map[string]any{
 			"hosts":    haganeDBHost(h) + ":5432",
 			"database": gitdbDatabase,

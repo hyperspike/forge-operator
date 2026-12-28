@@ -1723,6 +1723,137 @@ spec:
                     maxLength: 253
                     type: string
                 type: object
+              registry:
+                description: |-
+                  registry serves an OCI registry, container images and Helm charts,
+                  at the repos' addresses, through Hagane's registry door in front of
+                  a private CNCF distribution that keeps the bytes. Unset, there is
+                  none.
+                properties:
+                  bucket:
+                    description: |-
+                      bucket keeps the bytes in spec.blobs' bucket, under prefix
+                      (default registry), rather than on a volume. Needs spec.blobs.
+                    properties:
+                      prefix:
+                        description: |-
+                          prefix is the registry's directory in the bucket, after the prefix
+                          of spec.blobs.url. Defaults to registry.
+                        maxLength: 256
+                        pattern: ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$
+                        type: string
+                      redirect:
+                        description: |-
+                          redirect sends pulls to the bucket itself. Clients, kubelets too,
+                          must reach it. Defaults to true without spec.blobs.endpoint, false
+                          with one, as one is often reached only inside the cluster.
+                        type: boolean
+                      region:
+                        description: |-
+                          region is the bucket's region, which distribution needs. Defaults
+                          to us-east-1, which a custom endpoint such as MinIO accepts.
+                        maxLength: 64
+                        type: string
+                    type: object
+                  host:
+                    description: |-
+                      host is the registry's own host, if it has one: clients then find
+                      /v2/ only there. Unset, the registry is at Hagane's host. It is
+                      added to the Ingress or HTTPRoute, whose certificate must cover it.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  image:
+                    description: |-
+                      image is distribution's image, 3.1.5 or later. Defaults to the
+                      release this operator is tested with.
+                    maxLength: 512
+                    type: string
+                  replicas:
+                    description: |-
+                      replicas of the door (hagane registry) and, with a bucket, of
+                      distribution; on a volume, distribution runs one. Defaults to 1.
+                    format: int32
+                    maximum: 64
+                    minimum: 1
+                    type: integer
+                  resources:
+                    description: resources of distribution's pods.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  storage:
+                    description: |-
+                      storage is distribution's volume, when the bytes aren't in a
+                      bucket. Defaults to 10Gi.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: size of the volume. Defaults to 10Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: storageClassName of the volume.
+                        maxLength: 253
+                        type: string
+                    type: object
+                type: object
               replicas:
                 description: |-
                   replicas of the API (hagane serve). Defaults to 1. More than one
@@ -2085,6 +2216,8 @@ spec:
               rule: has(self.version) || has(self.image)
             - message: 'more than one replica needs blobs: an object store they share'
               rule: has(self.blobs) || !has(self.replicas) || self.replicas <= 1
+            - message: registry.bucket needs blobs
+              rule: has(self.blobs) || !has(self.registry) || !has(self.registry.bucket)
             - message: 'more than one search node (three unless set) needs blobs:
                 an object store they share'
               rule: has(self.blobs) || !has(self.search) || (has(self.search.nodes)

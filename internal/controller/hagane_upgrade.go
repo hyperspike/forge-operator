@@ -457,31 +457,9 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 		u.Step = stepRolling
 		fallthrough
 	case stepRolling:
-		dep := &appsv1.Deployment{}
-		if err := r.Get(ctx, client.ObjectKey{Name: h.Name, Namespace: h.Namespace}, dep); err != nil {
-			if apierrors.IsNotFound(err) {
-				return ctrl.Result{}, nil
-			}
+		rolled, err := r.rolled(ctx, h, u)
+		if err != nil || !rolled {
 			return ctrl.Result{}, err
-		}
-		if progressDeadlineExceeded(dep) {
-			r.failed(ctx, h, u, h.Name+" (the Deployment's rollout passed its progress deadline)")
-			return ctrl.Result{}, nil
-		}
-		if !rolledOut(dep, u.To) {
-			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's pods to "+u.To)
-			return ctrl.Result{}, nil
-		}
-		// Then the search nodes, which are the API when they run.
-		if haganeSearchOn(h) {
-			sts := &appsv1.StatefulSet{}
-			if err := r.Get(ctx, client.ObjectKey{Name: haganeSearch(h), Namespace: h.Namespace}, sts); err != nil {
-				return ctrl.Result{}, client.IgnoreNotFound(err)
-			}
-			if !searchRolledOut(sts, u.To) {
-				r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's search nodes to "+u.To)
-				return ctrl.Result{}, nil
-			}
 		}
 		if !u.MaintenanceOn {
 			r.upgraded(ctx, h, u)
@@ -578,6 +556,54 @@ func (r *HaganeReconciler) deleteUpgradeJobs(ctx context.Context, h *hyperv1.Hag
 }
 
 // rolledOut is whether every replica of dep runs image and is available.
+// rolled says whether every pod of the upgrade runs u.To: the Deployment,
+// then the search nodes, then the registry's door. It marks what it waits
+// for, and fails the upgrade on a rollout past its deadline.
+func (r *HaganeReconciler) rolled(ctx context.Context, h *hyperv1.Hagane, u *hyperv1.HaganeUpgradeStatus) (bool, error) {
+	dep := &appsv1.Deployment{}
+	if err := r.Get(ctx, client.ObjectKey{Name: h.Name, Namespace: h.Namespace}, dep); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if progressDeadlineExceeded(dep) {
+		r.failed(ctx, h, u, h.Name+" (the Deployment's rollout passed its progress deadline)")
+		return false, nil
+	}
+	if !rolledOut(dep, u.To) {
+		r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's pods to "+u.To)
+		return false, nil
+	}
+	// Then the search nodes, which are the API when they run.
+	if haganeSearchOn(h) {
+		sts := &appsv1.StatefulSet{}
+		if err := r.Get(ctx, client.ObjectKey{Name: haganeSearch(h), Namespace: h.Namespace}, sts); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if !searchRolledOut(sts, u.To) {
+			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's search nodes to "+u.To)
+			return false, nil
+		}
+	}
+	// The registry's door last.
+	if haganeRegistryOn(h) {
+		door := &appsv1.Deployment{}
+		if err := r.Get(ctx, client.ObjectKey{Name: haganeRegistry(h), Namespace: h.Namespace}, door); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if progressDeadlineExceeded(door) {
+			r.failed(ctx, h, u, haganeRegistry(h)+" (the registry door's rollout passed its progress deadline)")
+			return false, nil
+		}
+		if !rolledOut(door, u.To) {
+			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's registry door to "+u.To)
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func rolledOut(dep *appsv1.Deployment, image string) bool {
 	if dep.Status.ObservedGeneration < dep.Generation || len(dep.Spec.Template.Spec.Containers) == 0 ||
 		dep.Spec.Template.Spec.Containers[0].Image != image {

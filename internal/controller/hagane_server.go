@@ -257,6 +257,7 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		key.Secret.DefaultMode = new(int32(0o400))
 		volumes = append(volumes, key)
 	}
+	env = append(env, haganeRegistryEnv(h)...)
 	env = haganeOperatorEnv(env, h.Spec.Env)
 	c := corev1.Container{
 		Name:    haganeApp,
@@ -329,8 +330,14 @@ func haganeInputSecrets(h *hyperv1.Hagane) []string {
 // haganeSecretsHash hashes the input Secrets' data; a missing one counts
 // as empty.
 func (r *HaganeReconciler) haganeSecretsHash(ctx context.Context, h *hyperv1.Hagane) (string, error) {
+	return r.secretsHash(ctx, h, haganeInputSecrets(h)...)
+}
+
+// secretsHash hashes the data of the Secrets names; a missing one counts
+// as empty.
+func (r *HaganeReconciler) secretsHash(ctx context.Context, h *hyperv1.Hagane, names ...string) (string, error) {
 	var b strings.Builder
-	for _, name := range haganeInputSecrets(h) {
+	for _, name := range names {
 		s := &corev1.Secret{}
 		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: h.Namespace}, s)
 		if client.IgnoreNotFound(err) != nil {
@@ -492,6 +499,13 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort)},
 			// The search nodes, from each other only.
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(searchComponent)}, Ports: ports(searchPort)}),
+		policy(haganeRegistry(h), haganeSelector(h, registryComponent),
+			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)}),
+		// distribution takes only Hagane: the door, and serve, which
+		// answers /v2/ too.
+		policy(haganeDistribution(h), haganeSelector(h, distributionComponent),
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(registryComponent),
+				{PodSelector: &metav1.LabelSelector{MatchLabels: haganeServeSelector(h)}}}, Ports: ports(distributionPort)}),
 		policy(gitdbName(h, "node"), nodes.PodSelector.MatchLabels,
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods("gitdb-reconciler"), nodes},
 				Ports: ports(7001, 7002, 7003)},
