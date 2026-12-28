@@ -1805,11 +1805,39 @@ spec:
                       address:
                         description: |-
                           address of OpenBao, such as https://bao.vault.svc:8200. Its
-                          certificate must chain to the system roots.
+                          certificate must chain to the system roots, or to caSecret.
                         maxLength: 2048
                         minLength: 1
                         pattern: ^https?://
                         type: string
+                      caSecret:
+                        description: |-
+                          caSecret is the key of a Secret holding the PEM certificates OpenBao's
+                          chains to, when a private CA signs it. Hagane trusts only those for
+                          OpenBao (HAGANE_BAO_CA_FILE): its secrets, its signing keys and the
+                          upgrade check's probe. Changing it rolls Hagane.
+                        properties:
+                          key:
+                            description: The key of the secret to select from.  Must
+                              be a valid secret key.
+                            type: string
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                          optional:
+                            description: Specify whether the Secret or its key must
+                              be defined
+                            type: boolean
+                        required:
+                        - key
+                        type: object
+                        x-kubernetes-map-type: atomic
                       tokenSecret:
                         description: |-
                           tokenSecret is the key of a Secret holding Hagane's OpenBao token.

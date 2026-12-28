@@ -67,39 +67,41 @@ func (f *fakeCheckReader) CheckResult(_ context.Context, job *batchv1.Job) (int3
 	return r.exit, []byte(r.out), true, nil
 }
 
-// checkLog is a check's log, as Hagane prints it, with plan and results.
+// checkLog is a check's termination message, as Hagane's --summary-file
+// writes it: the plan and the results that didn't pass, blocks first.
 func checkLog(plan string, results ...string) string {
 	rs := make([]string, 0, len(results))
 	for _, r := range results {
 		check, status, _ := strings.Cut(r, "=")
-		rs = append(rs, fmt.Sprintf("    {\n      \"check\": %q,\n      \"status\": %q,\n      \"detail\": \"because\"\n    }", check, status))
+		if status == "pass" {
+			continue
+		}
+		rs = append(rs, fmt.Sprintf(`{"check":%q,"status":%q,"detail":"because"}`, check, status))
 	}
-	return "2026/12/28 09:00:00 WARN something on stderr\n{\n  \"release\": \"0.43.0\",\n  \"plan\": \"" + plan +
-		"\",\n  \"results\": [\n" + strings.Join(rs, ",\n") + "\n  ],\n  \"steps\": []\n}\n"
+	return `{"release":"0.43.0","plan":"` + plan + `","results":[` + strings.Join(rs, ",") + `]}`
 }
 
-var _ = Describe("Hagane upgrade check report", func() {
-	It("reads the report from between Hagane's log lines", func() {
-		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.log")
+var _ = Describe("Hagane upgrade check summary", func() {
+	It("reads the summary Hagane writes", func() {
+		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.json")
 		Expect(err).NotTo(HaveOccurred())
 		r, err := parseCheck(10, out)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(r.Plan).To(Equal(planMaintenance))
 		Expect(r.Release).To(Equal("0.43.0"))
-		Expect(r.Results).To(HaveLen(4))
-		Expect(r.Steps[0]).To(HavePrefix("hagane maintenance on"))
 		res := statusResults(r)
-		Expect(res[0].Status).To(Equal("warn"), "warnings before passes")
-		Expect(res[0].Detail).To(Equal("2 pending migrations; 00281 is offline: 00280 expand, 00281 offline"))
-		Expect(res[len(res)-1].Status).To(Equal("pass"))
+		Expect(res).To(HaveLen(3))
+		Expect(res[0].Detail).To(Equal("2 pending migrations; 00281 is offline"))
+		Expect(res[2].Detail).To(ContainSubstring("1 more results"), "what was cut is counted")
 	})
-	It("refuses a report whose plan isn't its exit code, and a log without one", func() {
-		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.log")
+	It("refuses a summary whose plan isn't its exit code, and a message that isn't one", func() {
+		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.json")
 		Expect(err).NotTo(HaveOccurred())
 		_, err = parseCheck(0, out)
 		Expect(err).To(MatchError(ContainSubstring("exited 0")))
+		// FallbackToLogsOnError: the log's tail, when nothing was written.
 		_, err = parseCheck(1, []byte("2026/12/28 ERROR hagane err=\"HAGANE_DATABASE_URL is not set\"\n"))
-		Expect(err).To(MatchError(ContainSubstring("no report")))
+		Expect(err).To(MatchError(ContainSubstring("no summary")))
 	})
 	It("bounds the results it keeps", func() {
 		rs := make([]string, 0, 40)
@@ -110,6 +112,19 @@ var _ = Describe("Hagane upgrade check report", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(statusResults(r)).To(HaveLen(maxCheckResults))
 		Expect(truncate(strings.Repeat("x", 600), maxCheckDetail)).To(HaveLen(maxCheckDetail))
+	})
+	It("reads the exit code and summary from the check pod's status", func() {
+		c := fake.NewClientBuilder().WithScheme(haganeScheme()).WithObjects(&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: DEFAULT, Labels: map[string]string{batchv1.JobNameLabel: "j"}},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: checkContainer,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 10, Message: "{}"}}}}},
+		}).Build()
+		exit, out, done, err := PodStatusCheckReader{Client: c}.CheckResult(context.Background(),
+			&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: DEFAULT}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeTrue())
+		Expect(exit).To(Equal(int32(10)))
+		Expect(string(out)).To(Equal("{}"))
 	})
 })
 
@@ -273,7 +288,8 @@ var _ = Describe("Hagane upgrades", func() {
 		Expect(condition(conditionUpgrading).Reason).To(Equal(stepChecking))
 		check := oneJob("hu-upgrade-check-")
 		Expect(check.Spec.Template.Spec.Containers[0].Image).To(Equal(newImage))
-		Expect(check.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"upgrade", "check", "--json"}))
+		Expect(check.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"upgrade", "check", "--json", "--summary-file", "/dev/termination-log"}))
+		Expect(check.Spec.Template.Spec.Containers[0].TerminationMessagePolicy).To(Equal(corev1.TerminationMessageFallbackToLogsOnError))
 		Expect(serverImage()).To(Equal(oldImage), "held while it checks")
 		checks.mu.Lock()
 		checks.results[check.Name] = fakeCheck{exit: exit, out: log}

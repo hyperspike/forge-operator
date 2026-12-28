@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -61,8 +59,6 @@ const (
 	// maxCheckResults bounds status.upgrade.results; maxCheckDetail each one.
 	maxCheckResults = 32
 	maxCheckDetail  = 512
-	// maxCheckOutput bounds the check's log the operator reads.
-	maxCheckOutput = 1 << 20
 )
 
 // UpgradeCheckReader reads a finished check Job: the check container's
@@ -71,95 +67,67 @@ type UpgradeCheckReader interface {
 	CheckResult(ctx context.Context, job *batchv1.Job) (exit int32, output []byte, done bool, err error)
 }
 
-// PodLogCheckReader reads the check from its pod: the exit code from its
-// status, the report from its log. The report is JSON and can be larger
-// than a termination message (4 KiB), and Hagane's image has no shell to
-// write it anywhere else, so the log it is.
-type PodLogCheckReader struct {
-	Client    client.Client
-	Clientset kubernetes.Interface
+// PodStatusCheckReader reads the check from its pod's status: the exit
+// code, and the summary `hagane upgrade check --summary-file
+// /dev/termination-log` writes as its termination message (at most 4 KiB).
+// With FallbackToLogsOnError, a check that wrote none leaves its log's tail
+// there instead. No pod log is read.
+type PodStatusCheckReader struct {
+	Client client.Client
 }
 
 // CheckResult implements UpgradeCheckReader.
-func (p PodLogCheckReader) CheckResult(ctx context.Context, job *batchv1.Job) (int32, []byte, bool, error) {
+func (p PodStatusCheckReader) CheckResult(ctx context.Context, job *batchv1.Job) (int32, []byte, bool, error) {
 	pods := &corev1.PodList{}
 	if err := p.Client.List(ctx, pods, client.InNamespace(job.Namespace),
 		client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
 		return 0, nil, false, err
 	}
 	for i := range pods.Items {
-		pod := &pods.Items[i]
-		for _, cs := range pod.Status.ContainerStatuses {
-			if cs.Name != checkContainer || cs.State.Terminated == nil {
-				continue
+		for _, cs := range pods.Items[i].Status.ContainerStatuses {
+			if cs.Name == checkContainer && cs.State.Terminated != nil {
+				return cs.State.Terminated.ExitCode, []byte(cs.State.Terminated.Message), true, nil
 			}
-			limit := int64(maxCheckOutput)
-			out, err := p.Clientset.CoreV1().Pods(pod.Namespace).
-				GetLogs(pod.Name, &corev1.PodLogOptions{Container: checkContainer, LimitBytes: &limit}).DoRaw(ctx)
-			if err != nil {
-				return 0, nil, false, fmt.Errorf("the check's log: %w", err)
-			}
-			return cs.State.Terminated.ExitCode, out, true, nil
 		}
 	}
 	return 0, nil, false, nil
 }
 
-// checkReport is what `hagane upgrade check --json` prints
-// (internal/upgrade.Report in Hagane).
+// checkReport is the summary `hagane upgrade check --summary-file` writes
+// (internal/upgrade.Summary in Hagane): the release, the plan, and the
+// results that didn't pass, blocks first; omitted counts those cut to fit.
 type checkReport struct {
-	Release      string        `json:"release"`
-	Revision     string        `json:"revision,omitempty"`
-	UpgradesFrom string        `json:"upgrades_from,omitempty"`
-	Plan         string        `json:"plan"`
-	Results      []checkResult `json:"results"`
-	Steps        []string      `json:"steps"`
+	Release string        `json:"release"`
+	Plan    string        `json:"plan"`
+	Results []checkResult `json:"results"`
+	Omitted int           `json:"omitted,omitempty"`
 }
 
 type checkResult struct {
-	Check  string   `json:"check"`
-	Status string   `json:"status"`
-	Detail string   `json:"detail"`
-	Items  []string `json:"items,omitempty"`
+	Check  string `json:"check"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
 }
 
-// parseCheck finds the report in the check's log: the indented JSON object
-// on its own lines, between Hagane's log lines on stderr. It checks the
-// plan against the exit code (0 online, 10 maintenance, 1 blocked).
+// parseCheck reads the check's summary, its termination message, and
+// checks the plan against the exit code (0 online, 10 maintenance, 1
+// blocked). A message that isn't one (the log's tail, from
+// FallbackToLogsOnError) is no report.
 func parseCheck(exit int32, out []byte) (*checkReport, error) {
-	var buf bytes.Buffer
-	in := false
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 64<<10), maxCheckOutput)
-	for sc.Scan() {
-		line := sc.Text()
-		switch {
-		case !in && line == "{":
-			in = true
-			buf.WriteString(line + "\n")
-		case in:
-			buf.WriteString(line + "\n")
-			if line == "}" {
-				r := &checkReport{}
-				if err := json.Unmarshal(buf.Bytes(), r); err != nil {
-					return nil, fmt.Errorf("the check's report: %w", err)
-				}
-				want := map[string]int32{planOnline: 0, planMaintenance: 10, planBlocked: 1}
-				code, ok := want[r.Plan]
-				if !ok {
-					return nil, fmt.Errorf("the check's report has plan %q", r.Plan)
-				}
-				if code != exit {
-					return nil, fmt.Errorf("the check said %s but exited %d", r.Plan, exit)
-				}
-				return r, nil
-			}
-		}
+	r := &checkReport{}
+	trimmed := bytes.TrimSpace(out)
+	if !bytes.HasPrefix(trimmed, []byte("{")) || json.Unmarshal(trimmed, r) != nil || r.Plan == "" {
+		return nil, errors.New("the check wrote no summary")
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
+	want := map[string]int32{planOnline: 0, planMaintenance: 10, planBlocked: 1}
+	code, ok := want[r.Plan]
+	if !ok {
+		return nil, fmt.Errorf("the check's summary has plan %q", r.Plan)
 	}
-	return nil, errors.New("the check printed no report")
+	if code != exit {
+		return nil, fmt.Errorf("the check said %s but exited %d", r.Plan, exit)
+	}
+	return r, nil
 }
 
 // statusResults are the report's results for status: blocks, then warns,
@@ -176,11 +144,11 @@ func statusResults(r *checkReport) []hyperv1.HaganeCheckResult {
 		if _, ok := rank[c.Status]; !ok {
 			continue
 		}
-		d := c.Detail
-		if len(c.Items) > 0 {
-			d += ": " + strings.Join(c.Items, ", ")
-		}
-		out = append(out, hyperv1.HaganeCheckResult{Check: truncate(c.Check, 128), Status: c.Status, Detail: truncate(d, maxCheckDetail)})
+		out = append(out, hyperv1.HaganeCheckResult{Check: truncate(c.Check, 128), Status: c.Status, Detail: truncate(c.Detail, maxCheckDetail)})
+	}
+	if r.Omitted > 0 && len(out) < maxCheckResults {
+		out = append(out, hyperv1.HaganeCheckResult{Check: "upgrade check", Status: "warn",
+			Detail: fmt.Sprintf("%d more results didn't fit the summary; the check's log has them all", r.Omitted)})
 	}
 	return out
 }
@@ -372,11 +340,17 @@ func (r *HaganeReconciler) upgradeCheck(ctx context.Context, h *hyperv1.Hagane, 
 
 // haganeCheckJob is the check, with the new image.
 func haganeCheckJob(h *hyperv1.Hagane, image string) batchv1.JobSpec {
-	args := []string{"upgrade", "check", "--json"}
+	// The full report goes to the log, for people; the summary to the
+	// termination message, for the operator.
+	args := []string{"upgrade", "check", "--json", "--summary-file", corev1.TerminationMessagePathDefault}
 	if h.Spec.Upgrade.AllowNoBackup {
 		args = append(args, "--allow-no-backup")
 	}
-	return haganeCommandJob(h, image, checkContainer, args...)
+	spec := haganeCommandJob(h, image, checkContainer, args...)
+	for i := range spec.Template.Spec.Containers {
+		spec.Template.Spec.Containers[i].TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
+	}
+	return spec
 }
 
 // blocked marks the upgrade blocked, with a Warning event when it becomes so.

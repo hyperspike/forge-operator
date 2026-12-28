@@ -353,7 +353,7 @@ type HaganeSecretsSpec struct {
 // HaganeBaoSpec is the OpenBao Hagane seals with.
 type HaganeBaoSpec struct {
 	// address of OpenBao, such as https://bao.vault.svc:8200. Its
-	// certificate must chain to the system roots.
+	// certificate must chain to the system roots, or to caSecret.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^https?://`
@@ -375,6 +375,13 @@ type HaganeBaoSpec struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	TransitKey string `json:"transitKey,omitempty"`
+
+	// caSecret is the key of a Secret holding the PEM certificates OpenBao's
+	// chains to, when a private CA signs it. Hagane trusts only those for
+	// OpenBao (HAGANE_BAO_CA_FILE): its secrets, its signing keys and the
+	// upgrade check's probe. Changing it rolls Hagane.
+	// +optional
+	CASecret *corev1.SecretKeySelector `json:"caSecret,omitempty"`
 }
 
 // HaganeBlobsSpec is an existing bucket Hagane keeps its blobs in.

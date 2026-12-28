@@ -230,7 +230,6 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		mounts = append(mounts, corev1.VolumeMount{Name: "licence", MountPath: "/etc/hagane/licence", ReadOnly: true})
 		volumes = append(volumes, secretKeyVolume("licence", l.Name, "licence", "licence"))
 	}
-	var inits []corev1.Container
 	if bao := h.Spec.Secrets.Bao; bao != nil {
 		env = append(env,
 			corev1.EnvVar{Name: "HAGANE_BAO_ADDR", Value: bao.Address},
@@ -243,25 +242,19 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		}
 		mounts = append(mounts, corev1.VolumeMount{Name: "bao", MountPath: "/etc/hagane/bao", ReadOnly: true})
 		volumes = append(volumes, secretKeyVolume("bao", bao.TokenSecret.Name, bao.TokenSecret.Key, fieldToken))
+		if ca := bao.CASecret; ca != nil {
+			env = append(env, corev1.EnvVar{Name: "HAGANE_BAO_CA_FILE", Value: "/etc/hagane/bao-ca/" + caCertKey})
+			mounts = append(mounts, corev1.VolumeMount{Name: "bao-ca", MountPath: "/etc/hagane/bao-ca", ReadOnly: true})
+			volumes = append(volumes, secretKeyVolume("bao-ca", ca.Name, ca.Key, caCertKey))
+		}
 	} else {
-		// Hagane refuses a key file its group can read, which a Secret's
-		// volume always is with fsGroup, so a copy is made, mode 0600, in
-		// memory. Hagane's image has no shell; gitdb-admin's has.
-		env = append(env, corev1.EnvVar{Name: "HAGANE_SECRETS_KEY_FILE", Value: "/var/run/hagane/key/secrets.key"})
-		mounts = append(mounts, corev1.VolumeMount{Name: fieldKey, MountPath: "/var/run/hagane/key", ReadOnly: true})
-		volumes = append(volumes,
-			secretKeyVolume("key-secret", haganeKeySecret(h), "secrets.key", "secrets.key"),
-			corev1.Volume{Name: fieldKey, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
-		inits = append(inits, corev1.Container{
-			Name:    "secrets-key",
-			Image:   gitdbImage(h, "admin"),
-			Command: []string{"/bin/sh", "-c", "cp /in/secrets.key /key/secrets.key && chmod 0600 /key/secrets.key"},
-			VolumeMounts: []corev1.VolumeMount{
-				{Name: "key-secret", MountPath: "/in", ReadOnly: true},
-				{Name: fieldKey, MountPath: "/key"},
-			},
-			SecurityContext: haganeContainerSecurity(),
-		})
+		// 0400, which the pod's fsGroup mounts as 0440: Hagane takes a
+		// group-readable key file, and nothing more open.
+		env = append(env, corev1.EnvVar{Name: "HAGANE_SECRETS_KEY_FILE", Value: "/etc/hagane/key/secrets.key"})
+		mounts = append(mounts, corev1.VolumeMount{Name: fieldKey, MountPath: "/etc/hagane/key", ReadOnly: true})
+		key := secretKeyVolume(fieldKey, haganeKeySecret(h), "secrets.key", "secrets.key")
+		key.Secret.DefaultMode = new(int32(0o400))
+		volumes = append(volumes, key)
 	}
 	env = haganeOperatorEnv(env, h.Spec.Env)
 	c := corev1.Container{
@@ -303,7 +296,6 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 			NodeSelector:                 h.Spec.NodeSelector,
 			Tolerations:                  h.Spec.Tolerations,
 			Affinity:                     h.Spec.Affinity,
-			InitContainers:               inits,
 			Containers:                   []corev1.Container{c},
 			Volumes:                      volumes,
 		},
@@ -316,6 +308,9 @@ func haganeInputSecrets(h *hyperv1.Hagane) []string {
 	s := []string{haganeDBSecret(h), gitdbName(h, "forge"), haganeValkey(h)}
 	if h.Spec.Secrets.Bao != nil {
 		s = append(s, h.Spec.Secrets.Bao.TokenSecret.Name)
+		if ca := h.Spec.Secrets.Bao.CASecret; ca != nil {
+			s = append(s, ca.Name)
+		}
 	} else {
 		s = append(s, haganeKeySecret(h))
 	}

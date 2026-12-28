@@ -1188,10 +1188,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `address` _string_ | address of OpenBao, such as https://bao.vault.svc:8200. Its<br />certificate must chain to the system roots. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
+| `address` _string_ | address of OpenBao, such as https://bao.vault.svc:8200. Its<br />certificate must chain to the system roots, or to caSecret. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
 | `tokenSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecret is the key of a Secret holding Hagane's OpenBao token.<br />Hagane reads it at each use, so a renewed token needs no restart. |  | Required: \{\} <br /> |
 | `transitMount` _string_ | transitMount is the Transit engine's mount. Defaults to transit. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
 | `transitKey` _string_ | transitKey is the Transit key that seals secrets. Defaults to<br />hagane-secrets. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `caSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecret is the key of a Secret holding the PEM certificates OpenBao's<br />chains to, when a private CA signs it. Hagane trusts only those for<br />OpenBao (HAGANE_BAO_CA_FILE): its secrets, its signing keys and the<br />upgrade check's probe. Changing it rolls Hagane. |  | Optional: \{\} <br /> |
 
 
 #### HaganeBlobsSpec

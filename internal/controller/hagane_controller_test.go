@@ -380,10 +380,16 @@ var _ = Describe("Hagane install", func() {
 		env := envOf(pod0.Containers[0])
 		Expect(env).To(HaveKeyWithValue("HAGANE_BASE_URL", "https://git.example.com"))
 		Expect(env).To(HaveKeyWithValue("HAGANE_GITDB_ADDR", "hg-gitdb-router.default.svc:9443"))
-		Expect(env).To(HaveKeyWithValue("HAGANE_SECRETS_KEY_FILE", "/var/run/hagane/key/secrets.key"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_SECRETS_KEY_FILE", "/etc/hagane/key/secrets.key"))
 		Expect(env).To(HaveKeyWithValue("HAGANE_BLOB_URL", "file:///var/lib/hagane/blobs"))
 		Expect(env).To(HaveKey("HAGANE_GITDB_TOKEN"))
-		Expect(pod0.InitContainers).To(HaveLen(1))
+		Expect(pod0.InitContainers).To(BeEmpty(), "the key file mounts as it is")
+		for _, v := range pod0.Volumes {
+			if v.Name == fieldKey {
+				Expect(*v.Secret.DefaultMode).To(Equal(int32(0o400)), "0440 with the pod's fsGroup")
+			}
+		}
+		Expect(*pod0.SecurityContext.FSGroup).To(Equal(int64(haganeUID)))
 		Expect(dep.Spec.Template.Annotations).To(HaveKey(haganeConfigHash))
 		get(&corev1.Service{}, "hg")
 		get(&corev1.Service{}, "hg-authz")
@@ -415,7 +421,21 @@ var _ = Describe("Hagane install", func() {
 		Expect(env).To(HaveKeyWithValue("HAGANE_BAO_ADDR", "https://bao.vault.svc:8200"))
 		Expect(env).To(HaveKeyWithValue("HAGANE_BAO_TOKEN_FILE", "/etc/hagane/bao/token"))
 		Expect(env).NotTo(HaveKey("HAGANE_SECRETS_KEY_FILE"))
+		Expect(env).NotTo(HaveKey("HAGANE_BAO_CA_FILE"))
 		Expect(pod.Spec.InitContainers).To(BeEmpty())
+
+		By("trusting a private CA for OpenBao")
+		h.Spec.Secrets.Bao.CASecret = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bao-ca"}, Key: "ca.pem"}
+		pod = haganeServerPod(h, "x")
+		Expect(envOf(pod.Spec.Containers[0])).To(HaveKeyWithValue("HAGANE_BAO_CA_FILE", "/etc/hagane/bao-ca/ca.crt"))
+		Expect(haganeInputSecrets(h)).To(ContainElement("bao-ca"), "a new CA rolls Hagane")
+		found := false
+		for _, v := range pod.Spec.Volumes {
+			if v.Name == "bao-ca" {
+				found = v.Secret.SecretName == "bao-ca" && v.Secret.Items[0].Key == "ca.pem"
+			}
+		}
+		Expect(found).To(BeTrue())
 	})
 
 	It("keeps the operator's settings over spec.env", func() {

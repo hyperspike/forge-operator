@@ -110,7 +110,7 @@ spec:
 | `search` | Off by default. On: `nodes`, `storage`; a StatefulSet of search nodes with their own CA. |
 | `registry` | Off by default. On: the registry door and distribution, with its bucket. |
 | `objectStorage` | `Forge`'s type. Blobs, LFS, attachments, artifacts, the registry, backups and the audit anchor each get their own bucket or prefix. |
-| `secrets.bao` | `address`, `tokenSecret`, `transitMount`, `transitKey`. Absent: the development key file. |
+| `secrets.bao` | `address`, `tokenSecret`, `transitMount`, `transitKey`, `caSecret` (a private CA, as `HAGANE_BAO_CA_FILE`). Absent: the development key file. |
 | `smtp`, `licence`, `env` | Mail, as `Forge`'s; the licence Secret (`HAGANE_LICENCE_FILE`); extra `HAGANE_*`, refused for names the operator sets. |
 | `upgrade` | `maintenance: Allow \| Deny` (default Allow: a maintenance plan may run; Deny holds it for a person), `drain` (default 10m), `allowNoBackup` (default false). |
 
@@ -219,6 +219,7 @@ The operator needs these first, in the Hagane repo:
 2. **`HAGANE_GITDB_CA_FILE`:** Hagane dials gitdb's API with the system roots or plaintext only, and the router's certificate here is from the internal CA.
 3. **`hagane setup-roles`:** sets the login roles' passwords (`hagane_app` and the graph's) from files, idempotently. It does what `deploy/compose/setup.sh` does in SQL, so the operator's Job has no `psql`.
 4. **`--json` on `hagane maintenance status`,** so the Jobs' outcomes don't depend on its text.
+5. **`hagane upgrade check --summary-file`,** the plan and what didn't pass in at most 4 KiB, for the check pod's termination message; **`HAGANE_BAO_CA_FILE`;** and a **group-readable `HAGANE_SECRETS_KEY_FILE`** (0440, as a Secret mounts under `fsGroup`). Found missing while building H1 and H3; on Hagane's `driver-h0` branch, not yet its main.
 
 ## Testing
 
@@ -257,7 +258,7 @@ H1 differs from the install above where building it showed the plan wouldn't wor
 - **`trustCertIssuer` is dropped.** `certIssuer` signs the internal CA as an intermediate when set; otherwise it is self-signed. The public certificate's issuer is `ingress.certificate` or `gateway.certificate`, as on `Woodpecker`.
 - **The Postgres client CA is separate from the internal CA,** and always self-signed: CloudNativePG lets any certificate the client CA signs log in as its common name, so the CA that signs gitdb's service identities and Hagane's authz certificate can't be it.
 - **No post-start Job.** `serve` installs `HAGANE_LICENCE_FILE` itself, at start and hourly, and a new install has no users for `sync-gitdb-users`.
-- **The development key is copied by an init container.** Hagane refuses a key file its group can read, which a Secret's volume is under `fsGroup`; an init container (gitdb-admin's image, since Hagane's has no shell) copies it to a memory `emptyDir` with mode 0600.
+- **The development key mounts as it is.** First an init container copied it to a 0600 file, because Hagane refused a group-readable key; Hagane now takes 0440, so the Secret mounts with `defaultMode` 0400, which the pod's `fsGroup` makes 0440, and the init container is gone.
 - **Network policy is on, but the doors are open:** Hagane's HTTP port and the routers take traffic from anywhere, since the ingress controller's or the Gateway's pods are the cluster's to name. Authz takes only the routers; the nodes take the routers, the reconcilers and each other; Postgres and Valkey take the install's pods and their operators.
 - **External SSH is left out:** the routers' Service is ClusterIP. `ssh.host` and `ssh.service` come later, with `HAGANE_GIT_SSH_URL`.
 
@@ -265,7 +266,8 @@ H1 differs from the install above where building it showed the plan wouldn't wor
 
 H3 follows the upgrade steps above, with these choices:
 
-- **The check's report comes from the pod's log.** A termination message holds 4 KiB, which a report with every check's detail passes, and Hagane's image has no shell to write it anywhere else. The operator reads the exit code from the pod's status and up to 1 MiB of the `check` container's log (`pods/log`, the one pod log it reads), then finds the indented JSON object between Hagane's log lines on stderr. A report whose plan isn't its exit code, or a log with none, blocks with reason `CheckFailed` and the log's last lines.
+- **The check's summary comes from the pod's termination message.** The Job runs `hagane upgrade check --json --summary-file /dev/termination-log`: the full report goes to the log, for people, and a summary of at most 4 KiB (the release, the plan, the results that didn't pass with blocks first, and how many were cut) to the termination message. The operator reads that and the exit code from the pod's status, and no pod log (first it read the log, with `pods/log`, before Hagane had `--summary-file`). With `terminationMessagePolicy: FallbackToLogsOnError`, a check that fails before writing leaves its log's tail there. A summary whose plan isn't its exit code, or a message that isn't one, blocks with reason `CheckFailed` and the message's last lines; results cut from the summary are counted in one more.
+- **A Job whose pod never starts fails.** Any of the install's Jobs (the check, the window, a migration, the bootstrap) older than 10 minutes with no pod that started, because its image can't be pulled, it can't be scheduled, or no pod appeared, is annotated `hyperspike.io/stuck` with the pod's reason and given an `activeDeadlineSeconds`, so Kubernetes ends it, and counts as failed: a check that never ran blocks, any other step stops with the reason in its message. The reconciler wakes at each running Job's start deadline, since a pod in image-pull backoff changes nothing it watches.
 - **The hold is in memory.** Until Hagane's migration may start (the check, gitdb's turn, the drain), the reconcile runs with the spec set back to `status.image` and `status.version`, and to `status.gitdbVersion` until gitdb's turn. Nothing is written to the spec. From `Migrating` the reconcile runs the new spec: H1's migrate Job for the new image runs, and `serve` stays on the old image until it succeeds, since the Deployment isn't touched before migration.
 - **`status.image` changes only when an upgrade is done,** so that "every replica runs the new image and is available" (`rolledOut`: the Deployment observed, updated, available and no other replicas) decides the roll, not the first available pod.
 - **Steps don't fail into a step of their own.** A failed Job leaves the upgrade at its step with `Upgrading=True`, reason `Failed`, naming the Job; deleting the Job runs it again. A Deployment past its progress deadline counts the same. Inside a window, nothing turns maintenance off until the roll is done.

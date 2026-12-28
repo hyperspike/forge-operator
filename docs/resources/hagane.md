@@ -66,6 +66,11 @@ spec:
 
 ## Secrets
 
+With `spec.secrets.bao`, Hagane seals its secrets and keeps its signing
+keys in OpenBao's Transit engine. If OpenBao's certificate is a private
+CA's, put the CA's PEM in a Secret and name it in
+`spec.secrets.bao.caSecret`: Hagane then trusts only that CA for OpenBao.
+
 Without `spec.secrets.bao`, Hagane seals its secrets with a key file the
 operator generates in `<name>-secrets-key`, and `SecretsReady` is False
 with `DevelopmentKey`. That's for trying Hagane out: anyone who can read
@@ -102,6 +107,9 @@ its nodes and routers, before Hagane's.
 
 `Upgrading` follows each step. If one of its Jobs fails, the upgrade stops
 there, with reason `Failed` naming the Job; delete the Job to run it again.
+A Job whose pod can't start within 10 minutes (an image that can't be
+pulled, a pod that can't be scheduled) fails with the pod's reason; a check
+that never ran blocks.
 A failure inside a maintenance window leaves the install in maintenance.
 Setting the version back calls the upgrade off, and ends a window it
 turned on. An upgrade can only go from the release before it, which the
