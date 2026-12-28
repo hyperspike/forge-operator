@@ -1,0 +1,88 @@
+# Hagane
+
+A `Hagane` runs a Hagane forge and everything it
+needs in its namespace: a CloudNativePG cluster on Hagane's own Postgres
+image, a Valkey, an internal certificate authority, and gitdb (its nodes,
+routers, reconcilers and a gitdb-operator of its own) for the repositories.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Hagane
+metadata:
+  name: hagane
+  namespace: git
+spec:
+  version: 0.42.0            # ghcr.io/hyperspike/hagane:<version>; or image:
+  ingress:
+    host: git.example.com
+    certificate:
+      issuer: letsencrypt    # a ClusterIssuer; unset, provide the Secret <name>-tls
+  # gateway:                 # or an HTTPRoute on existing Gateways
+  #   host: git.example.com
+  #   parentRefs: [{name: public, namespace: gateways, sectionName: https}]
+  gitdb:
+    version: 0.46.0          # ghcr.io/hyperspike/gitdb-<part>:<version>
+    replicas: 3              # nodes; 1 runs gitdb's single-node profile
+    storage: {size: 100Gi}
+  secrets:
+    bao:                     # unset: a development key; see below
+      address: https://bao.vault.svc:8200
+      tokenSecret: {name: hagane-bao, key: token}
+  # blobs:                   # needed for more than one replica
+  #   url: s3://bucket/hagane
+  #   credentialsSecret: {name: hagane-s3}
+  # licence: {name: hagane-licence}   # key "licence"; unset runs the trial
+```
+
+## Requirements
+
+- CloudNativePG 1.30 or later, the Valkey operator and cert-manager. Until
+  each is there, `Ready` is False with `PostgresOperatorMissing`,
+  `ValkeyOperatorMissing` or `CertManagerMissing`.
+- gitdb's `NodeSet` CRD, which the operator applies at start with its own.
+  The OLM bundle doesn't ship it: install it from gitdb's chart there, or
+  `Ready` stays False with `GitdbCRDMissing`.
+- The operator creates a ClusterRole for each `Hagane`'s gitdb-operator, to
+  read nodes and persistent volumes, and deletes it with the `Hagane`.
+
+## What it makes, in order
+
+1. **Certificates.** An internal CA, `<name>-ca` (self-signed, or signed by
+   `spec.certIssuer` as an intermediate), for gitdb's mutual TLS, the
+   routers' API and Hagane's authz listener; and a separate Postgres
+   client CA, `<name>-pg-client-ca`, which gitdb's logins present
+   certificates from.
+2. **Postgres.** A `Cluster` `<name>-db` with the `hagane`, `hagane_signals`
+   and `gitdb` databases. Hagane logs in with passwords, gitdb with client
+   certificates. `DatabaseReady` follows it.
+3. **Valkey.** `<name>-valkey`, standalone with AOF. `CacheReady` follows it.
+4. **gitdb.** Its migration, the `NodeSet`, the routers, the reconcilers and
+   the gitdb-operator. Then a one-off bootstrap sets up Hagane's account in
+   gitdb, `forge/hagane`, whose token goes to `<name>-gitdb-forge`.
+   `GitdbReady` follows it.
+5. **Hagane.** A migrate Job per image (`Migrated`), then the Deployment,
+   its Services and network policies (`InstanceReady`). `Ready` is True
+   once a replica is available.
+
+## Secrets
+
+Without `spec.secrets.bao`, Hagane seals its secrets with a key file the
+operator generates in `<name>-secrets-key`, and `SecretsReady` is False
+with `DevelopmentKey`. That's for trying Hagane out: anyone who can read
+the Secret can open every sealed value. Set `spec.secrets.bao` for
+anything else.
+
+## Storage
+
+Without `spec.blobs`, attachments, LFS objects, releases and Actions
+artifacts are kept on a volume, `<name>-blobs` (`spec.storage`, 10Gi by
+default), which one pod can use, so the Deployment is replaced rather than
+rolled. More than one replica needs `spec.blobs`.
+
+## Not yet
+
+Git over SSH from outside the cluster, search, the registry, upgrades and
+the code graph come in later releases of the operator, as do fields for
+mail and identity providers. Until then, `spec.env` passes Hagane any
+other `HAGANE_*` setting, such as `HAGANE_SMTP_URL`; the ones the operator
+sets keep its values.

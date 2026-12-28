@@ -240,16 +240,31 @@ The operator needs these first, in the Hagane repo:
 | | Repo | What |
 |---|---|---|
 | **H0** | hagane | The image, the CloudNativePG Postgres image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. Built. |
-| **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. |
+| **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. Built; see below for where it differs. |
 | **H2** | forge-operator | Search nodes and the registry. |
 | **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). |
 | **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
 | **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
+
+## As built in H1
+
+H1 differs from the install above where building it showed the plan wouldn't work:
+
+- **gitdb's migrator is `gitdb_migrator`, not `gitdb_owner`.** gitdb's migrations make `gitdb_owner` NOLOGIN; the login that migrates must be one with BYPASSRLS and CREATEROLE that owns the database. The Cluster's `postInitSQL` creates `gitdb_migrator` (and `gitdb_reconciler`, granted `pg_read_all_stats`, which needs the superuser), and the migrations find them there. No `DatabaseRole` manages a gitdb role: CloudNativePG would set back attributes the migrations and gitdb-operator give them.
+- **`hagane_owner` is the Cluster's bootstrap owner,** with the password CloudNativePG writes to `<name>-db-app`, rather than a `DatabaseRole`; `postInitSQL` gives it CREATEROLE for `hagane_app`. Both migrators are granted `pg_create_restore_point` in the template and the app database.
+- **The bootstrap is gitdb-admin, then the admin API.** No image has the `gitdb` CLI. The Job runs `gitdb-admin bootstrap` (a site admin `forge-operator`, its token for a day) and leaves the token as its termination message. The operator keeps it in `<name>-gitdb-root`, deletes the Job, makes the org, the account (act-as, site admin), the OIDC issuer and the account's token over the routers' HTTPS port, writes `<name>-gitdb-forge`, and deletes the root Secret. A conflict (409) counts as done, so a retry after a partial bootstrap goes through.
+- **The routers get `authz_provider_addr` and `policy_hook_addr` only after the bootstrap.** Hagane can't start without its gitdb account, so routers that asked it first would never come up. `HAGANE_GITDB_POLICY_HOOK=1` is set from the start, since Hagane starts after that change.
+- **`trustCertIssuer` is dropped.** `certIssuer` signs the internal CA as an intermediate when set; otherwise it is self-signed. The public certificate's issuer is `ingress.certificate` or `gateway.certificate`, as on `Woodpecker`.
+- **The Postgres client CA is separate from the internal CA,** and always self-signed: CloudNativePG lets any certificate the client CA signs log in as its common name, so the CA that signs gitdb's service identities and Hagane's authz certificate can't be it.
+- **No post-start Job.** `serve` installs `HAGANE_LICENCE_FILE` itself, at start and hourly, and a new install has no users for `sync-gitdb-users`.
+- **The development key is copied by an init container.** Hagane refuses a key file its group can read, which a Secret's volume is under `fsGroup`; an init container (gitdb-admin's image, since Hagane's has no shell) copies it to a memory `emptyDir` with mode 0600.
+- **Network policy is on, but the doors are open:** Hagane's HTTP port and the routers take traffic from anywhere, since the ingress controller's or the Gateway's pods are the cluster's to name. Authz takes only the routers; the nodes take the routers, the reconcilers and each other; Postgres and Valkey take the install's pods and their operators.
+- **External SSH is left out:** the routers' Service is ClusterIP. `ssh.host` and `ssh.service` come later, with `HAGANE_GIT_SSH_URL`.
 
 ## Decided
 
 Dan, 2026-12-27:
 1. **forge-operator runs a gitdb-operator for each `Hagane`,** as gitdb's chart does, and applies the `NodeSet` CRD itself. (First proposed as installed by the user, as CNPG is; it can't be, because each gitdb-operator has its own database login.)
 2. **One CNPG `Cluster` holds gitdb's database with Hagane's** by default; `gitdb.postgres` gives gitdb one of its own.
-3. **The internal CA is one per `Hagane`,** chained to `trustCertIssuer` when one is given.
+3. **The internal CA is one per `Hagane`,** chained to `certIssuer` when one is given (`trustCertIssuer` was dropped in H1).
 4. **Every `Cluster` runs Hagane's own Postgres image** for CloudNativePG, so the code graph's extensions are there whenever `graph` is turned on.
