@@ -1,0 +1,374 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmetav1 "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	hyperv1 "hyperspike.io/forge-operator/api/v1"
+	valkeyv1 "hyperspike.io/valkey-operator/api/v1"
+)
+
+// haganePostgresParameters are the settings Hagane's Postgres image runs
+// with in Hagane's compose stack (deploy/graph-postgres's Dockerfile):
+// pg_qualstats samples 1 statement in 100 and keeps no constants, and
+// auto_explain logs plans slower than 250 ms, never their parameters.
+// CloudNativePG preloads pg_stat_statements and auto_explain itself once
+// their settings are set.
+var haganePostgresParameters = map[string]string{
+	"pg_stat_statements.track":              "top",
+	"pg_qualstats.sample_rate":              "0.01",
+	"pg_qualstats.track_constants":          "off",
+	"auto_explain.log_min_duration":         "250ms",
+	"auto_explain.sample_rate":              "0.1",
+	"auto_explain.log_analyze":              "on",
+	"auto_explain.log_timing":               "off",
+	"auto_explain.log_buffers":              "on",
+	"auto_explain.log_parameter_max_length": "0",
+}
+
+// haganePreload are the libraries the image adds, preloaded besides the
+// ones CloudNativePG manages.
+var haganePreload = []string{"graph", "pg_stat_kcache", "pg_qualstats"}
+
+// gitdbCertLogins log into gitdb's database with client certificates from
+// the install's Postgres client CA: gitdb's chart default, and the only way
+// its nodes log in. Each certificate's common name is its login.
+const gitdbCertLogins = gitdbMigratorRole + ",gitdb_router,gitdb_reconciler,gitdb_operator,+gitdb_node"
+
+// haganePostInitSQL runs once, as the superuser, when the cluster is made.
+// gitdb's migrations make its roles, but two need what only the superuser
+// can give: the migrator BYPASSRLS, and the reconciler pg_read_all_stats
+// for its standby-lag metrics. Hagane's migrator (the database owner) needs
+// CREATEROLE for hagane_app, and both migrators may cut restore points for
+// backups.
+func haganePostInitSQL() (cluster, template, app []string) {
+	restorePoint := "GRANT EXECUTE ON FUNCTION pg_create_restore_point(text) TO " + haganeOwnerRole + ", " + gitdbMigratorRole
+	cluster = []string{
+		"CREATE ROLE " + gitdbMigratorRole + " LOGIN BYPASSRLS CREATEROLE",
+		"CREATE ROLE gitdb_reconciler LOGIN",
+		"GRANT pg_read_all_stats TO gitdb_reconciler",
+		"ALTER ROLE " + haganeOwnerRole + " CREATEROLE",
+	}
+	return cluster, []string{restorePoint}, []string{restorePoint, "CREATE EXTENSION IF NOT EXISTS pg_trgm"}
+}
+
+// upsertHaganeCAs makes the install's certificate authorities:
+//   - the internal CA, <name>-ca, self-signed or signed by spec.certIssuer,
+//     for gitdb's mutual TLS, the router's API and Hagane's authz listener;
+//   - the Postgres client CA, <name>-pg-client-ca, always self-signed and
+//     used for nothing else, since the Cluster lets any certificate it
+//     signs log in as its common name.
+func (r *HaganeReconciler) upsertHaganeCAs(ctx context.Context, h *hyperv1.Hagane) error {
+	self := &certv1.Issuer{ObjectMeta: metav1.ObjectMeta{Name: haganeSelfSigned(h), Namespace: h.Namespace}}
+	if err := r.upsert(ctx, h, self, "ca", func() error {
+		self.Spec.IssuerConfig = certv1.IssuerConfig{SelfSigned: &certv1.SelfSignedIssuer{}}
+		return nil
+	}); err != nil {
+		return err
+	}
+	selfRef := cmetav1.IssuerReference{Name: haganeSelfSigned(h), Kind: "Issuer", Group: "cert-manager.io"}
+	caRef := selfRef
+	if h.Spec.CertIssuer != "" {
+		kind := h.Spec.CertIssuerType
+		if kind == "" {
+			kind = "ClusterIssuer"
+		}
+		caRef = cmetav1.IssuerReference{Name: h.Spec.CertIssuer, Kind: kind, Group: "cert-manager.io"}
+	}
+	for _, ca := range []struct {
+		name, cn string
+		ref      cmetav1.IssuerReference
+	}{
+		{haganeCA(h), h.Name + " internal CA", caRef},
+		{haganePGClientCA(h), h.Name + " Postgres client CA", selfRef},
+	} {
+		cert := &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: ca.name, Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, cert, "ca", func() error {
+			cert.Spec = certv1.CertificateSpec{
+				IsCA:       true,
+				CommonName: ca.cn,
+				SecretName: ca.name,
+				IssuerRef:  ca.ref,
+				Duration:   &metav1.Duration{Duration: 10 * 365 * 24 * time.Hour},
+				PrivateKey: &certv1.CertificatePrivateKey{Algorithm: certv1.ECDSAKeyAlgorithm, Size: 256},
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	for _, iss := range []struct{ name, secret string }{
+		{haganeCA(h), haganeCA(h)},
+		{haganePGClient(h), haganePGClientCA(h)},
+	} {
+		issuer := &certv1.Issuer{ObjectMeta: metav1.ObjectMeta{Name: iss.name, Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, issuer, "ca", func() error {
+			issuer.Spec.IssuerConfig = certv1.IssuerConfig{CA: &certv1.CAIssuer{SecretName: iss.secret}}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	// CloudNativePG's replication login, signed by the client CA it trusts.
+	return r.upsertHaganeCert(ctx, h, haganeReplicationTLS(h), "database", haganePGClient(h),
+		certv1.CertificateSpec{CommonName: "streaming_replica", Usages: []certv1.KeyUsage{certv1.UsageClientAuth, certv1.UsageDigitalSignature}})
+}
+
+// upsertHaganeCert keeps a short-lived ECDSA certificate from issuer,
+// rotated with a new key each time, as gitdb's chart issues them.
+func (r *HaganeReconciler) upsertHaganeCert(ctx context.Context, h *hyperv1.Hagane, name, component, issuer string,
+	spec certv1.CertificateSpec) error {
+	cert := &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
+	return r.upsert(ctx, h, cert, component, func() error {
+		spec.SecretName = name
+		spec.IssuerRef = cmetav1.IssuerReference{Name: issuer, Kind: "Issuer", Group: "cert-manager.io"}
+		spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
+		spec.RenewBefore = &metav1.Duration{Duration: 8 * time.Hour}
+		spec.PrivateKey = &certv1.CertificatePrivateKey{Algorithm: certv1.ECDSAKeyAlgorithm, Size: 256,
+			RotationPolicy: certv1.RotationPolicyAlways}
+		cert.Spec = spec
+		return nil
+	})
+}
+
+// haganeCluster is the CloudNativePG Cluster: Hagane's image, its
+// preloaded libraries and settings, and the client CA that gitdb's logins
+// present certificates from.
+func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
+	instances := h.Spec.Postgres.Instances
+	if instances < 1 {
+		instances = 1
+	}
+	image := h.Spec.Postgres.Image
+	if image == "" {
+		image = defaultImage(haganePostgresImage)
+	}
+	cluster, template, app := haganePostInitSQL()
+	spec := cnpgv1.ClusterSpec{
+		Instances: int(instances),
+		EnablePDB: new(instances > 1),
+		ImageName: image,
+		StorageConfiguration: cnpgv1.StorageConfiguration{
+			Size: sizeString(haganeSize(h.Spec.Postgres.Size)),
+		},
+		Bootstrap: &cnpgv1.BootstrapConfiguration{InitDB: &cnpgv1.BootstrapInitDB{
+			Database:               haganeDatabase,
+			Owner:                  haganeOwnerRole,
+			PostInitSQL:            cluster,
+			PostInitTemplateSQL:    template,
+			PostInitApplicationSQL: app,
+		}},
+		Certificates: &cnpgv1.CertificatesConfiguration{
+			ClientCASecret:       haganePGClientCA(h),
+			ReplicationTLSSecret: haganeReplicationTLS(h),
+		},
+		PostgresConfiguration: cnpgv1.PostgresConfiguration{
+			Parameters:          haganePostgresParameters,
+			AdditionalLibraries: haganePreload,
+			PgHBA:               []string{"hostssl " + gitdbDatabase + " " + gitdbCertLogins + " all cert"},
+		},
+	}
+	if h.Spec.Postgres.StorageClassName != "" {
+		spec.StorageConfiguration.StorageClass = new(h.Spec.Postgres.StorageClassName)
+	}
+	if h.Spec.Postgres.Resources != nil {
+		spec.Resources = *h.Spec.Postgres.Resources
+	}
+	return spec
+}
+
+// upsertHaganePostgres keeps the Cluster and the databases beside Hagane's:
+// hagane_signals, which Hagane's migrator owns, and gitdb, which gitdb's
+// does. ready is true once the cluster is healthy and both are applied,
+// and DatabaseReady says so.
+func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	cl := &cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: haganeDBCluster(h), Namespace: h.Namespace}}
+	desired := haganeCluster(h)
+	if err := r.upsert(ctx, h, cl, "database", func() error {
+		if cl.CreationTimestamp.IsZero() {
+			cl.Spec = desired
+			return nil
+		}
+		// Bootstrap and the CAs are fixed at creation; the rest follows
+		// the spec, which CloudNativePG rolls replicas first.
+		cl.Spec.Instances = desired.Instances
+		cl.Spec.EnablePDB = desired.EnablePDB
+		cl.Spec.ImageName = desired.ImageName
+		cl.Spec.Resources = desired.Resources
+		cl.Spec.StorageConfiguration.Size = desired.StorageConfiguration.Size
+		cl.Spec.PostgresConfiguration.Parameters = desired.PostgresConfiguration.Parameters
+		cl.Spec.PostgresConfiguration.AdditionalLibraries = desired.PostgresConfiguration.AdditionalLibraries
+		cl.Spec.PostgresConfiguration.PgHBA = desired.PostgresConfiguration.PgHBA
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	applied := true
+	for _, d := range []struct{ object, name, owner string }{
+		{h.Name + "-hagane-signals", haganeSignalsDatabase, haganeOwnerRole},
+		{h.Name + "-gitdb", gitdbDatabase, gitdbMigratorRole},
+	} {
+		db := &cnpgv1.Database{ObjectMeta: metav1.ObjectMeta{Name: d.object, Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, db, "database", func() error {
+			db.Spec.Name = d.name
+			db.Spec.Owner = d.owner
+			db.Spec.ClusterRef = corev1.LocalObjectReference{Name: haganeDBCluster(h)}
+			db.Spec.ReclaimPolicy = cnpgv1.DatabaseReclaimRetain
+			if d.name == gitdbDatabase {
+				db.Spec.Extensions = []cnpgv1.ExtensionSpec{{DatabaseObjectSpec: cnpgv1.DatabaseObjectSpec{
+					Name: "pg_trgm", Ensure: cnpgv1.EnsurePresent}}}
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+		applied = applied && db.Status.Applied != nil && *db.Status.Applied
+	}
+	healthy := cl.Status.ReadyInstances >= cl.Spec.Instances && cl.Spec.Instances > 0
+	switch {
+	case !healthy:
+		r.mark(h, conditionDatabaseReady, metav1.ConditionFalse, "Provisioning",
+			fmt.Sprintf("Postgres %s has %d of %d instances ready", cl.Name, cl.Status.ReadyInstances, cl.Spec.Instances))
+		return false, nil
+	case !applied:
+		r.mark(h, conditionDatabaseReady, metav1.ConditionFalse, "Provisioning",
+			"waiting for CloudNativePG to create the hagane_signals and gitdb databases")
+		return false, nil
+	}
+	r.mark(h, conditionDatabaseReady, metav1.ConditionTrue, "Running", "Postgres "+cl.Name+" is ready")
+	return true, nil
+}
+
+// upsertHaganeValkey keeps the Valkey, standalone with AOF, which
+// maintenance windows and sessions need to survive a restart. ready is
+// true once it is up.
+func (r *HaganeReconciler) upsertHaganeValkey(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	vk := &valkeyv1.Valkey{ObjectMeta: metav1.ObjectMeta{Name: haganeValkey(h), Namespace: h.Namespace}}
+	if err := r.upsert(ctx, h, vk, "cache", func() error {
+		vk.Spec.Standalone = true
+		vk.Spec.Persistence = &valkeyv1.PersistenceSpec{Mode: valkeyv1.PersistenceAOF}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if !vk.Status.Ready || meta.IsStatusConditionTrue(vk.Status.Conditions, valkeyConditionHibernated) {
+		r.mark(h, conditionCacheReady, metav1.ConditionFalse, "Provisioning", "Valkey "+vk.Name+" is starting")
+		return false, nil
+	}
+	r.mark(h, conditionCacheReady, metav1.ConditionTrue, "Running", "Valkey "+vk.Name+" is ready")
+	return true, nil
+}
+
+// upsertHaganeSecrets keeps Hagane's database Secret, <name>-db, with
+// hagane_app's generated password and the DSNs Hagane uses, from the owner
+// login CloudNativePG made (<cluster>-app); and without secrets.bao, the
+// development key file. SecretsReady says which.
+func (r *HaganeReconciler) upsertHaganeSecrets(ctx context.Context, h *hyperv1.Hagane) error {
+	if h.Spec.Secrets.Bao != nil {
+		r.mark(h, conditionSecretsReady, metav1.ConditionTrue, "OpenBao",
+			"secrets are sealed by OpenBao at "+h.Spec.Secrets.Bao.Address)
+	} else {
+		if _, err := r.keepSecret(ctx, h, haganeKeySecret(h), "secrets", func(data map[string][]byte) error {
+			if len(data["secrets.key"]) > 0 {
+				return nil
+			}
+			k := make([]byte, 32)
+			if _, err := rand.Read(k); err != nil {
+				return err
+			}
+			data["secrets.key"] = []byte(base64.StdEncoding.EncodeToString(k) + "\n")
+			return nil
+		}); err != nil {
+			return err
+		}
+		r.mark(h, conditionSecretsReady, metav1.ConditionFalse, reasonDevelopmentKey,
+			"secrets are sealed with the key file "+haganeKeySecret(h)+", for development only: set spec.secrets.bao")
+	}
+
+	owner := &corev1.Secret{}
+	err := r.Get(ctx, client.ObjectKey{Name: haganeDBCluster(h) + "-app", Namespace: h.Namespace}, owner)
+	if apierrors.IsNotFound(err) {
+		// CloudNativePG writes it when it bootstraps the cluster.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = r.keepSecret(ctx, h, haganeDBSecret(h), "database", func(data map[string][]byte) error {
+		if len(data["app-password"]) == 0 {
+			p, err := randString(32)
+			if err != nil {
+				return err
+			}
+			data["app-password"] = []byte(p)
+		}
+		data["app-url"] = []byte(haganeDSN(h, haganeAppRole, string(data["app-password"])))
+		data["migrate-url"] = []byte(haganeDSN(h, string(owner.Data["username"]), string(owner.Data["password"])))
+		return nil
+	})
+	return err
+}
+
+// haganePGCAPath is where Hagane's pods find the Postgres server's CA.
+const haganePGCAPath = "/etc/hagane/pg-ca/ca.crt"
+
+// haganeDSN is a password login to Hagane's database, verifying the
+// server's certificate against CloudNativePG's CA.
+func haganeDSN(h *hyperv1.Hagane, user, password string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: haganeDBHost(h) + ":5432",
+		Path: "/" + haganeDatabase, RawQuery: "sslmode=verify-full&sslrootcert=" + haganePGCAPath}
+	return u.String()
+}
+
+// gitdbDSN is a certificate login to gitdb's database: the client
+// certificate's Secret is mounted at /etc/gitdb/pg and the server's CA at
+// /etc/gitdb/pg-ca, as gitdb's chart mounts them.
+func gitdbDSN(h *hyperv1.Hagane, login string) string {
+	q := strings.Join([]string{"sslmode=verify-full", "sslrootcert=/etc/gitdb/pg-ca/ca.crt",
+		"sslcert=/etc/gitdb/pg/tls.crt", "sslkey=/etc/gitdb/pg/tls.key"}, "&")
+	return fmt.Sprintf("postgres://%s@%s:5432/%s?%s", login, haganeDBHost(h), gitdbDatabase, q)
+}
+
+// keepSecret creates or updates the Secret name, owned by h, letting fill
+// add what's missing to its data. It returns the data.
+func (r *HaganeReconciler) keepSecret(ctx context.Context, h *hyperv1.Hagane, name, component string,
+	fill func(map[string][]byte) error) (map[string][]byte, error) {
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
+	err := r.upsert(ctx, h, s, component, func() error {
+		if s.Data == nil {
+			s.Data = map[string][]byte{}
+		}
+		return fill(s.Data)
+	})
+	return s.Data, err
+}
