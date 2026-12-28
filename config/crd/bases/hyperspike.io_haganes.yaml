@@ -1909,6 +1909,39 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
+              upgrade:
+                description: |-
+                  upgrade says how a change of version or image is carried out. Each
+                  upgrade first runs the new image's `hagane upgrade check`, which says
+                  whether it can go online, needs a maintenance window, or is blocked;
+                  a blocked one keeps the running release.
+                properties:
+                  allowNoBackup:
+                    description: |-
+                      allowNoBackup lets an upgrade go ahead without a restorable backup cut
+                      from the last hour, which the check otherwise blocks on.
+                    type: boolean
+                  drainSeconds:
+                    description: |-
+                      drainSeconds is how long running work (Actions jobs) may finish when
+                      a maintenance window starts, before the install is read-only. 0 is
+                      read-only at once. Defaults to 600.
+                    format: int32
+                    maximum: 86400
+                    minimum: 0
+                    type: integer
+                  maintenance:
+                    default: Allow
+                    description: |-
+                      maintenance is whether an upgrade whose check needs a maintenance
+                      window (writes refused while it migrates) may run one by itself:
+                      Allow, or Deny to wait until the annotation
+                      hyperspike.io/allow-maintenance names the target image.
+                    enum:
+                    - Allow
+                    - Deny
+                    type: string
+                type: object
               version:
                 description: |-
                   version is the Hagane release to run, such as 0.42.0. It picks the
@@ -2011,6 +2044,97 @@ spec:
                 description: observedGeneration is the generation the status describes.
                 format: int64
                 type: integer
+              upgrade:
+                description: |-
+                  upgrade is the upgrade under way, or the last one blocked; empty
+                  when the running release is the one asked for.
+                properties:
+                  attempt:
+                    description: attempt counts the checks run for this target; each
+                      has its own Job.
+                    format: int32
+                    type: integer
+                  checkedAt:
+                    description: checkedAt is when the last check finished.
+                    format: date-time
+                    type: string
+                  checkedGeneration:
+                    description: |-
+                      checkedGeneration is the generation the last check ran for: a change
+                      to the spec checks again.
+                    format: int64
+                    type: integer
+                  from:
+                    description: from is the image running when it started.
+                    maxLength: 1024
+                    type: string
+                  gitdbFrom:
+                    description: gitdbFrom is the gitdb release running when it started.
+                    maxLength: 128
+                    type: string
+                  gitdbTo:
+                    description: gitdbTo is the gitdb release being upgraded to.
+                    maxLength: 128
+                    type: string
+                  maintenanceOn:
+                    description: |-
+                      maintenanceOn says the upgrade turned a maintenance window on, which
+                      it turns off at the end (or when the upgrade is abandoned).
+                    type: boolean
+                  plan:
+                    description: 'plan is the check''s answer: online, maintenance
+                      or blocked.'
+                    enum:
+                    - online
+                    - maintenance
+                    - blocked
+                    type: string
+                  results:
+                    description: results are the check's, the ones that warned or
+                      blocked first.
+                    items:
+                      description: HaganeCheckResult is one result of `hagane upgrade
+                        check`.
+                      properties:
+                        check:
+                          description: 'check is its name, such as "schema: hagane"
+                            or "backups".'
+                          maxLength: 128
+                          type: string
+                        detail:
+                          description: detail says why, cut to 512 characters.
+                          maxLength: 512
+                          type: string
+                        status:
+                          description: status is pass, warn or block.
+                          enum:
+                          - pass
+                          - warn
+                          - block
+                          type: string
+                      required:
+                      - check
+                      - status
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  startedAt:
+                    description: startedAt is when the upgrade to this target started.
+                    format: date-time
+                    type: string
+                  step:
+                    description: |-
+                      step is where the upgrade is: Checking, Blocked, MaintenanceNeeded,
+                      Gitdb, Draining, Migrating, Rolling or Ending. A step that failed
+                      stays, with the Upgrading condition's reason Failed.
+                    maxLength: 64
+                    type: string
+                  to:
+                    description: to is the image being upgraded to.
+                    maxLength: 1024
+                    type: string
+                type: object
               url:
                 description: url is Hagane's external address.
                 maxLength: 2048

@@ -1213,6 +1213,24 @@ _Appears in:_
 | `credentialsSecret` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | credentialsSecret holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY<br />(and AWS_REGION if needed), given to Hagane as they are. Unset,<br />Hagane uses the AWS credential chain, such as IRSA. |  | Optional: \{\} <br /> |
 
 
+#### HaganeCheckResult
+
+
+
+HaganeCheckResult is one result of `hagane upgrade check`.
+
+
+
+_Appears in:_
+- [HaganeUpgradeStatus](#haganeupgradestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `check` _string_ | check is its name, such as "schema: hagane" or "backups". |  | MaxLength: 128 <br />Required: \{\} <br /> |
+| `status` _string_ | status is pass, warn or block. |  | Enum: [pass warn block] <br />Required: \{\} <br /> |
+| `detail` _string_ | detail says why, cut to 512 characters. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+
+
 #### HaganeGitdbSpec
 
 
@@ -1304,6 +1322,7 @@ _Appears in:_
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | tolerations for Hagane's pods. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity of Hagane's pods. |  | Optional: \{\} <br /> |
 | `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to Hagane's pods. |  | Optional: \{\} <br /> |
+| `upgrade` _[HaganeUpgradeSpec](#haganeupgradespec)_ | upgrade says how a change of version or image is carried out. Each<br />upgrade first runs the new image's `hagane upgrade check`, which says<br />whether it can go online, needs a maintenance window, or is blocked;<br />a blocked one keeps the running release. |  | Optional: \{\} <br /> |
 
 
 #### HaganeStatus
@@ -1325,6 +1344,7 @@ _Appears in:_
 | `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 | `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `gitdbVersion` _string_ | gitdbVersion is the gitdb release its nodes run. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `upgrade` _[HaganeUpgradeStatus](#haganeupgradestatus)_ | upgrade is the upgrade under way, or the last one blocked; empty<br />when the running release is the one asked for. |  | Optional: \{\} <br /> |
 
 
 #### HaganeStorageSpec
@@ -1343,6 +1363,51 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api)_ | size of the volume. Defaults to 10Gi. |  | Optional: \{\} <br /> |
 | `storageClassName` _string_ | storageClassName of the volume. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
+#### HaganeUpgradeSpec
+
+
+
+HaganeUpgradeSpec is how upgrades run.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `maintenance` _string_ | maintenance is whether an upgrade whose check needs a maintenance<br />window (writes refused while it migrates) may run one by itself:<br />Allow, or Deny to wait until the annotation<br />hyperspike.io/allow-maintenance names the target image. | Allow | Enum: [Allow Deny] <br />Optional: \{\} <br /> |
+| `drainSeconds` _integer_ | drainSeconds is how long running work (Actions jobs) may finish when<br />a maintenance window starts, before the install is read-only. 0 is<br />read-only at once. Defaults to 600. |  | Maximum: 86400 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `allowNoBackup` _boolean_ | allowNoBackup lets an upgrade go ahead without a restorable backup cut<br />from the last hour, which the check otherwise blocks on. |  | Optional: \{\} <br /> |
+
+
+#### HaganeUpgradeStatus
+
+
+
+HaganeUpgradeStatus is the upgrade under way, or the last one blocked.
+
+
+
+_Appears in:_
+- [HaganeStatus](#haganestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `from` _string_ | from is the image running when it started. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `to` _string_ | to is the image being upgraded to. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `gitdbFrom` _string_ | gitdbFrom is the gitdb release running when it started. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `gitdbTo` _string_ | gitdbTo is the gitdb release being upgraded to. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `plan` _string_ | plan is the check's answer: online, maintenance or blocked. |  | Enum: [online maintenance blocked] <br />Optional: \{\} <br /> |
+| `step` _string_ | step is where the upgrade is: Checking, Blocked, MaintenanceNeeded,<br />Gitdb, Draining, Migrating, Rolling or Ending. A step that failed<br />stays, with the Upgrading condition's reason Failed. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `attempt` _integer_ | attempt counts the checks run for this target; each has its own Job. |  | Optional: \{\} <br /> |
+| `checkedGeneration` _integer_ | checkedGeneration is the generation the last check ran for: a change<br />to the spec checks again. |  | Optional: \{\} <br /> |
+| `checkedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | checkedAt is when the last check finished. |  | Optional: \{\} <br /> |
+| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | startedAt is when the upgrade to this target started. |  | Optional: \{\} <br /> |
+| `maintenanceOn` _boolean_ | maintenanceOn says the upgrade turned a maintenance window on, which<br />it turns off at the end (or when the upgrade is abandoned). |  | Optional: \{\} <br /> |
+| `results` _[HaganeCheckResult](#haganecheckresult) array_ | results are the check's, the ones that warned or blocked first. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 
 
 #### IndexerSpec

@@ -144,6 +144,119 @@ type HaganeSpec struct {
 	// podAnnotations are added to Hagane's pods.
 	// +optional
 	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
+
+	// upgrade says how a change of version or image is carried out. Each
+	// upgrade first runs the new image's `hagane upgrade check`, which says
+	// whether it can go online, needs a maintenance window, or is blocked;
+	// a blocked one keeps the running release.
+	// +optional
+	Upgrade HaganeUpgradeSpec `json:"upgrade,omitempty"`
+}
+
+// HaganeUpgradeSpec is how upgrades run.
+type HaganeUpgradeSpec struct {
+	// maintenance is whether an upgrade whose check needs a maintenance
+	// window (writes refused while it migrates) may run one by itself:
+	// Allow, or Deny to wait until the annotation
+	// hyperspike.io/allow-maintenance names the target image.
+	// +kubebuilder:validation:Enum=Allow;Deny
+	// +kubebuilder:default:=Allow
+	// +optional
+	Maintenance string `json:"maintenance,omitempty"`
+
+	// drainSeconds is how long running work (Actions jobs) may finish when
+	// a maintenance window starts, before the install is read-only. 0 is
+	// read-only at once. Defaults to 600.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=86400
+	// +optional
+	DrainSeconds *int32 `json:"drainSeconds,omitempty"`
+
+	// allowNoBackup lets an upgrade go ahead without a restorable backup cut
+	// from the last hour, which the check otherwise blocks on.
+	// +optional
+	AllowNoBackup bool `json:"allowNoBackup,omitempty"`
+}
+
+// HaganeUpgradeStatus is the upgrade under way, or the last one blocked.
+type HaganeUpgradeStatus struct {
+	// from is the image running when it started.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	From string `json:"from,omitempty"`
+
+	// to is the image being upgraded to.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	To string `json:"to,omitempty"`
+
+	// gitdbFrom is the gitdb release running when it started.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	GitdbFrom string `json:"gitdbFrom,omitempty"`
+
+	// gitdbTo is the gitdb release being upgraded to.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	GitdbTo string `json:"gitdbTo,omitempty"`
+
+	// plan is the check's answer: online, maintenance or blocked.
+	// +kubebuilder:validation:Enum=online;maintenance;blocked
+	// +optional
+	Plan string `json:"plan,omitempty"`
+
+	// step is where the upgrade is: Checking, Blocked, MaintenanceNeeded,
+	// Gitdb, Draining, Migrating, Rolling or Ending. A step that failed
+	// stays, with the Upgrading condition's reason Failed.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Step string `json:"step,omitempty"`
+
+	// attempt counts the checks run for this target; each has its own Job.
+	// +optional
+	Attempt int32 `json:"attempt,omitempty"`
+
+	// checkedGeneration is the generation the last check ran for: a change
+	// to the spec checks again.
+	// +optional
+	CheckedGeneration int64 `json:"checkedGeneration,omitempty"`
+
+	// checkedAt is when the last check finished.
+	// +optional
+	CheckedAt *metav1.Time `json:"checkedAt,omitempty"`
+
+	// startedAt is when the upgrade to this target started.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// maintenanceOn says the upgrade turned a maintenance window on, which
+	// it turns off at the end (or when the upgrade is abandoned).
+	// +optional
+	MaintenanceOn bool `json:"maintenanceOn,omitempty"`
+
+	// results are the check's, the ones that warned or blocked first.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=atomic
+	// +optional
+	Results []HaganeCheckResult `json:"results,omitempty"`
+}
+
+// HaganeCheckResult is one result of `hagane upgrade check`.
+type HaganeCheckResult struct {
+	// check is its name, such as "schema: hagane" or "backups".
+	// +kubebuilder:validation:MaxLength=128
+	// +required
+	Check string `json:"check"`
+
+	// status is pass, warn or block.
+	// +kubebuilder:validation:Enum=pass;warn;block
+	// +required
+	Status string `json:"status"`
+
+	// detail says why, cut to 512 characters.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Detail string `json:"detail,omitempty"`
 }
 
 // HaganePostgresSpec is the CloudNativePG Cluster of a Hagane.
@@ -324,6 +437,11 @@ type HaganeStatus struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	GitdbVersion string `json:"gitdbVersion,omitempty"`
+
+	// upgrade is the upgrade under way, or the last one blocked; empty
+	// when the running release is the one asked for.
+	// +optional
+	Upgrade *HaganeUpgradeStatus `json:"upgrade,omitempty"`
 }
 
 // +kubebuilder:object:root=true
