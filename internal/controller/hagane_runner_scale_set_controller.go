@@ -73,8 +73,11 @@ const (
 // labels with one-job runner pods, each registered just in time.
 type HaganeRunnerScaleSetReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder events.EventRecorder
+	// APIReader reads the credentials Secret past the cache while rotating
+	// its token; the Client when nil.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	Recorder  events.EventRecorder
 	// Now is the clock pods' ages are measured by; time.Now when nil.
 	Now func() time.Time
 }
@@ -83,7 +86,7 @@ type HaganeRunnerScaleSetReconciler struct {
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganerunnerscalesets/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganerunnerscalesets/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods,verbs=create;delete;get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=create;get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=create;get;list;watch;update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=create;get;list;watch;update
 
 func (r *HaganeRunnerScaleSetReconciler) now() time.Time {
@@ -231,7 +234,12 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 		return ctrl.Result{RequeueAfter: settings.poll}, nil
 	}
 	scope := haganeScope(s)
-	demand, err := hc.Demand(ctx, scope, haganeClass(s), haganeLabelNames(s))
+	hc = r.rotateHaganeCredential(ctx, s, hc)
+	peers, err := r.haganePeers(ctx, s)
+	if err != nil {
+		return fail(fmt.Errorf("listing the scale sets that overlap: %w", err))
+	}
+	demand, err := hc.Demand(ctx, scope, haganeClass(s), haganeLabelNames(s), haganeScaleSetName(s), peers)
 	if err != nil {
 		if hagane.IsStatus(err, 401) || hagane.IsStatus(err, 403) || hagane.IsStatus(err, 404) {
 			markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "HaganeRefused",
@@ -272,6 +280,7 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 		}
 	}
 	s.Status.QueuedJobs, s.Status.HeldJobs, s.Status.RunningJobs = demand.Queued, demand.Held, demand.Running
+	s.Status.CededJobs = demand.Ceded
 	s.Status.ActiveRunners = int32(active) // #nosec G115 -- bounded by maxRunners
 	s.Status.IdleRunners = int32(idle)     // #nosec G115 -- bounded by maxRunners
 	if scaleErr != nil {
@@ -623,6 +632,8 @@ func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv
 		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "RunnersNotRemoved", "Delete",
 			"the scale set's runners are left in Hagane, which removes them once offline: %v", err)
 	}
+	forgetHaganeScaleSetMetrics(s.Namespace, s.Name)
+	haganeRotationFailed(s.UID, time.Time{})
 	controllerutil.RemoveFinalizer(s, haganeScaleSetFinalizer)
 	return r.Update(ctx, s)
 }

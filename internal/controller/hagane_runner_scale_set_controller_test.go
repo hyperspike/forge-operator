@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,10 +56,21 @@ type fakeHagane struct {
 	created []map[string]any
 	deleted []string
 	demands []string
+	// tokens are the live scaler tokens, and previous what each was
+	// rotated from; rotateRefuse and revokeRefuse are statuses rotating
+	// and revoking get, when not 0.
+	tokens       map[string]bool
+	previous     map[string]string
+	rotations    int
+	revoked      []string
+	rotateRefuse int
+	revokeRefuse int
+	ceded        int64
 }
 
 func newFakeHagane() *fakeHagane {
-	h := &fakeHagane{status: map[int64]string{}, nextID: 100}
+	h := &fakeHagane{status: map[int64]string{}, nextID: 100, tokens: map[string]bool{"hgt_scaler": true},
+		previous: map[string]string{}}
 	h.Server = httptest.NewServer(http.HandlerFunc(h.serve))
 	return h
 }
@@ -71,7 +84,8 @@ func (h *fakeHagane) set(f func(*fakeHagane)) {
 func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer hgt_scaler" {
+	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !h.tokens[bearer] {
 		http.Error(w, `{"code":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
@@ -87,9 +101,38 @@ func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	switch {
+	case r.Method == http.MethodPost && path == base+"/scaler-token/rotate":
+		if h.rotateRefuse != 0 {
+			w.WriteHeader(h.rotateRefuse)
+			return
+		}
+		var body struct {
+			ExpiresIn int `json:"expires_in"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		h.rotations++
+		next := "hgt_scaler-" + strconv.Itoa(h.rotations)
+		h.tokens[next], h.previous[next] = true, bearer
+		reply(http.StatusCreated, hagane.RotatedToken{ID: "t" + strconv.Itoa(h.rotations), Token: next,
+			ExpiresAt:  time.Now().Add(time.Duration(body.ExpiresIn) * time.Second).UTC().Truncate(time.Second),
+			PreviousID: "p", PreviousExpiresAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second)})
+	case r.Method == http.MethodDelete && path == base+"/scaler-token/previous":
+		if h.revokeRefuse != 0 {
+			w.WriteHeader(h.revokeRefuse)
+			return
+		}
+		p := h.previous[bearer]
+		if !h.tokens[p] {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(h.tokens, p)
+		h.revoked = append(h.revoked, p)
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == base+"/demand":
 		h.demands = append(h.demands, r.URL.RawQuery)
-		reply(http.StatusOK, map[string]any{"queued": h.queued, "held": 1, "running": 0, "runners": map[string]any{}})
+		reply(http.StatusOK, map[string]any{"queued": h.queued, "held": 1, "running": 0, "ceded": h.ceded,
+			"runners": map[string]any{}})
 	case r.Method == http.MethodGet && path == base:
 		page := struct {
 			Items []hagane.Runner `json:"items"`
@@ -133,11 +176,12 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 	var (
 		hg    *fakeHagane
 		clock time.Time
+		rec   *events.FakeRecorder
 	)
 
 	reconciler := func() *HaganeRunnerScaleSetReconciler {
 		return &HaganeRunnerScaleSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
-			Recorder: events.NewFakeRecorder(100), Now: func() time.Time { return clock }}
+			Recorder: rec, Now: func() time.Time { return clock }}
 	}
 	newScaleSet := func(mutate func(*hyperspikeiov1.HaganeRunnerScaleSetSpec)) *hyperspikeiov1.HaganeRunnerScaleSet {
 		spec := hyperspikeiov1.HaganeRunnerScaleSetSpec{
@@ -186,6 +230,7 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 
 	BeforeEach(func() {
 		clock = time.Now()
+		rec = events.NewFakeRecorder(1000)
 		hg = newFakeHagane()
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: tokenSecret, Namespace: DEFAULT},
@@ -349,5 +394,151 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		Expect(hg.deleted).To(HaveLen(2))
 		Expect(hg.status).To(BeEmpty())
 		hg.mu.Unlock()
+	})
+
+	tokenSecretNow := func() *corev1.Secret {
+		GinkgoHelper()
+		sec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: tokenSecret, Namespace: DEFAULT}, sec)).To(Succeed())
+		return sec
+	}
+	eventsSeen := func() []string {
+		var out []string
+		for {
+			select {
+			case e := <-rec.Events:
+				out = append(out, e)
+			default:
+				return out
+			}
+		}
+	}
+
+	It("rotates a token it didn't make at once, then daily, writing each to its Secret", func() {
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		_, s := reconcileOnce()
+
+		// The token a person put there is replaced, and revoked.
+		sec := tokenSecretNow()
+		Expect(string(sec.Data[runnerTokenKey])).To(Equal("hgt_scaler-1"))
+		Expect(sec.Annotations).To(HaveKeyWithValue(haganeTokenFingerprintAnnotation, tokenFingerprint("hgt_scaler-1")))
+		Expect(sec.Annotations).NotTo(HaveKey(haganeTokenRevokeAnnotation))
+		hg.mu.Lock()
+		Expect(hg.revoked).To(Equal([]string{"hgt_scaler"}))
+		Expect(hg.tokens).NotTo(HaveKey("hgt_scaler"))
+		hg.mu.Unlock()
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionCredentialRotated)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionReady)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(s.Status.CredentialExpiresAt).NotTo(BeNil())
+		Expect(s.Status.CredentialExpiresAt.Time).To(BeTemporally("~", time.Now().Add(haganeTokenLifetime), time.Minute))
+		Expect(testutil.ToFloat64(haganeCredentialExpiry.WithLabelValues(DEFAULT, key.Name))).
+			To(BeNumerically("~", float64(time.Now().Add(haganeTokenLifetime).Unix()), 60))
+		Expect(eventsSeen()).To(ContainElement(ContainSubstring("CredentialRotated")))
+
+		// Not again until a day has passed; then the new token rotates.
+		reconcileOnce()
+		hg.mu.Lock()
+		Expect(hg.rotations).To(Equal(1))
+		hg.mu.Unlock()
+		clock = clock.Add(25 * time.Hour)
+		reconcileOnce()
+		Expect(string(tokenSecretNow().Data[runnerTokenKey])).To(Equal("hgt_scaler-2"))
+		hg.mu.Lock()
+		Expect(hg.rotations).To(Equal(2))
+		Expect(hg.revoked).To(Equal([]string{"hgt_scaler", "hgt_scaler-1"}))
+		hg.mu.Unlock()
+	})
+
+	It("keeps its token and says so when rotating fails, well before it expires", func() {
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		hg.set(func(h *fakeHagane) { h.rotateRefuse = http.StatusServiceUnavailable })
+		clock = clock.Add(25 * time.Hour)
+		failures := testutil.ToFloat64(haganeCredentialRotationFailures.WithLabelValues(DEFAULT, key.Name))
+		_, s := reconcileOnce()
+		c := meta.FindStatusCondition(s.Status.Conditions, conditionCredentialRotated)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(reasonRotationFailing))
+		Expect(c.Message).To(ContainSubstring("the token expires at"))
+		Expect(eventsSeen()).To(ContainElement(ContainSubstring("CredentialRotationFailed")))
+		Expect(testutil.ToFloat64(haganeCredentialRotationFailures.WithLabelValues(DEFAULT, key.Name))).To(Equal(failures + 1))
+		// It still works on the token it has.
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionReady)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(string(tokenSecretNow().Data[runnerTokenKey])).To(Equal("hgt_scaler-1"))
+
+		// Retries are spaced; once Hagane answers, it rotates.
+		reconcileOnce()
+		Expect(testutil.ToFloat64(haganeCredentialRotationFailures.WithLabelValues(DEFAULT, key.Name))).To(Equal(failures + 1))
+		hg.set(func(h *fakeHagane) { h.rotateRefuse = 0 })
+		clock = clock.Add(6 * time.Minute)
+		_, s = reconcileOnce()
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionCredentialRotated)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(string(tokenSecretNow().Data[runnerTokenKey])).To(Equal("hgt_scaler-2"))
+	})
+
+	It("finishes revoking the old token after a restart", func() {
+		hg.set(func(h *fakeHagane) { h.revokeRefuse = http.StatusServiceUnavailable })
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		// Stored, not yet revoked: the Secret remembers.
+		sec := tokenSecretNow()
+		Expect(string(sec.Data[runnerTokenKey])).To(Equal("hgt_scaler-1"))
+		Expect(sec.Annotations).To(HaveKeyWithValue(haganeTokenRevokeAnnotation, "true"))
+		hg.set(func(h *fakeHagane) { h.revokeRefuse = 0 })
+		reconcileOnce() // a new reconciler, as after a restart
+		Expect(tokenSecretNow().Annotations).NotTo(HaveKey(haganeTokenRevokeAnnotation))
+		hg.mu.Lock()
+		Expect(hg.revoked).To(Equal([]string{"hgt_scaler"}))
+		Expect(hg.rotations).To(Equal(1))
+		hg.mu.Unlock()
+	})
+
+	It("names the scale sets that fit the same jobs more specifically, so each job is counted once", func() {
+		hg.set(func(h *fakeHagane) { h.queued, h.ceded = 1, 2 })
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		peer := newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) { s.Labels = []string{"linux:host"} })
+		peer.Name = "hrss-linux"
+		other := newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) {
+			s.Labels = []string{"linux"}
+			s.Org = "elsewhere"
+		})
+		other.Name = "hrss-elsewhere"
+		Expect(k8sClient.Create(ctx, peer)).To(Succeed())
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(func() {
+			for _, o := range []*hyperspikeiov1.HaganeRunnerScaleSet{peer, other} {
+				cleanup(ctx, &hyperspikeiov1.HaganeRunnerScaleSet{ObjectMeta: metav1.ObjectMeta{Name: o.Name, Namespace: o.Namespace}})
+			}
+		})
+		reconcileOnce()
+		_, s := reconcileOnce()
+		Expect(s.Status.CededJobs).To(Equal(int64(2)))
+		hg.mu.Lock()
+		q, err := url.ParseQuery(hg.demands[len(hg.demands)-1])
+		hg.mu.Unlock()
+		Expect(err).NotTo(HaveOccurred())
+		// The one-label set in the same org ranks first; the other org's
+		// is none of Hagane's business here.
+		Expect(q["scale_set"]).To(Equal([]string{DEFAULT + "/hrss"}))
+		Expect(q["peer"]).To(Equal([]string{DEFAULT + "/hrss-linux||linux"}))
+
+		// The peer itself names none: hrss ranks after it.
+		peers, err := reconciler().haganePeers(ctx, peer)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(peers).To(BeEmpty())
+
+		// A repository's scale set ranks before the org's, whatever its labels.
+		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+		s.Spec.Repository = "widgets"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: peer.Name, Namespace: DEFAULT}, peer)).To(Succeed())
+		peers, err = reconciler().haganePeers(ctx, peer)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(peers).To(Equal([]hagane.Peer{{Name: DEFAULT + "/hrss", Repository: "widgets",
+			Labels: []string{"ubuntu-latest", "linux"}}}))
 	})
 })

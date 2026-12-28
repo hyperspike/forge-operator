@@ -46,8 +46,12 @@ type HaganeRunnerScaleSetSpec struct {
 	// credentialsSecretRef is the key of a Secret, in the scale set's
 	// namespace, holding a Hagane token that may manage the org's (or the
 	// repository's) runners: a bot's token with the scope org:runners (or
-	// repo:runners). The operator reads it on each poll, so a rotated
-	// token is used at once. The runner pods never see it.
+	// repo:runners). The operator rotates it: at once when it finds a token
+	// it didn't make, then daily, each new token living 7 days, and writes
+	// the new one back to this key. Hagane revokes the old one. Nobody needs
+	// to rotate it, but the Secret must be one the operator may update, not
+	// one a GitOps tool or an external secret store keeps resetting. The
+	// runner pods never see it.
 	// +required
 	CredentialsSecretRef corev1.SecretKeySelector `json:"credentialsSecretRef"`
 
@@ -156,6 +160,20 @@ type HaganeRunnerScaleSetStatus struct {
 	// +optional
 	RunningJobs int64 `json:"runningJobs,omitempty"`
 
+	// cededJobs is the number of queued jobs these runners could take that
+	// another scale set fits more specifically, so that scale set runs them.
+	// +optional
+	CededJobs int64 `json:"cededJobs,omitempty"`
+
+	// credentialExpiresAt is when the token in credentialsSecretRef
+	// expires. The operator rotates it well before then.
+	// +optional
+	CredentialExpiresAt *metav1.Time `json:"credentialExpiresAt,omitempty"`
+
+	// credentialRotatedAt is when the operator last rotated the token.
+	// +optional
+	CredentialRotatedAt *metav1.Time `json:"credentialRotatedAt,omitempty"`
+
 	// activeRunners is the number of the scale set's runner pods running a
 	// job.
 	// +optional
@@ -170,6 +188,9 @@ type HaganeRunnerScaleSetStatus struct {
 	// operator follows Hagane's demand, and False, with a reason, when it
 	// can't read its credentials or Hagane refuses it, or when runner pods
 	// didn't start within idleTimeoutMinutes (RunnerPodsNotStarting).
+	// "CredentialRotated" is True while the token is rotated on time, and
+	// False (RotationFailing, Superseded or NotRotatable) when it can't be,
+	// days before it expires.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -189,6 +210,7 @@ type HaganeRunnerScaleSetStatus struct {
 // +kubebuilder:printcolumn:name="Queued",type="integer",JSONPath=".status.queuedJobs"
 // +kubebuilder:printcolumn:name="Active",type="integer",JSONPath=".status.activeRunners"
 // +kubebuilder:printcolumn:name="Idle",type="integer",JSONPath=".status.idleRunners"
+// +kubebuilder:printcolumn:name="Token Expires",type="date",priority=1,JSONPath=".status.credentialExpiresAt"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 type HaganeRunnerScaleSet struct {
 	metav1.TypeMeta `json:",inline"`

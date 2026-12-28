@@ -36,6 +36,10 @@ spec:
     - jsonPath: .status.idleRunners
       name: Idle
       type: integer
+    - jsonPath: .status.credentialExpiresAt
+      name: Token Expires
+      priority: 1
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -108,8 +112,12 @@ spec:
                   credentialsSecretRef is the key of a Secret, in the scale set's
                   namespace, holding a Hagane token that may manage the org's (or the
                   repository's) runners: a bot's token with the scope org:runners (or
-                  repo:runners). The operator reads it on each poll, so a rotated
-                  token is used at once. The runner pods never see it.
+                  repo:runners). The operator rotates it: at once when it finds a token
+                  it didn't make, then daily, each new token living 7 days, and writes
+                  the new one back to this key. Hagane revokes the old one. Nobody needs
+                  to rotate it, but the Secret must be one the operator may update, not
+                  one a GitOps tool or an external secret store keeps resetting. The
+                  runner pods never see it.
                 properties:
                   key:
                     description: The key of the secret to select from.  Must be a
@@ -9036,12 +9044,21 @@ spec:
                   job.
                 format: int32
                 type: integer
+              cededJobs:
+                description: |-
+                  cededJobs is the number of queued jobs these runners could take that
+                  another scale set fits more specifically, so that scale set runs them.
+                format: int64
+                type: integer
               conditions:
                 description: |-
                   conditions report the scale set's state. "Ready" is True while the
                   operator follows Hagane's demand, and False, with a reason, when it
                   can't read its credentials or Hagane refuses it, or when runner pods
                   didn't start within idleTimeoutMinutes (RunnerPodsNotStarting).
+                  "CredentialRotated" is True while the token is rotated on time, and
+                  False (RotationFailing, Superseded or NotRotatable) when it can't be,
+                  days before it expires.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -9100,6 +9117,17 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              credentialExpiresAt:
+                description: |-
+                  credentialExpiresAt is when the token in credentialsSecretRef
+                  expires. The operator rotates it well before then.
+                format: date-time
+                type: string
+              credentialRotatedAt:
+                description: credentialRotatedAt is when the operator last rotated
+                  the token.
+                format: date-time
+                type: string
               heldJobs:
                 description: |-
                   heldJobs is the number of queued jobs these runners could take but

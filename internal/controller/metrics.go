@@ -54,8 +54,28 @@ var (
 	}, []string{labelNamespace, labelName})
 )
 
+// A HaganeRunnerScaleSet's token, which the operator rotates daily.
+var (
+	haganeCredentialExpiry = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "forge_operator_hagane_credential_expiry_timestamp_seconds",
+		Help: "When the Hagane token a HaganeRunnerScaleSet uses expires. Tokens rotate daily and live 7 days.",
+	}, []string{labelNamespace, labelName})
+
+	haganeCredentialRotationFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "forge_operator_hagane_credential_rotation_failures_total",
+		Help: "Failed rotations of the Hagane token a HaganeRunnerScaleSet uses.",
+	}, []string{labelNamespace, labelName})
+)
+
 func init() {
-	ctrlmetrics.Registry.MustRegister(objectKeyCreated, objectKeyRotationFailures)
+	ctrlmetrics.Registry.MustRegister(objectKeyCreated, objectKeyRotationFailures, haganeCredentialExpiry,
+		haganeCredentialRotationFailures)
+}
+
+// forgetHaganeScaleSetMetrics drops the series of a deleted scale set.
+func forgetHaganeScaleSetMetrics(namespace, name string) {
+	haganeCredentialExpiry.DeleteLabelValues(namespace, name)
+	haganeCredentialRotationFailures.DeleteLabelValues(namespace, name)
 }
 
 // observeObjectKey records when the Forge's access key was made, or forgets

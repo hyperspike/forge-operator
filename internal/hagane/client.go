@@ -141,6 +141,9 @@ type Demand struct {
 	Queued  int64 `json:"queued"`
 	Held    int64 `json:"held"`
 	Running int64 `json:"running"`
+	// Ceded jobs the labels fit, but that a peer fits more specifically,
+	// so they are counted for it.
+	Ceded   int64 `json:"ceded"`
 	Runners struct {
 		Active    int64 `json:"active"`
 		Idle      int64 `json:"idle"`
@@ -149,14 +152,38 @@ type Demand struct {
 	} `json:"runners"`
 }
 
+// Peer is another scale set whose runners may fit the same jobs, so that
+// Hagane counts each job for one scale set only.
+type Peer struct {
+	// Name identifies it, such as namespace/name; ties between equally
+	// specific scale sets go to the lowest name.
+	Name string
+	// Repository, when its runners are a repository's own.
+	Repository string
+	// Labels are its labels' names.
+	Labels []string
+}
+
+func (p Peer) String() string {
+	return p.Name + "|" + p.Repository + "|" + strings.Join(p.Labels, ",")
+}
+
 // Demand reads the scope's demand for runners of class carrying labels.
-func (c *Client) Demand(ctx context.Context, s Scope, class string, labels []string) (Demand, error) {
+// With peers, it is the demand for scale set name: the jobs a peer fits
+// more specifically are counted for it instead (Ceded).
+func (c *Client) Demand(ctx context.Context, s Scope, class string, labels []string, name string, peers []Peer) (Demand, error) {
 	q := url.Values{}
 	if class != "" {
 		q.Set("class", class)
 	}
 	for _, l := range labels {
 		q.Add("label", l)
+	}
+	if len(peers) > 0 {
+		q.Set("scale_set", name)
+		for _, p := range peers {
+			q.Add("peer", p.String())
+		}
 	}
 	var d Demand
 	err := c.do(ctx, http.MethodGet, s.path()+"/demand?"+q.Encode(), nil, &d, http.StatusOK)
@@ -251,4 +278,63 @@ func (c *Client) DeleteRunner(ctx context.Context, s Scope, id int64) error {
 		return nil
 	}
 	return err
+}
+
+// RotatedToken is the scaler's new token, and when the one it replaces
+// stops working.
+type RotatedToken struct {
+	ID                string    `json:"id"`
+	Token             string    `json:"token"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	PreviousID        string    `json:"previous_id"`
+	PreviousExpiresAt time.Time `json:"previous_expires_at"`
+}
+
+// Rotate answers for RotateToken.
+var (
+	// ErrSuperseded: the token was rotated before, and its successor has
+	// been used; only the successor rotates.
+	ErrSuperseded = errors.New("hagane: the token was rotated, and its successor is in use")
+	// ErrNotRotatable: the token isn't a bot's, so it doesn't rotate itself.
+	ErrNotRotatable = errors.New("hagane: only a bot's token rotates itself")
+)
+
+// RotateToken swaps the client's token for a new one living expiresIn (0:
+// as long as the old one did), which it returns. The old one keeps working
+// for a short overlap, or until RevokePreviousToken. The client goes on
+// using the old token; use the new one with WithToken.
+func (c *Client) RotateToken(ctx context.Context, s Scope, expiresIn time.Duration) (RotatedToken, error) {
+	body := map[string]any{}
+	if expiresIn > 0 {
+		body["expires_in"] = int(expiresIn.Seconds())
+	}
+	var t RotatedToken
+	err := c.do(ctx, http.MethodPost, s.path()+"/scaler-token/rotate", body, &t, http.StatusCreated)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusConflict {
+		switch e.Code {
+		case "superseded":
+			return t, ErrSuperseded
+		case "not_rotatable":
+			return t, ErrNotRotatable
+		}
+	}
+	return t, err
+}
+
+// RevokePreviousToken revokes the token the client's own was rotated from.
+// One already gone is no error.
+func (c *Client) RevokePreviousToken(ctx context.Context, s Scope) error {
+	err := c.do(ctx, http.MethodDelete, s.path()+"/scaler-token/previous", nil, nil, http.StatusNoContent)
+	if IsStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
+}
+
+// WithToken is a copy of the client that authenticates with token.
+func (c *Client) WithToken(token string) *Client {
+	cp := *c
+	cp.token = token
+	return &cp
 }

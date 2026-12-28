@@ -94,6 +94,15 @@ A `Gitea` carries its `Forge`'s conditions, and one of its own:
 | `RunnerPodsNotStarting` | Runner pods didn't start within `idleTimeoutMinutes` and were replaced. |
 | `SyncFailed` | The last attempt failed; the message has the error. Retried with backoff. |
 
+`CredentialRotated` is about the scale set's Hagane token, which the operator rotates daily:
+
+| Reason | Meaning |
+|--------|---------|
+| `Rotated` (True) | The token is the operator's and is rotated on time; the message says when it expires. |
+| `RotationFailing` | Rotating failed (Hagane, or writing the Secret); retried every 5 minutes on the token it has. The message says when that expires. |
+| `Superseded` | Someone else rotated the token and uses the new one; put that token in the Secret. |
+| `NotRotatable` | The token isn't a bot's, so it can't rotate itself. |
+
 ## Org
 
 | Condition | Reason | Meaning |

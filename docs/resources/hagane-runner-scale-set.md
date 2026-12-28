@@ -54,8 +54,39 @@ runners and nothing else:
 kubectl -n ci create secret generic hagane-runners --from-literal=token="$TOKEN"
 ```
 
-The operator reads the Secret on every poll, so a rotated token is used at
-once. Hagane's bot tokens expire within 30 days, so rotate it before then.
+Nobody rotates it after that. The operator does:
+
+- When it finds a token it didn't make, such as the one you just put
+  there, it rotates it at once, so the token a person handled stops
+  working.
+- Then it rotates it every day. Each new token lives 7 days, or less if
+  the org's token policy says so.
+- Each rotation writes the new token back to the same key of the Secret,
+  then has Hagane revoke the old one. Hagane audits both
+  (`runner.scaler.token.rotated` and `.revoked`). If the operator stops
+  between the two, the old token expires within the hour anyway, and the
+  operator finishes the revocation when it starts again: the Secret's
+  `hyperspike.io/hagane-token-*` annotations record where it got to.
+
+The operator must be able to update the Secret. Don't let a GitOps tool or
+an external secret store reset it, or the operator's tokens are replaced
+by an old one.
+
+If a rotation fails, the scale set keeps working on the token it has and
+retries every 5 minutes. It shows the failure about 6 days before the token
+expires:
+
+- the `CredentialRotated` condition turns False, with the reason, the
+  error and when the token expires (`kubectl get hrss -o wide` shows the
+  expiry too);
+- a `CredentialRotationFailed` warning event;
+- `forge_operator_hagane_credential_rotation_failures_total` counts the
+  failures, and `forge_operator_hagane_credential_expiry_timestamp_seconds`
+  is the expiry. The alerts `HaganeCredentialRotationFailing` and
+  `HaganeCredentialExpiringSoon` (3 days left) fire on them.
+
+Only a bot's token rotates. A person's token gives `NotRotatable`.
+
 The runner pods never see this token.
 
 If Hagane's certificate isn't publicly trusted, `caSecretRef` names a key
@@ -83,8 +114,26 @@ A pod still Pending after `idleTimeoutMinutes` (unschedulable, or unable
 to pull its image) is replaced. `Ready` turns False with reason
 `RunnerPodsNotStarting` until a pod starts.
 
-Two scale sets whose labels both match a job each count it. Give each
-scale set labels of its own.
+### Scale sets whose labels overlap
+
+Two scale sets can fit the same job, such as one with `linux` and one with
+`linux` and `gpu` for a job that asks only for `linux`. The operator tells
+Hagane about every scale set it runs for the same Hagane, org and class, and
+Hagane counts each job for one of them only, the most specific:
+
+1. a repository's scale set before the org's;
+2. then the one with the fewest labels, so the `gpu` scale set doesn't
+   start a GPU pod for a job any runner could take;
+3. then the lowest `namespace/name`, for scale sets just as specific.
+
+A scale set that Hagane refuses, or whose token can't be read, is left out,
+so it doesn't hold on to jobs it can't run. `status.cededJobs` counts the
+jobs a scale set's labels fit that another one is counted for.
+
+The split decides only which scale set starts a pod. A runner still takes
+any job its labels fit, the oldest first. Scale sets run by another
+operator, or another cluster, aren't known, so their jobs are counted
+twice; give those labels of their own.
 
 ## The runner pods
 
@@ -117,9 +166,19 @@ it.
 ## Status
 
 `status.queuedJobs`, `heldJobs` and `runningJobs` are Hagane's demand for
-the labels as of the last poll. `activeRunners` and `idleRunners` count the
+the labels as of the last poll, with the jobs another scale set is counted
+for left out (`cededJobs`). `credentialExpiresAt` and `credentialRotatedAt`
+are the token's. `activeRunners` and `idleRunners` count the
 scale set's pods. `Ready` is False with reason:
 
 - `CredentialsUnavailable` when the token's Secret can't be read;
 - `HaganeRefused` when Hagane refuses the token (401, 403 or 404);
 - `RunnerPodsNotStarting` as above.
+
+`CredentialRotated` is True while the token rotates on time, and False
+with reason:
+
+- `RotationFailing` when Hagane, or writing the Secret, failed;
+- `Superseded` when someone else rotated the token and is using the new
+  one: put that token in the Secret;
+- `NotRotatable` when the token isn't a bot's.
