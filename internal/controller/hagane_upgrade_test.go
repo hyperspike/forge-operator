@@ -260,7 +260,7 @@ var _ = Describe("Hagane upgrades", func() {
 		get(cl, "hu-db")
 		cl.Status.ReadyInstances = 1
 		Expect(c.Status().Update(ctx, cl)).To(Succeed())
-		for _, name := range []string{"hu-gitdb", "hu-hagane-signals"} {
+		for _, name := range []string{"hu-hagane", "hu-gitdb", "hu-hagane-signals"} {
 			db := &cnpgv1.Database{}
 			get(db, name)
 			db.Status.Applied = new(true)
@@ -812,6 +812,17 @@ var _ = Describe("Hagane upgrades", func() {
 		Expect(dep.Spec.Template.Spec.Volumes).To(ContainElement(SatisfyAll(HaveField("Name", "licence"),
 			HaveField("Secret.SecretName", "hagane-licence"), HaveField("Secret.Items", HaveLen(1)))))
 		Expect(haganeInputSecrets(h)).To(ContainElement("hagane-licence"), "a new licence rolls the pods")
+	})
+
+	It("makes the enterprise without identity providers", func() {
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Enterprise = &hyperv1.HaganeEnterpriseSpec{Slug: testOrgName} })
+		reconcileOnce()
+		ent := oneJob("hu-enterprise-")
+		Expect(ent.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"enterprise", "create", testOrgName}))
+		finishJob(ent.Name, true)
+		reconcileOnce()
+		Expect(h.Status.Enterprise).To(Equal(testOrgName))
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionIdentityProvidersReady)).To(BeNil())
 	})
 
 	It("makes the enterprise, adds its identity providers once, sets them as the spec changes, and disables the gone", func() {

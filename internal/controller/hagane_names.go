@@ -51,6 +51,7 @@ const (
 	haganeOwnerRole       = "hagane_owner"
 	haganeAppRole         = "hagane_app"
 	gitdbMigratorRole     = "gitdb_migrator"
+	gitdbOwnerRole        = "gitdb_owner"
 )
 
 // haganeLabels are the labels of a Hagane's objects of component.

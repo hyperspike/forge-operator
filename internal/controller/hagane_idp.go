@@ -203,6 +203,12 @@ func (o *idpOutcome) step(slug string, done bool, msg string) bool {
 func (r *HaganeReconciler) reconcileIdentityProviders(ctx context.Context, h *hyperv1.Hagane) error {
 	want := h.Spec.IdentityProviders
 	if len(want) == 0 && len(h.Status.IdentityProviders) == 0 {
+		// An enterprise needs no providers.
+		if h.Spec.Enterprise != nil {
+			if ok, err := r.reconcileEnterprise(ctx, h); err != nil || !ok {
+				return err
+			}
+		}
 		meta.RemoveStatusCondition(&h.Status.Conditions, conditionIdentityProvidersReady)
 		return nil
 	}

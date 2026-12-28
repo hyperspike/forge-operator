@@ -205,6 +205,10 @@ var _ = Describe("Hagane install", func() {
 			"hostssl gitdb gitdb_migrator,gitdb_router,gitdb_reconciler,gitdb_operator,+gitdb_node all cert"))
 		Expect(cl.Spec.Bootstrap.InitDB.Owner).To(Equal(haganeOwnerRole))
 		Expect(cl.Spec.Bootstrap.InitDB.PostInitSQL).To(ContainElement("GRANT pg_read_all_stats TO gitdb_reconciler"))
+		Expect(cl.Spec.Bootstrap.InitDB.PostInitSQL).To(ContainElement("CREATE ROLE gitdb_owner NOLOGIN"))
+		Expect(cl.Spec.Bootstrap.InitDB.PostInitTemplateSQL).To(ConsistOf(
+			"GRANT EXECUTE ON FUNCTION pg_create_restore_point(text) TO hagane_owner, gitdb_owner"),
+			"gitdb's restore points are cut by gitdb_owner's function, in a database copied from template1")
 
 		gitdbDB := &cnpgv1.Database{}
 		get(gitdbDB, "hg-gitdb")

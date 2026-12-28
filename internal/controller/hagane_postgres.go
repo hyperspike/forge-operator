@@ -69,16 +69,23 @@ var haganePreload = []string{"graph", "pg_stat_statements", "pg_stat_kcache", "p
 const gitdbCertLogins = gitdbMigratorRole + ",gitdb_router,gitdb_reconciler,gitdb_operator,+gitdb_node"
 
 // haganePostInitSQL runs once, as the superuser, when the cluster is made.
-// gitdb's migrations make its roles, but two need what only the superuser
-// can give: the migrator BYPASSRLS, and the reconciler pg_read_all_stats
-// for its standby-lag metrics. Hagane's migrator (the database owner) needs
-// CREATEROLE for hagane_app, and both migrators may cut restore points for
-// backups.
+// gitdb's migrations make its roles, but three need what only the superuser
+// can give: the migrator BYPASSRLS, the reconciler pg_read_all_stats for
+// its standby-lag metrics, and gitdb_owner, whose function cuts gitdb's
+// restore points (gitdb's migration 0045), EXECUTE on
+// pg_create_restore_point. That grant is made in template1, before gitdb's
+// database is copied from it, so gitdb_owner is made here, as gitdb's
+// migration would. Hagane's migrator (the database owner) needs CREATEROLE
+// for hagane_app, and cuts Hagane's own restore points.
 func haganePostInitSQL() (cluster, template, app []string) {
-	restorePoint := "GRANT EXECUTE ON FUNCTION pg_create_restore_point(text) TO " + haganeOwnerRole + ", " + gitdbMigratorRole
+	restorePoint := "GRANT EXECUTE ON FUNCTION pg_create_restore_point(text) TO " + haganeOwnerRole + ", " + gitdbOwnerRole
 	cluster = []string{
 		"CREATE ROLE " + gitdbMigratorRole + " LOGIN BYPASSRLS CREATEROLE",
 		"CREATE ROLE gitdb_reconciler LOGIN",
+		"CREATE ROLE " + gitdbOwnerRole + " NOLOGIN",
+		// gitdb's first migration grants it to the migrator, which only
+		// one that has ADMIN on it may do.
+		"GRANT " + gitdbOwnerRole + " TO " + gitdbMigratorRole + " WITH ADMIN OPTION",
 		"GRANT pg_read_all_stats TO gitdb_reconciler",
 		"ALTER ROLE " + haganeOwnerRole + " CREATEROLE",
 	}
