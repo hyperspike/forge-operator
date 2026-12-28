@@ -23,6 +23,7 @@ in them, and Woodpecker CI servers and agents for them.
 - [Forge](#forge)
 - [ForgeAgent](#forgeagent)
 - [Gitea](#gitea)
+- [Hagane](#hagane)
 - [MigrateRepo](#migraterepo)
 - [OAuthApp](#oauthapp)
 - [Org](#org)
@@ -987,6 +988,7 @@ is reported in the GatewayReady condition.
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1154,6 +1156,195 @@ _Appears in:_
 | `whenDeleted` _[VolumeDeletePolicy](#volumedeletepolicy)_ | whenDeleted says what happens to the Gitea data volume, which holds the<br />repositories, when the Gitea is deleted. Retain (the default) keeps the<br />PersistentVolumeClaim, data-<name>-0, for you to delete or reuse: a<br />Gitea of the same name in the namespace picks it up again. Delete<br />deletes it with the instance. The database's volumes go with the<br />database either way. |  | Enum: [Retain Delete] <br />Optional: \{\} <br /> |
 
 
+#### Hagane
+
+
+
+Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and Valkey.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `hyperspike.io/v1` | | |
+| `kind` _string_ | `Hagane` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[HaganeSpec](#haganespec)_ | spec is the desired state of the install. |  | Required: \{\} <br /> |
+| `status` _[HaganeStatus](#haganestatus)_ | status is the observed state of the install. |  | Optional: \{\} <br /> |
+
+
+#### HaganeBaoSpec
+
+
+
+HaganeBaoSpec is the OpenBao Hagane seals with.
+
+
+
+_Appears in:_
+- [HaganeSecretsSpec](#haganesecretsspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `address` _string_ | address of OpenBao, such as https://bao.vault.svc:8200. Its<br />certificate must chain to the system roots. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
+| `tokenSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecret is the key of a Secret holding Hagane's OpenBao token.<br />Hagane reads it at each use, so a renewed token needs no restart. |  | Required: \{\} <br /> |
+| `transitMount` _string_ | transitMount is the Transit engine's mount. Defaults to transit. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `transitKey` _string_ | transitKey is the Transit key that seals secrets. Defaults to<br />hagane-secrets. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+
+
+#### HaganeBlobsSpec
+
+
+
+HaganeBlobsSpec is an existing bucket Hagane keeps its blobs in.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `url` _string_ | url of the bucket and prefix, s3://bucket/prefix. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^s3://[^/]+` <br />Required: \{\} <br /> |
+| `endpoint` _string_ | endpoint of an S3-compatible store, when not AWS. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
+| `pathStyle` _boolean_ | pathStyle addresses the bucket in the path, as MinIO and Ceph need. |  | Optional: \{\} <br /> |
+| `credentialsSecret` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | credentialsSecret holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY<br />(and AWS_REGION if needed), given to Hagane as they are. Unset,<br />Hagane uses the AWS credential chain, such as IRSA. |  | Optional: \{\} <br /> |
+
+
+#### HaganeGitdbSpec
+
+
+
+HaganeGitdbSpec is the gitdb of a Hagane.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `version` _string_ | version is the gitdb release, the tag of each gitdb image. |  | MaxLength: 128 <br />MinLength: 1 <br />Pattern: `^[0-9A-Za-z][0-9A-Za-z.+_-]*$` <br />Required: \{\} <br /> |
+| `registry` _string_ | registry the gitdb images are pulled from, as<br /><registry>/gitdb-<component>:<version>. Defaults to<br />ghcr.io/hyperspike. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of gitdb nodes, each with its own volume.<br />Defaults to 3; 1 runs gitdb on one node, without replicas. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `routers` _integer_ | routers is the number of gitdb routers. Defaults to 2. |  | Maximum: 32 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage of each node. |  | Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node. |  | Optional: \{\} <br /> |
+
+
+#### HaganePostgresSpec
+
+
+
+HaganePostgresSpec is the CloudNativePG Cluster of a Hagane.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `instances` _integer_ | instances is the number of Postgres instances: a primary and<br />instances-1 replicas. Defaults to 1. |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for each Postgres instance. |  | Optional: \{\} <br /> |
+| `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api)_ | size of each instance's volume. Defaults to 10Gi. CloudNativePG grows<br />the volumes when it grows and the StorageClass allows it. |  | Optional: \{\} <br /> |
+| `storageClassName` _string_ | storageClassName of the instances' volumes. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the Postgres image the instances run. Defaults to Hagane's<br />own, ghcr.io/hyperspike/hagane-postgres:18: CloudNativePG's standard<br />image with pgGraph and the statement extensions Hagane uses. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+
+
+#### HaganeSecretsSpec
+
+
+
+HaganeSecretsSpec is where Hagane seals its secrets.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `bao` _[HaganeBaoSpec](#haganebaospec)_ | bao is an OpenBao (or Vault) whose Transit engine seals Hagane's<br />secrets and keeps its signing keys. Unset, the operator makes a key<br />file, <name>-secrets-key, which is for development only: the<br />SecretsReady condition is False with reason DevelopmentKey. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpec
+
+
+
+HaganeSpec is the desired state of a Hagane install: Hagane, the gitdb
+it keeps its repositories in, their Postgres cluster and Valkey.
+
+
+
+_Appears in:_
+- [Hagane](#hagane)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `version` _string_ | version is the Hagane release to run, such as 0.42.0. It picks the<br />image ghcr.io/hyperspike/hagane:<version>. Changing it upgrades the<br />install. |  | MaxLength: 128 <br />MinLength: 1 <br />Pattern: `^[0-9A-Za-z][0-9A-Za-z.+_-]*$` <br />Optional: \{\} <br /> |
+| `image` _string_ | image of Hagane, in place of the one version picks. Every Hagane<br />process and command runs from it. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core) array_ | imagePullSecrets for Hagane's and gitdb's images. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas of the API (hagane serve). Defaults to 1. More than one<br />needs blobs. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `ingress` _[IngressSpec](#ingressspec)_ | ingress exposes Hagane through an Ingress for ingress.host, which is<br />Hagane's external address (HAGANE_BASE_URL, https://<host>) and the<br />issuer gitdb trusts for users' git tokens. |  | Optional: \{\} <br /> |
+| `gateway` _[GatewaySpec](#gatewayspec)_ | gateway exposes Hagane through an HTTPRoute for gateway.host, in<br />place of ingress. |  | Optional: \{\} <br /> |
+| `certIssuer` _string_ | certIssuer, when set, signs the install's internal CA, which then is<br />an intermediate of it. Unset, the internal CA is self-signed. The<br />internal CA signs gitdb's mutual TLS, the gitdb router's API<br />certificate and Hagane's authz listener. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `certIssuerType` _string_ | certIssuerType is ClusterIssuer or Issuer, the kind of certIssuer.<br />Defaults to ClusterIssuer. |  | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
+| `postgres` _[HaganePostgresSpec](#haganepostgresspec)_ | postgres is the CloudNativePG Cluster <name>-db that holds Hagane's<br />databases (hagane, hagane_signals) and gitdb's. |  | Optional: \{\} <br /> |
+| `gitdb` _[HaganeGitdbSpec](#haganegitdbspec)_ | gitdb is the git storage Hagane keeps its repositories in: a NodeSet<br />that a gitdb-operator of this install runs, and gitdb's routers and<br />reconcilers. |  | Required: \{\} <br /> |
+| `secrets` _[HaganeSecretsSpec](#haganesecretsspec)_ | secrets is where Hagane seals secrets (Actions secrets, tokens it<br />keeps, signing keys). |  | Optional: \{\} <br /> |
+| `blobs` _[HaganeBlobsSpec](#haganeblobsspec)_ | blobs is the object store for attachments, LFS, releases, packages<br />and Actions artifacts. Unset, they are kept on a volume of<br />storage.size, which only one replica can use. |  | Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is the volume for blobs when blobs is unset. |  | Optional: \{\} <br /> |
+| `licence` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | licence is a Secret with Hagane's licence in its key "licence".<br />Hagane installs it at start and checks it hourly. Unset, Hagane runs<br />its trial. |  | Optional: \{\} <br /> |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | env adds environment variables to Hagane's pods, such as<br />HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator<br />sets keeps the operator's value. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each Hagane pod. |  | Optional: \{\} <br /> |
+| `nodeSelector` _object (keys:string, values:string)_ | nodeSelector for Hagane's pods. |  | Optional: \{\} <br /> |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | tolerations for Hagane's pods. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity of Hagane's pods. |  | Optional: \{\} <br /> |
+| `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to Hagane's pods. |  | Optional: \{\} <br /> |
+
+
+#### HaganeStatus
+
+
+
+HaganeStatus is the observed state of a Hagane.
+
+
+
+_Appears in:_
+- [Hagane](#hagane)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the generation the status describes. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions: "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part, and<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao. |  | Optional: \{\} <br /> |
+| `version` _string_ | version is the Hagane release running. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
+| `gitdbVersion` _string_ | gitdbVersion is the gitdb release its nodes run. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+
+
+#### HaganeStorageSpec
+
+
+
+HaganeStorageSpec is a volume's size and class.
+
+
+
+_Appears in:_
+- [HaganeGitdbSpec](#haganegitdbspec)
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api)_ | size of the volume. Defaults to 10Gi. |  | Optional: \{\} <br /> |
+| `storageClassName` _string_ | storageClassName of the volume. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
 #### IndexerSpec
 
 
@@ -1185,6 +1376,7 @@ _Appears in:_
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |

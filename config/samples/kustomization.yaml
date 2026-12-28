@@ -11,4 +11,5 @@ resources:
 - v1_forgeagent.yaml
 - v1_backup.yaml
 - woodpecker.yaml
+- hagane.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

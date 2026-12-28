@@ -42,6 +42,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Forge{}, &ForgeList{},
 		&ForgeAgent{}, &ForgeAgentList{},
 		&Gitea{}, &GiteaList{},
+		&Hagane{}, &HaganeList{},
 		&Auth{}, &AuthList{},
 		&Backup{}, &BackupList{},
 		&MigrateRepo{}, &MigrateRepoList{},

@@ -1,0 +1,78 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	hyperv1 "hyperspike.io/forge-operator/api/v1"
+)
+
+func haganeSample(name string) *hyperv1.Hagane {
+	return &hyperv1.Hagane{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: DEFAULT},
+		Spec: hyperv1.HaganeSpec{
+			Version: "0.42.0",
+			Ingress: &hyperv1.IngressSpec{Host: "git.example.com",
+				Certificate: &hyperv1.CertificateIssuerSpec{Issuer: "letsencrypt"}},
+			Gitdb: hyperv1.HaganeGitdbSpec{Version: "0.46.0"},
+		},
+	}
+}
+
+var _ = Describe("Hagane validation", func() {
+	ctx := context.Background()
+	create := func(mutate func(*hyperv1.Hagane)) error {
+		h := haganeSample("hagane-cel")
+		mutate(h)
+		err := k8sClient.Create(ctx, h)
+		if err == nil {
+			Expect(k8sClient.Delete(ctx, h)).To(Succeed())
+		}
+		return err
+	}
+
+	It("takes the sample", func() {
+		Expect(create(func(*hyperv1.Hagane) {})).To(Succeed())
+	})
+	It("needs exactly one of ingress and gateway", func() {
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Ingress = nil })).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Gateway = &hyperv1.GatewaySpec{Host: "git.example.com",
+				ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}
+		})).NotTo(Succeed())
+	})
+	It("needs a version or an image", func() {
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Version = "" })).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Version = ""
+			h.Spec.Image = "registry.example.com/hagane:dev"
+		})).To(Succeed())
+	})
+	It("needs blobs for more than one replica", func() {
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Replicas = new(int32(2)) })).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Replicas = new(int32(2))
+			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://bucket/hagane"}
+		})).To(Succeed())
+	})
+})

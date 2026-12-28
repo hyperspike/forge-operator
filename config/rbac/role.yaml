@@ -86,7 +86,9 @@ rules:
   - forgeagents.hyperspike.io
   - forges.hyperspike.io
   - gitea.hyperspike.io
+  - haganes.hyperspike.io
   - migraterepoes.hyperspike.io
+  - nodesets.gitdb.hyperspike.io
   - oauthapps.hyperspike.io
   - orgs.hyperspike.io
   - repoes.hyperspike.io

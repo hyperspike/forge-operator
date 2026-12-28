@@ -1,0 +1,361 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// HaganeSpec is the desired state of a Hagane install: Hagane, the gitdb
+// it keeps its repositories in, their Postgres cluster and Valkey.
+// +kubebuilder:validation:XValidation:rule="has(self.ingress) != has(self.gateway)",message="set exactly one of ingress and gateway"
+// +kubebuilder:validation:XValidation:rule="!has(self.ingress) || (has(self.ingress.host) && size(self.ingress.host) > 0)",message="ingress needs a host"
+// +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
+// +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.replicas) || self.replicas <= 1",message="more than one replica needs blobs: an object store they share"
+type HaganeSpec struct {
+	// version is the Hagane release to run, such as 0.42.0. It picks the
+	// image ghcr.io/hyperspike/hagane:<version>. Changing it upgrades the
+	// install.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[0-9A-Za-z][0-9A-Za-z.+_-]*$`
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// image of Hagane, in place of the one version picks. Every Hagane
+	// process and command runs from it.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// imagePullSecrets for Hagane's and gitdb's images.
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	// +optional
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// replicas of the API (hagane serve). Defaults to 1. More than one
+	// needs blobs.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// ingress exposes Hagane through an Ingress for ingress.host, which is
+	// Hagane's external address (HAGANE_BASE_URL, https://<host>) and the
+	// issuer gitdb trusts for users' git tokens.
+	// +optional
+	Ingress *IngressSpec `json:"ingress,omitempty"`
+
+	// gateway exposes Hagane through an HTTPRoute for gateway.host, in
+	// place of ingress.
+	// +optional
+	Gateway *GatewaySpec `json:"gateway,omitempty"`
+
+	// certIssuer, when set, signs the install's internal CA, which then is
+	// an intermediate of it. Unset, the internal CA is self-signed. The
+	// internal CA signs gitdb's mutual TLS, the gitdb router's API
+	// certificate and Hagane's authz listener.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	CertIssuer string `json:"certIssuer,omitempty"`
+
+	// certIssuerType is ClusterIssuer or Issuer, the kind of certIssuer.
+	// Defaults to ClusterIssuer.
+	// +kubebuilder:validation:Enum=ClusterIssuer;Issuer
+	// +optional
+	CertIssuerType string `json:"certIssuerType,omitempty"`
+
+	// postgres is the CloudNativePG Cluster <name>-db that holds Hagane's
+	// databases (hagane, hagane_signals) and gitdb's.
+	// +optional
+	Postgres HaganePostgresSpec `json:"postgres,omitempty"`
+
+	// gitdb is the git storage Hagane keeps its repositories in: a NodeSet
+	// that a gitdb-operator of this install runs, and gitdb's routers and
+	// reconcilers.
+	// +required
+	Gitdb HaganeGitdbSpec `json:"gitdb"`
+
+	// secrets is where Hagane seals secrets (Actions secrets, tokens it
+	// keeps, signing keys).
+	// +optional
+	Secrets HaganeSecretsSpec `json:"secrets,omitempty"`
+
+	// blobs is the object store for attachments, LFS, releases, packages
+	// and Actions artifacts. Unset, they are kept on a volume of
+	// storage.size, which only one replica can use.
+	// +optional
+	Blobs *HaganeBlobsSpec `json:"blobs,omitempty"`
+
+	// storage is the volume for blobs when blobs is unset.
+	// +optional
+	Storage *HaganeStorageSpec `json:"storage,omitempty"`
+
+	// licence is a Secret with Hagane's licence in its key "licence".
+	// Hagane installs it at start and checks it hourly. Unset, Hagane runs
+	// its trial.
+	// +optional
+	Licence *corev1.LocalObjectReference `json:"licence,omitempty"`
+
+	// env adds environment variables to Hagane's pods, such as
+	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
+	// sets keeps the operator's value.
+	// +kubebuilder:validation:MaxItems=128
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// resources of each Hagane pod.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// nodeSelector for Hagane's pods.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// tolerations for Hagane's pods.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// affinity of Hagane's pods.
+	// +optional
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+
+	// podAnnotations are added to Hagane's pods.
+	// +optional
+	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
+}
+
+// HaganePostgresSpec is the CloudNativePG Cluster of a Hagane.
+type HaganePostgresSpec struct {
+	// instances is the number of Postgres instances: a primary and
+	// instances-1 replicas. Defaults to 1.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=9
+	// +optional
+	Instances int32 `json:"instances,omitempty"`
+
+	// resources for each Postgres instance.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// size of each instance's volume. Defaults to 10Gi. CloudNativePG grows
+	// the volumes when it grows and the StorageClass allows it.
+	// +optional
+	Size *resource.Quantity `json:"size,omitempty"`
+
+	// storageClassName of the instances' volumes.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+
+	// image is the Postgres image the instances run. Defaults to Hagane's
+	// own, ghcr.io/hyperspike/hagane-postgres:18: CloudNativePG's standard
+	// image with pgGraph and the statement extensions Hagane uses.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Image string `json:"image,omitempty"`
+}
+
+// HaganeGitdbSpec is the gitdb of a Hagane.
+type HaganeGitdbSpec struct {
+	// version is the gitdb release, the tag of each gitdb image.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[0-9A-Za-z][0-9A-Za-z.+_-]*$`
+	// +required
+	Version string `json:"version"`
+
+	// registry the gitdb images are pulled from, as
+	// <registry>/gitdb-<component>:<version>. Defaults to
+	// ghcr.io/hyperspike.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Registry string `json:"registry,omitempty"`
+
+	// replicas is the number of gitdb nodes, each with its own volume.
+	// Defaults to 3; 1 runs gitdb on one node, without replicas.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// routers is the number of gitdb routers. Defaults to 2.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=32
+	// +optional
+	Routers int32 `json:"routers,omitempty"`
+
+	// storage of each node.
+	// +optional
+	Storage HaganeStorageSpec `json:"storage,omitempty"`
+
+	// resources of each node.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// HaganeStorageSpec is a volume's size and class.
+type HaganeStorageSpec struct {
+	// size of the volume. Defaults to 10Gi.
+	// +optional
+	Size *resource.Quantity `json:"size,omitempty"`
+
+	// storageClassName of the volume.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+}
+
+// HaganeSecretsSpec is where Hagane seals its secrets.
+type HaganeSecretsSpec struct {
+	// bao is an OpenBao (or Vault) whose Transit engine seals Hagane's
+	// secrets and keeps its signing keys. Unset, the operator makes a key
+	// file, <name>-secrets-key, which is for development only: the
+	// SecretsReady condition is False with reason DevelopmentKey.
+	// +optional
+	Bao *HaganeBaoSpec `json:"bao,omitempty"`
+}
+
+// HaganeBaoSpec is the OpenBao Hagane seals with.
+type HaganeBaoSpec struct {
+	// address of OpenBao, such as https://bao.vault.svc:8200. Its
+	// certificate must chain to the system roots.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://`
+	// +required
+	Address string `json:"address"`
+
+	// tokenSecret is the key of a Secret holding Hagane's OpenBao token.
+	// Hagane reads it at each use, so a renewed token needs no restart.
+	// +required
+	TokenSecret corev1.SecretKeySelector `json:"tokenSecret"`
+
+	// transitMount is the Transit engine's mount. Defaults to transit.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	TransitMount string `json:"transitMount,omitempty"`
+
+	// transitKey is the Transit key that seals secrets. Defaults to
+	// hagane-secrets.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	TransitKey string `json:"transitKey,omitempty"`
+}
+
+// HaganeBlobsSpec is an existing bucket Hagane keeps its blobs in.
+type HaganeBlobsSpec struct {
+	// url of the bucket and prefix, s3://bucket/prefix.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^s3://[^/]+`
+	// +required
+	URL string `json:"url"`
+
+	// endpoint of an S3-compatible store, when not AWS.
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// pathStyle addresses the bucket in the path, as MinIO and Ceph need.
+	// +optional
+	PathStyle bool `json:"pathStyle,omitempty"`
+
+	// credentialsSecret holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+	// (and AWS_REGION if needed), given to Hagane as they are. Unset,
+	// Hagane uses the AWS credential chain, such as IRSA.
+	// +optional
+	CredentialsSecret *corev1.LocalObjectReference `json:"credentialsSecret,omitempty"`
+}
+
+// HaganeStatus is the observed state of a Hagane.
+type HaganeStatus struct {
+	// observedGeneration is the generation the status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// conditions: "Ready" is True once every part is up and Hagane's API
+	// is available. "DatabaseReady", "CacheReady", "GitdbReady",
+	// "Migrated" and "InstanceReady" follow each part, and
+	// "SecretsReady" is False with reason DevelopmentKey without
+	// secrets.bao.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// version is the Hagane release running.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// image is the Hagane image running.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// url is Hagane's external address.
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	URL string `json:"url,omitempty"`
+
+	// gitdbVersion is the gitdb release its nodes run.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	GitdbVersion string `json:"gitdbVersion,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+
+// Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and Valkey.
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Version",type="string",JSONPath=".status.version"
+// +kubebuilder:printcolumn:name="URL",type="string",JSONPath=".status.url"
+// +kubebuilder:printcolumn:name="Reason",type="string",priority=1,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+type Hagane struct {
+	metav1.TypeMeta `json:",inline"`
+	// metadata is the standard object metadata.
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// spec is the desired state of the install.
+	// +required
+	Spec HaganeSpec `json:"spec"`
+	// status is the observed state of the install.
+	// +optional
+	Status HaganeStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// HaganeList is a list of Hagane installs.
+type HaganeList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	// items is the list of Hagane installs.
+	// +required
+	Items []Hagane `json:"items"`
+}

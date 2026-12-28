@@ -1,0 +1,19 @@
+# A Hagane forge on git.example.com: one API replica with its blobs on a
+# volume, three gitdb nodes, and a development key for its secrets (set
+# secrets.bao in production). Needs CloudNativePG, the Valkey operator and
+# cert-manager.
+apiVersion: hyperspike.io/v1
+kind: Hagane
+metadata:
+  name: hagane
+spec:
+  version: "0.42.0"
+  ingress:
+    host: git.example.com
+    certificate:
+      issuer: letsencrypt
+  gitdb:
+    version: "0.46.0"
+    replicas: 3
+    storage:
+      size: 100Gi

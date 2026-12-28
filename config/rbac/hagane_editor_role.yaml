@@ -1,0 +1,27 @@
+# permissions for end users to edit haganes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: forge-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: hagane-editor-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes/status
+  verbs:
+  - get

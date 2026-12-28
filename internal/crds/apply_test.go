@@ -79,6 +79,11 @@ func TestRBACCoversEmbeddedCRDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	others, err := ThirdParty()
+	if err != nil {
+		t.Fatal(err)
+	}
+	crds = append(crds, others...)
 	want := make([]string, 0, len(crds))
 	for _, crd := range crds {
 		want = append(want, crd.Name)

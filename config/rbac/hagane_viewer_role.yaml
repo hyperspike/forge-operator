@@ -1,0 +1,23 @@
+# permissions for end users to view haganes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: forge-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: hagane-viewer-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes/status
+  verbs:
+  - get
