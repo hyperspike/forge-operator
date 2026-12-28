@@ -472,6 +472,17 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's pods to "+u.To)
 			return ctrl.Result{}, nil
 		}
+		// Then the search nodes, which are the API when they run.
+		if haganeSearchOn(h) {
+			sts := &appsv1.StatefulSet{}
+			if err := r.Get(ctx, client.ObjectKey{Name: haganeSearch(h), Namespace: h.Namespace}, sts); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+			if !searchRolledOut(sts, u.To) {
+				r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "rolling Hagane's search nodes to "+u.To)
+				return ctrl.Result{}, nil
+			}
+		}
 		if !u.MaintenanceOn {
 			r.upgraded(ctx, h, u)
 			return ctrl.Result{}, nil

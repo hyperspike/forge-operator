@@ -28,6 +28,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || (has(self.ingress.host) && size(self.ingress.host) > 0)",message="ingress needs a host"
 // +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.replicas) || self.replicas <= 1",message="more than one replica needs blobs: an object store they share"
+// +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.search) || (has(self.search.nodes) && self.search.nodes <= 1)",message="more than one search node (three unless set) needs blobs: an object store they share"
 type HaganeSpec struct {
 	// version is the Hagane release to run, such as 0.42.0. It picks the
 	// image ghcr.io/hyperspike/hagane:<version>. Changing it upgrades the
@@ -145,12 +146,41 @@ type HaganeSpec struct {
 	// +optional
 	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
 
+	// search runs Hagane's distributed issue index: the API runs as a
+	// StatefulSet of search nodes, each holding some of the index's shards
+	// on a volume of its own, in place of the Deployment, and replicas is
+	// not used. Unset, Postgres answers issue searches.
+	// +optional
+	Search *HaganeSearchSpec `json:"search,omitempty"`
+
+
 	// upgrade says how a change of version or image is carried out. Each
 	// upgrade first runs the new image's `hagane upgrade check`, which says
 	// whether it can go online, needs a maintenance window, or is blocked;
 	// a blocked one keeps the running release.
 	// +optional
 	Upgrade HaganeUpgradeSpec `json:"upgrade,omitempty"`
+}
+
+// HaganeSearchSpec is the issue index's nodes. Only a process that is a
+// node uses the index, so they are the API.
+type HaganeSearchSpec struct {
+	// nodes is how many search nodes, and so API replicas, run. Each
+	// shard has two replicas on different nodes, so three or more keep
+	// every shard answering through a node's restart. Defaults to 3.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	Nodes *int32 `json:"nodes,omitempty"`
+
+	// storage is each node's volume for its shards. They can be rebuilt
+	// from Postgres, so they aren't backed up. Defaults to 10Gi.
+	// +optional
+	Storage HaganeStorageSpec `json:"storage,omitempty"`
+
+	// resources of each node, in place of spec.resources.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // HaganeUpgradeSpec is how upgrades run.

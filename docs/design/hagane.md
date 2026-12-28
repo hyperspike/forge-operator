@@ -242,7 +242,7 @@ The operator needs these first, in the Hagane repo:
 |---|---|---|
 | **H0** | hagane | The image, the CloudNativePG Postgres image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. Built. |
 | **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. Built; see below for where it differs. |
-| **H2** | forge-operator | Search nodes and the registry. |
+| **H2** | forge-operator | Search nodes and the registry. Search built; see below. |
 | **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). Built; see below. |
 | **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
 | **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
@@ -275,6 +275,14 @@ H3 follows the upgrade steps above, with these choices:
 - **Each check attempt is a Job of its own,** `<name>-upgrade-check-<target>-<attempt>`; a new attempt deletes the last one's. A blocked upgrade checks again after a change of generation or every 10 minutes; a `MaintenanceNeeded` one only after a change, or goes on when the annotation names the target.
 - **`spec.upgrade.drainSeconds`,** an integer, not a Go duration (the API linter's rule); 600 by default.
 - **`hagane maintenance status --json`** (on Hagane's `driver-h0` branch, not yet its main) isn't used: the `--wait` Job's success says the install is read-only.
+
+## As built in H2
+
+- **The search nodes are the API.** Hagane uses the index only in a process that is itself a node (`serve` with `HAGANE_SEARCH_DIR`); there is no client-only mode that asks nodes elsewhere. So `spec.search` runs `serve` as the StatefulSet `<name>-search`, `spec.search.nodes` pods (3 by default), and scales the Deployment to zero, rather than a StatefulSet beside the Deployment. The Services, the PDB and the network policy select every serving pod by `hyperspike.io/hagane-serve=true`, which both pod templates carry (a Deployment's selector can't change). Turning search on or off swaps one for the other, with the pods of one stopping while the other's start.
+- **Node names and addresses from the pod.** `HAGANE_SEARCH_NODE` is the pod's name (stable in a StatefulSet), `HAGANE_SEARCH_LISTEN` is `:9500`, and `HAGANE_SEARCH_ADVERTISE` is `$(HAGANE_SEARCH_NODE).<name>-search.<ns>.svc:9500` through the headless Service, which publishes addresses before readiness, since a starting node claims shards and its peers dial it. Nodes find each other through Postgres, so the pods start in parallel.
+- **One certificate for all nodes.** `<name>-search-ca` is self-signed and its Issuer signs only `<name>-search-tls`, for `*.<name>-search.<ns>.svc`, with both server and client auth, mounted by every node (`HAGANE_SEARCH_TLS_*`). It is never chained to `certIssuer`: Hagane takes any certificate the CA signs as a peer that may read every repo's issue ids.
+- **Volumes from a claim template,** set when the StatefulSet is made and not changed after (Kubernetes refuses it). Removing `spec.search` deletes the StatefulSet and leaves its claims.
+- **"Rolled after the API" means the upgrade waits for the nodes.** With search on, the nodes are the API, and their template changes with the Deployment's, so an upgrade's roll is done only when the Deployment (at zero) and then the StatefulSet have every replica on the new image and ready, with the StatefulSet's revisions equal.
 
 ## Decided
 

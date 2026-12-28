@@ -26,6 +26,10 @@ import (
 	"sync"
 	"time"
 
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	netv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -309,7 +313,7 @@ var _ = Describe("Hagane upgrades", func() {
 		h = haganeSample("hu")
 		c = fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(h).
 			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
-				&appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).Build()
+				&appsv1.Deployment{}, &appsv1.StatefulSet{}, &batchv1.Job{}, &corev1.Pod{}).Build()
 		checks = &fakeCheckReader{results: map[string]fakeCheck{}}
 		srv := httptest.NewTLSServer(http.NotFoundHandler())
 		DeferCleanup(srv.Close)
@@ -434,6 +438,94 @@ var _ = Describe("Hagane upgrades", func() {
 		reconcileOnce()
 		Expect(condition(conditionUpgrading).Reason).To(Equal(reasonUpgradeFailed))
 		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("because its pod's container c can't start"))
+	})
+
+	It("runs the API as search nodes, and rolls them after the Deployment", func() {
+		nodesReady := func(n int32) {
+			GinkgoHelper()
+			sts := &appsv1.StatefulSet{}
+			get(sts, "hu-search")
+			sts.Status.ObservedGeneration = sts.Generation
+			sts.Status.Replicas, sts.Status.UpdatedReplicas, sts.Status.ReadyReplicas = 3, n, n
+			Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		}
+		setSpec(func(h *hyperv1.Hagane) {
+			h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+			h.Spec.Blobs = &hyperv1.HaganeBlobsSpec{URL: "s3://hagane/blobs"}
+		})
+		reconcileOnce()
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		Expect(*dep.Spec.Replicas).To(BeZero(), "the nodes are the API")
+		sts := &appsv1.StatefulSet{}
+		get(sts, "hu-search")
+		Expect(*sts.Spec.Replicas).To(Equal(int32(3)))
+		Expect(sts.Spec.ServiceName).To(Equal("hu-search"))
+		Expect(sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("10Gi"))
+		pod := sts.Spec.Template
+		Expect(pod.Labels).To(HaveKeyWithValue(haganeServeLabel, "true"))
+		Expect(pod.Labels["app.kubernetes.io/component"]).To(Equal(searchComponent), "not the Deployment's selector")
+		env := pod.Spec.Containers[0].Env
+		Expect(env[0].Name).To(Equal("HAGANE_SEARCH_NODE"), "before the advertise address names it")
+		Expect(env[0].ValueFrom.FieldRef.FieldPath).To(Equal("metadata.name"))
+		vals := map[string]string{}
+		for _, e := range env {
+			vals[e.Name] = e.Value
+		}
+		Expect(vals).To(HaveKeyWithValue("HAGANE_SEARCH_ADVERTISE", "$(HAGANE_SEARCH_NODE).hu-search.default.svc:9500"))
+		Expect(vals).To(HaveKeyWithValue("HAGANE_SEARCH_DIR", searchDir))
+		Expect(vals).To(HaveKeyWithValue("HAGANE_SEARCH_TLS_CA", searchTLSDir+"/ca.crt"))
+		cert := &certv1.Certificate{}
+		get(cert, "hu-search-tls")
+		Expect(cert.Spec.IssuerRef.Name).To(Equal("hu-search-ca"), "a CA that signs nothing else")
+		Expect(cert.Spec.DNSNames).To(ContainElement("*.hu-search.default.svc"))
+		svc := &corev1.Service{}
+		get(svc, "hu")
+		Expect(svc.Spec.Selector).To(Equal(haganeServeSelector(h)))
+		head := &corev1.Service{}
+		get(head, "hu-search")
+		Expect(head.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
+		pdb := &policyv1.PodDisruptionBudget{}
+		get(pdb, "hu")
+		Expect(pdb.Spec.Selector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/component", searchComponent))
+		np := &netv1.NetworkPolicy{}
+		get(np, "hu")
+		Expect(np.Spec.PodSelector.MatchLabels).To(Equal(haganeServeSelector(h)))
+		Expect(np.Spec.Ingress[2].Ports[0].Port.IntVal).To(Equal(int32(searchPort)))
+		Expect(condition(conditionSearchReady).Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
+
+		nodesReady(3)
+		reconcileOnce()
+		Expect(condition(conditionSearchReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+
+		By("rolling the nodes after the Deployment")
+		upgradeTo(0, checkLog(planOnline))
+		reconcileOnce()
+		finishMigration(oneJob("hu-migrate-"+haganeVersionSuffix(newImage)).Name, true)
+		reconcileOnce()
+		get(dep, "hu")
+		dep.Status = appsv1.DeploymentStatus{ObservedGeneration: dep.Generation}
+		Expect(c.Status().Update(ctx, dep)).To(Succeed(), "no replicas, so rolled out at once")
+		get(sts, "hu-search")
+		Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal(newImage), "the nodes' template moved with the Deployment's")
+		nodesReady(0) // as the StatefulSet controller says of a new template
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("search nodes"))
+		Expect(h.Status.Upgrade).NotTo(BeNil())
+		nodesReady(3)
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(h.Status.Image).To(Equal(newImage))
+
+		By("going back to the Deployment without search")
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Search = nil })
+		reconcileOnce()
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hu-search"), &appsv1.StatefulSet{}))).To(BeTrue())
+		get(dep, "hu")
+		Expect(*dep.Spec.Replicas).To(Equal(int32(1)))
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionSearchReady)).To(BeNil())
 	})
 
 	It("drains, migrates, rolls and ends the window, in that order, on a maintenance plan", func() {

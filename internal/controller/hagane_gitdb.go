@@ -279,7 +279,7 @@ func (s gitdbService) mounts() []corev1.VolumeMount {
 // Postgres login, and the single-node profile on one node.
 func (s gitdbService) env(h *hyperv1.Hagane) []corev1.EnvVar {
 	env := []corev1.EnvVar{
-		{Name: "GITDB_INSTANCE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+		{Name: "GITDB_INSTANCE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: fieldPodName}}},
 		{Name: "GITDB_TELEMETRY_METRICS_ADDR", Value: ":" + strconv.Itoa(gitdbMetricsPort)},
 		{Name: "GITDB_PG_DSN", Value: gitdbDSN(h, s.login)},
 	}
@@ -691,7 +691,7 @@ func (r *HaganeReconciler) upsertGitdbOperator(ctx context.Context, h *hyperv1.H
 		Name:  gitdbOperatorPart,
 		Image: gitdbImage(h, gitdbOperatorPart),
 		Env: append([]corev1.EnvVar{
-			{Name: "GITDB_INSTANCE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+			{Name: "GITDB_INSTANCE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: fieldPodName}}},
 			{Name: "GITDB_TELEMETRY_METRICS_ADDR", Value: ":" + strconv.Itoa(gitdbMetricsPort)},
 			{Name: "GITDB_PG_DSN", Value: gitdbDSN(h, "gitdb_operator")},
 			{Name: "GITDB_MANAGE_NODE_LOGINS", Value: "true"},

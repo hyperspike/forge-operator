@@ -84,6 +84,31 @@ artifacts are kept on a volume, `<name>-blobs` (`spec.storage`, 10Gi by
 default), which one pod can use, so the Deployment is replaced rather than
 rolled. More than one replica needs `spec.blobs`.
 
+## Search
+
+Without `spec.search`, Postgres answers issue searches. With it, Hagane's
+issue index runs on search nodes, and the nodes are the API: only a
+process that is a node uses the index. The Deployment is scaled to zero
+and the StatefulSet `<name>-search` runs `spec.search.nodes` pods (three
+by default; more than one needs `spec.blobs`), each with a volume for its
+shards (`spec.search.storage`, 10Gi by default) and its pod name as its
+node name. They reach each other on port 9500 through the headless
+Service `<name>-search`, in mutual TLS from `<name>-search-ca`, a CA that
+signs nothing else, and find each other through Postgres. `SearchReady`
+says how many are ready. The shards can be rebuilt from Postgres, so the
+volumes aren't backed up; removing `spec.search` deletes the StatefulSet
+and leaves its volumes.
+
+```yaml
+spec:
+  blobs:
+    url: s3://hagane/blobs
+  search:
+    nodes: 3
+    storage:
+      size: 20Gi
+```
+
 ## Upgrading
 
 Change `spec.version` (or `spec.image`, or `spec.gitdb.version`). The
@@ -103,7 +128,8 @@ found:
   a restorable backup from the last hour.
 
 When gitdb's release changes too, gitdb goes first: its migration, then
-its nodes and routers, before Hagane's.
+its nodes and routers, before Hagane's. With search on, the upgrade isn't
+done until every search node runs the new image and is ready.
 
 `Upgrading` follows each step. If one of its Jobs fails, the upgrade stops
 there, with reason `Failed` naming the Job; delete the Job to run it again.
@@ -117,7 +143,7 @@ check enforces.
 
 ## Not yet
 
-Git over SSH from outside the cluster, search, the registry and
+Git over SSH from outside the cluster, the registry and
 the code graph come in later releases of the operator, as do fields for
 mail and identity providers. Until then, `spec.env` passes Hagane any
 other `HAGANE_*` setting, such as `HAGANE_SMTP_URL`; the ones the operator

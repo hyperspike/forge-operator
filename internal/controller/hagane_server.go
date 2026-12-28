@@ -30,6 +30,7 @@ import (
 	netv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -287,8 +288,10 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		ann = map[string]string{}
 	}
 	ann[haganeConfigHash] = hash
+	labels := haganeLabels(h, haganeApp)
+	labels[haganeServeLabel] = labelTrue
 	return corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Labels: haganeLabels(h, haganeApp), Annotations: ann},
+		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: ann},
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: new(false),
 			SecurityContext:              haganePodSecurity(),
@@ -377,7 +380,12 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 	}
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
 	if err := r.upsert(ctx, h, dep, haganeApp, func() error {
-		dep.Spec.Replicas = new(haganeReplicas(h))
+		replicas := haganeReplicas(h)
+		if haganeSearchOn(h) {
+			// The search nodes are the API.
+			replicas = 0
+		}
+		dep.Spec.Replicas = new(replicas)
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: haganeSelector(h, haganeApp)}
 		if h.Spec.Blobs == nil {
 			// One volume, which only one pod can mount.
@@ -402,16 +410,34 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 	} {
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: s.name, Namespace: h.Namespace}}
 		if err := r.upsert(ctx, h, svc, haganeApp, func() error {
-			svc.Spec.Selector = haganeSelector(h, haganeApp)
+			svc.Spec.Selector = haganeServeSelector(h)
 			svc.Spec.Ports = s.ports
 			return nil
 		}); err != nil {
 			return false, err
 		}
 	}
+	var sts *appsv1.StatefulSet
+	if haganeSearchOn(h) {
+		if sts, err = r.upsertHaganeSearch(ctx, h, hash); err != nil {
+			return false, err
+		}
+		r.markSearch(h, sts)
+	} else {
+		if err := r.deleteHaganeOwned(ctx, h,
+			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: haganeSearch(h), Namespace: h.Namespace}},
+			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: haganeSearch(h), Namespace: h.Namespace}}); err != nil {
+			return false, err
+		}
+		meta.RemoveStatusCondition(&h.Status.Conditions, conditionSearchReady)
+	}
 	pdb := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
-	if haganeReplicas(h) > 1 {
-		if err := r.upsertPDB(ctx, h, h.Name, haganeApp, haganeSelector(h, haganeApp)); err != nil {
+	if haganeAPIReplicas(h) > 1 {
+		sel := haganeSelector(h, haganeApp)
+		if haganeSearchOn(h) {
+			sel = haganeSelector(h, searchComponent)
+		}
+		if err := r.upsertPDB(ctx, h, h.Name, haganeApp, sel); err != nil {
 			return false, err
 		}
 	} else if err := r.deleteHaganeOwned(ctx, h, pdb); err != nil {
@@ -419,6 +445,9 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 	}
 	if err := r.upsertHaganeNetworkPolicies(ctx, h); err != nil {
 		return false, err
+	}
+	if sts != nil {
+		return sts.Status.ReadyReplicas > 0, nil
 	}
 	return dep.Status.AvailableReplicas > 0, nil
 }
@@ -458,9 +487,11 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 	}
 	metrics := func(p int32) netv1.NetworkPolicyIngressRule { return netv1.NetworkPolicyIngressRule{Ports: ports(p)} }
 	return []*netv1.NetworkPolicy{
-		policy(h.Name, haganeSelector(h, haganeApp),
+		policy(h.Name, haganeServeSelector(h),
 			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)},
-			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort)}),
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort)},
+			// The search nodes, from each other only.
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(searchComponent)}, Ports: ports(searchPort)}),
 		policy(gitdbName(h, "node"), nodes.PodSelector.MatchLabels,
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods("gitdb-reconciler"), nodes},
 				Ports: ports(7001, 7002, 7003)},
@@ -473,7 +504,9 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 				Ports: ports(5432, 8000)},
 			metrics(postgresMetricsPort)),
 		policy(haganeValkey(h), map[string]string{appNameLabel: "valkey", appInstanceLabel: haganeValkey(h)},
-			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(haganeApp), namespace(valkeyOperatorNamespace),
+			// The install's pods: serve, and the upgrade check, which
+			// blocks when it can't reach Valkey.
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{install, namespace(valkeyOperatorNamespace),
 				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{appInstanceLabel: haganeValkey(h)}}}}},
 			metrics(valkeyMetricsPort)),
 	}

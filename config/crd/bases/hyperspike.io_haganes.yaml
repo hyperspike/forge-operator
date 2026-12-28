@@ -1790,6 +1790,99 @@ spec:
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
                 type: object
+              search:
+                description: |-
+                  search runs Hagane's distributed issue index: the API runs as a
+                  StatefulSet of search nodes, each holding some of the index's shards
+                  on a volume of its own, in place of the Deployment, and replicas is
+                  not used. Unset, Postgres answers issue searches.
+                properties:
+                  nodes:
+                    description: |-
+                      nodes is how many search nodes, and so API replicas, run. Each
+                      shard has two replicas on different nodes, so three or more keep
+                      every shard answering through a node's restart. Defaults to 3.
+                    format: int32
+                    maximum: 64
+                    minimum: 1
+                    type: integer
+                  resources:
+                    description: resources of each node, in place of spec.resources.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  storage:
+                    description: |-
+                      storage is each node's volume for its shards. They can be rebuilt
+                      from Postgres, so they aren't backed up. Defaults to 10Gi.
+                    properties:
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: size of the volume. Defaults to 10Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: storageClassName of the volume.
+                        maxLength: 253
+                        type: string
+                    type: object
+                type: object
               secrets:
                 description: |-
                   secrets is where Hagane seals secrets (Actions secrets, tokens it
@@ -1992,6 +2085,10 @@ spec:
               rule: has(self.version) || has(self.image)
             - message: 'more than one replica needs blobs: an object store they share'
               rule: has(self.blobs) || !has(self.replicas) || self.replicas <= 1
+            - message: 'more than one search node (three unless set) needs blobs:
+                an object store they share'
+              rule: has(self.blobs) || !has(self.search) || (has(self.search.nodes)
+                && self.search.nodes <= 1)
           status:
             description: status is the observed state of the install.
             properties:

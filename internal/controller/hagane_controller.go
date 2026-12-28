@@ -92,7 +92,7 @@ type HaganeReconciler struct {
 // +kubebuilder:rbac:groups=cert-manager.io,resources=issuers;certificates,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=gitdb.hyperspike.io,resources=nodesets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gitdb.hyperspike.io,resources=nodesets/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;delete;patch
@@ -319,7 +319,11 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 		return ctrl.Result{}, err
 	}
 	if !available {
-		r.wait(h, conditionInstanceReady, reasonProgressing, "waiting for Hagane's Deployment "+h.Name+" to become available")
+		what := "Hagane's Deployment " + h.Name
+		if haganeSearchOn(h) {
+			what = "Hagane's search nodes " + haganeSearch(h)
+		}
+		r.wait(h, conditionInstanceReady, reasonProgressing, "waiting for "+what+" to become available")
 		return res, nil
 	}
 	r.mark(h, conditionInstanceReady, metav1.ConditionTrue, "Available", "Hagane's API is available")
@@ -353,6 +357,7 @@ func (r *HaganeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&hyperv1.Hagane{}).
 		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.StatefulSet{}).
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).

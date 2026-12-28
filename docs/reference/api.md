@@ -1273,6 +1273,25 @@ _Appears in:_
 | `image` _string_ | image is the Postgres image the instances run. Defaults to Hagane's<br />own, ghcr.io/hyperspike/hagane-postgres:18: CloudNativePG's standard<br />image with pgGraph and the statement extensions Hagane uses. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 
 
+#### HaganeSearchSpec
+
+
+
+HaganeSearchSpec is the issue index's nodes. Only a process that is a
+node uses the index, so they are the API.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `nodes` _integer_ | nodes is how many search nodes, and so API replicas, run. Each<br />shard has two replicas on different nodes, so three or more keep<br />every shard answering through a node's restart. Defaults to 3. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is each node's volume for its shards. They can be rebuilt<br />from Postgres, so they aren't backed up. Defaults to 10Gi. |  | Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node, in place of spec.resources. |  | Optional: \{\} <br /> |
+
+
 #### HaganeSecretsSpec
 
 
@@ -1323,6 +1342,7 @@ _Appears in:_
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | tolerations for Hagane's pods. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity of Hagane's pods. |  | Optional: \{\} <br /> |
 | `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to Hagane's pods. |  | Optional: \{\} <br /> |
+| `search` _[HaganeSearchSpec](#haganesearchspec)_ | search runs Hagane's distributed issue index: the API runs as a<br />StatefulSet of search nodes, each holding some of the index's shards<br />on a volume of its own, in place of the Deployment, and replicas is<br />not used. Unset, Postgres answers issue searches. |  | Optional: \{\} <br /> |
 | `upgrade` _[HaganeUpgradeSpec](#haganeupgradespec)_ | upgrade says how a change of version or image is carried out. Each<br />upgrade first runs the new image's `hagane upgrade check`, which says<br />whether it can go online, needs a maintenance window, or is blocked;<br />a blocked one keeps the running release. |  | Optional: \{\} <br /> |
 
 
@@ -1358,6 +1378,7 @@ HaganeStorageSpec is a volume's size and class.
 
 _Appears in:_
 - [HaganeGitdbSpec](#haganegitdbspec)
+- [HaganeSearchSpec](#haganesearchspec)
 - [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
