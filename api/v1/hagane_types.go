@@ -153,6 +153,15 @@ type HaganeSpec struct {
 	// +optional
 	IdentityProviders []HaganeIdentityProviderSpec `json:"identityProviders,omitempty"`
 
+	// trustCA is a Secret whose key ca.crt holds PEM certificates Hagane
+	// trusts for its outbound HTTPS beside the public roots: identity
+	// providers, webhooks, mirrors and importers signed by a private CA.
+	// It's mounted on Hagane's pods and Jobs and added through
+	// SSL_CERT_DIR, so the image's public CAs stay trusted. Changing it
+	// rolls Hagane.
+	// +optional
+	TrustCA *corev1.LocalObjectReference `json:"trustCA,omitempty"`
+
 	// env adds environment variables to Hagane's pods, such as
 	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
 	// sets keeps the operator's value.

@@ -86,15 +86,22 @@ func haganeScheme() *runtime.Scheme {
 
 // fakeGitdbAdmin answers the admin API calls the bootstrap makes.
 type fakeGitdbAdmin struct {
-	mu    sync.Mutex
-	calls []string
-	auth  []string
+	mu     sync.Mutex
+	calls  []string
+	auth   []string
+	bodies map[string]map[string]any // the last JSON body sent to each path
 }
 
 func (f *fakeGitdbAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	if f.bodies == nil {
+		f.bodies = map[string]map[string]any{}
+	}
+	f.bodies[r.URL.Path] = body
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
@@ -362,6 +369,10 @@ var _ = Describe("Hagane install", func() {
 			"POST /api/v1/tokens",
 			"GET /api/v1/whoami",
 		}))
+		Expect(admin.bodies["/api/v1/issuers"]).To(And(
+			HaveKeyWithValue("issuer", "https://git.example.com"), HaveKeyWithValue("user_tokens", true),
+			HaveKeyWithValue("jwks_url", "https://hg-authz.default.svc:9444/.well-known/jwks.json"),
+			HaveKeyWithValue("ca_pem", "ca")), "the routers fetch Hagane's keys in the cluster, trusting the internal CA")
 		Expect(admin.auth[0]).To(Equal("Bearer gdb_root"))
 		Expect(admin.auth[6]).To(Equal("Bearer gdbs_forge"))
 		forge := &corev1.Secret{}
@@ -397,6 +408,10 @@ var _ = Describe("Hagane install", func() {
 		Expect(env).To(HaveKeyWithValue("HAGANE_SECRETS_KEY_FILE", "/etc/hagane/key/secrets.key"))
 		Expect(env).To(HaveKeyWithValue("HAGANE_BLOB_URL", "file:///var/lib/hagane/blobs"))
 		Expect(env).To(HaveKey("HAGANE_GITDB_TOKEN"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_ISSUER_LISTEN", ":9444"))
+		Expect(env).NotTo(HaveKey("SSL_CERT_DIR"), "no spec.trustCA")
+		Expect(env).NotTo(HaveKey("SSL_CERT_FILE"))
+		Expect(pod0.Containers[0].Ports).To(ContainElement(corev1.ContainerPort{Name: "issuer", ContainerPort: 9444}))
 		Expect(pod0.InitContainers).To(BeEmpty(), "the key file mounts as it is")
 		for _, v := range pod0.Volumes {
 			if v.Name == fieldKey {
@@ -406,7 +421,13 @@ var _ = Describe("Hagane install", func() {
 		Expect(*pod0.SecurityContext.FSGroup).To(Equal(int64(haganeUID)))
 		Expect(dep.Spec.Template.Annotations).To(HaveKey(haganeConfigHash))
 		get(&corev1.Service{}, "hg")
-		get(&corev1.Service{}, "hg-authz")
+		authzSvc := &corev1.Service{}
+		get(authzSvc, "hg-authz")
+		Expect(authzSvc.Spec.Ports).To(ContainElement(HaveField("Name", "issuer")))
+		np := &netv1.NetworkPolicy{}
+		get(np, "hg")
+		Expect(np.Spec.Ingress).To(ContainElement(HaveField("Ports", ContainElement(HaveField("Port.IntVal", int32(9444))))),
+			"the routers reach the issuer port")
 		get(&corev1.PersistentVolumeClaim{}, "hg-blobs")
 		get(&netv1.NetworkPolicy{}, "hg-gitdb-node")
 		get(&netv1.NetworkPolicy{}, "hg-db")
@@ -450,6 +471,36 @@ var _ = Describe("Hagane install", func() {
 			}
 		}
 		Expect(found).To(BeTrue())
+	})
+
+	It("trusts spec.trustCA beside the public roots on Hagane's pods and Jobs", func() {
+		h.Spec.TrustCA = &corev1.LocalObjectReference{Name: "idp-ca"}
+		// A user's SSL_CERT_DIR, which would drop the public roots or the CA, loses.
+		h.Spec.Env = []corev1.EnvVar{{Name: "SSL_CERT_DIR", Value: "/nowhere"}}
+		Expect(haganeInputSecrets(h)).To(ContainElement("idp-ca"), "a new CA rolls Hagane")
+		check := func(what string, pod corev1.PodSpec) {
+			var vol *corev1.Volume
+			for i := range pod.Volumes {
+				if pod.Volumes[i].Name == "trust-ca" {
+					vol = &pod.Volumes[i]
+				}
+			}
+			Expect(vol).NotTo(BeNil(), what)
+			Expect(vol.Secret.SecretName).To(Equal("idp-ca"), what)
+			Expect(vol.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: caCertKey, Path: caCertKey}}), what+": only ca.crt")
+			cs := append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...)
+			for _, c := range cs {
+				Expect(envOf(c)).To(HaveKeyWithValue("SSL_CERT_DIR", "/etc/ssl/certs:/etc/hagane/trust-ca"), what+" "+c.Name)
+				Expect(envOf(c)).NotTo(HaveKey("SSL_CERT_FILE"), what+" "+c.Name)
+				Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "trust-ca", MountPath: "/etc/hagane/trust-ca",
+					ReadOnly: true}), what+" "+c.Name)
+			}
+		}
+		check("serve", haganeServerPod(h, "x").Spec)
+		h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+		check("search", haganeSearchPod(h, "x").Spec)
+		check("migrate", haganeMigrateJob(h).Template.Spec)
+		check("a command Job", haganeCommandJob(h, haganeImage(h), "idp", "idp", "set").Template.Spec)
 	})
 
 	It("keeps the operator's settings over spec.env", func() {

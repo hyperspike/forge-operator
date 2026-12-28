@@ -175,6 +175,14 @@ func gitdbName(h *hyperv1.Hagane, part string) string {
 // version may hold characters names can't.
 func haganeVersionSuffix(image string) string { return shortHash([]byte(image))[:10] }
 
+// haganeIssuerPort serves Hagane's JWKS over TLS to gitdb's routers
+// (HAGANE_ISSUER_LISTEN), on the authz Service and certificate, as
+// haganeIssuerPortName.
+const (
+	haganeIssuerPort     = 9444
+	haganeIssuerPortName = "issuer"
+)
+
 // Words the install's objects share with the rest of the package.
 const (
 	appPartOfLabel    = "app.kubernetes.io/part-of"

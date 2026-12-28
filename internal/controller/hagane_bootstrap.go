@@ -95,8 +95,12 @@ func (r *HaganeReconciler) bootstrapGitdb(ctx context.Context, h *hyperv1.Hagane
 		{http.MethodPost, "/api/v1/orgs/" + gitdbForgeOrg + "/service-accounts", map[string]any{fieldName: gitdbForgeAccount}},
 		{http.MethodPut, "/api/v1/orgs/" + gitdbForgeOrg + "/service-accounts/" + gitdbForgeAccount + "/act-as", map[string]any{"enabled": true}},
 		{http.MethodPut, "/api/v1/orgs/" + gitdbForgeOrg + "/service-accounts/" + gitdbForgeAccount + "/site-admin", map[string]any{"enabled": true}},
+		// The routers fetch Hagane's keys in the cluster, from its issuer
+		// listener over TLS from the internal CA: the public URL tokens
+		// carry may not resolve, or hairpin, from inside it.
 		{http.MethodPost, "/api/v1/issuers", map[string]any{"kind": "oidc", "issuer": haganeURL(h), "audience": "gitdb",
-			"org": "", "login": false, "auto_provision": false, "user_tokens": true}},
+			"org": "", "login": false, "auto_provision": false, "user_tokens": true,
+			"jwks_url": haganeJWKSURL(h), "ca_pem": string(ca)}},
 	}
 	for _, s := range steps {
 		if err := api.call(ctx, s.method, s.path, s.body, nil, true); err != nil {
@@ -185,6 +189,12 @@ func (r *HaganeReconciler) runGitdbBootstrapJob(ctx context.Context, h *hyperv1.
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: time.Second}, nil
+}
+
+// haganeJWKSURL is where gitdb's routers fetch Hagane's keys: its issuer
+// listener on the authz Service, whose certificate the internal CA signs.
+func haganeJWKSURL(h *hyperv1.Hagane) string {
+	return "https://" + haganeAuthz(h) + "." + h.Namespace + ".svc:" + strconv.Itoa(haganeIssuerPort) + "/.well-known/jwks.json"
 }
 
 // haganeCABundle is the internal CA's certificate.

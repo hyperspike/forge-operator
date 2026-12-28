@@ -111,6 +111,7 @@ spec:
 | `registry` | Off by default. On: the registry door and distribution, with its bucket. |
 | `objectStorage` | `Forge`'s type. Blobs, LFS, attachments, artifacts, the registry, backups and the audit anchor each get their own bucket or prefix. |
 | `secrets.bao` | `address`, `tokenSecret`, `transitMount`, `transitKey`, `caSecret` (a private CA, as `HAGANE_BAO_CA_FILE`). Absent: the development key file. |
+| `trustCA` | A Secret whose `ca.crt` Hagane trusts for outbound HTTPS (identity providers, webhooks, mirrors), beside the public roots: mounted on every Hagane pod and Job, as `SSL_CERT_DIR=/etc/ssl/certs:/etc/hagane/trust-ca`. |
 | `smtp`, `licence`, `env` | Mail, as `Forge`'s; the licence Secret (`HAGANE_LICENCE_FILE`); extra `HAGANE_*`, refused for names the operator sets. |
 | `upgrade` | `maintenance: Allow \| Deny` (default Allow: a maintenance plan may run; Deny holds it for a person), `drain` (default 10m), `allowNoBackup` (default false). |
 
@@ -147,7 +148,7 @@ Conditions:
    - A bootstrap Job, run once and idempotent:
      - `gitdb-admin bootstrap`;
      - the `forge` org and the `hagane` service account, with act-as and site-admin;
-     - `gitdb issuer add --oidc https://<host> --audience gitdb --user-tokens`.
+     - `gitdb issuer add --oidc https://<host> --audience gitdb --user-tokens --jwks-url https://<name>-authz.<ns>.svc:9444/.well-known/jwks.json --ca-file <internal CA>`. Tokens still carry `https://<host>`, but the routers fetch the keys from Hagane's issuer listener (`HAGANE_ISSUER_LISTEN`, TLS 1.3 with the authz certificate), so the public host doesn't have to resolve or hairpin inside the cluster.
    - The account's token and principal id go into the Secret `<name>-gitdb-forge`.
 6. **Hagane's migrations.**
    - A Job `<name>-migrate-<version>` runs `hagane migrate`, as `hagane_owner`.

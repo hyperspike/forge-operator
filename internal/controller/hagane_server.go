@@ -92,6 +92,10 @@ func haganeMigrateJob(h *hyperv1.Hagane) batchv1.JobSpec {
 	if haganeGraphOn(h) {
 		env = append(env, secretEnv("HAGANE_GRAPH_MIGRATE_DATABASE_URL", haganeDBSecret(h), "graph-migrate-url"))
 	}
+	volumes := make([]corev1.Volume, 0, 4)
+	volumes = append(volumes, secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
+		corev1.Volume{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	env, mounts, volumes = haganeTrustCA(h, env, mounts, volumes)
 	c := func(name string, args ...string) corev1.Container {
 		return corev1.Container{
 			Name: name, Image: haganeImage(h), Args: args, Env: env,
@@ -115,11 +119,7 @@ func haganeMigrateJob(h *hyperv1.Hagane) batchv1.JobSpec {
 				InitContainers:               []corev1.Container{c("migrate", "migrate")},
 				Containers: []corev1.Container{c("setup-roles", append([]string{"setup-roles",
 					"--app-password-file", "/etc/hagane/db/app-password"}, graphArgs...)...)},
-				Volumes: []corev1.Volume{
-					secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
-					db,
-					{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-				},
+				Volumes: append(volumes, db),
 			},
 		},
 	}
@@ -200,6 +200,10 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		corev1.EnvVar{Name: "HAGANE_AUTHZ_LISTEN", Value: ":" + strconv.Itoa(haganeAuthzPort)},
 		corev1.EnvVar{Name: "HAGANE_AUTHZ_TLS_CERT", Value: "/etc/hagane/authz/tls.crt"},
 		corev1.EnvVar{Name: "HAGANE_AUTHZ_TLS_KEY", Value: "/etc/hagane/authz/tls.key"},
+		// The issuer's keys, for gitdb's routers, which can't reach
+		// HAGANE_BASE_URL from inside the cluster: TLS with the authz
+		// certificate.
+		corev1.EnvVar{Name: "HAGANE_ISSUER_LISTEN", Value: ":" + strconv.Itoa(haganeIssuerPort)},
 		corev1.EnvVar{Name: "HAGANE_BASE_URL", Value: haganeURL(h)},
 		corev1.EnvVar{Name: "HAGANE_OPERATOR", Value: "forge-operator"},
 		corev1.EnvVar{Name: "HAGANE_GITDB_ADDR", Value: routerHost + ":" + strconv.Itoa(gitdbAPIPort)},
@@ -280,6 +284,7 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 	env = append(env, haganeRegistryEnv(h)...)
 	env = append(env, haganeGraphEnv(h)...)
 	env = append(env, haganeMailEnv(h)...)
+	env, mounts, volumes = haganeTrustCA(h, env, mounts, volumes)
 	env = haganeOperatorEnv(env, h.Spec.Env)
 	c := corev1.Container{
 		Name:    haganeApp,
@@ -290,6 +295,7 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		Ports: []corev1.ContainerPort{
 			{Name: httpPortName, ContainerPort: haganeHTTPPort},
 			{Name: "authz", ContainerPort: haganeAuthzPort},
+			{Name: haganeIssuerPortName, ContainerPort: haganeIssuerPort},
 			{Name: portMetrics, ContainerPort: haganeMetricsPort},
 		},
 		ReadinessProbe: &corev1.Probe{
@@ -349,7 +355,29 @@ func haganeInputSecrets(h *hyperv1.Hagane) []string {
 	if h.Spec.SMTP != nil {
 		s = append(s, haganeSMTP(h))
 	}
+	if h.Spec.TrustCA != nil {
+		s = append(s, h.Spec.TrustCA.Name)
+	}
 	return s
+}
+
+// haganeTrustDir is where spec.trustCA's ca.crt is mounted.
+const haganeTrustDir = "/etc/hagane/trust-ca"
+
+// haganeTrustCA mounts spec.trustCA's ca.crt, when it is set, and adds its
+// directory to the ones Go reads CAs from. On Linux Go reads SSL_CERT_DIR's
+// directories (colon-separated) as well as its default bundle file, so the
+// image's public roots stay trusted; SSL_CERT_FILE would replace them.
+func haganeTrustCA(h *hyperv1.Hagane, env []corev1.EnvVar, mounts []corev1.VolumeMount,
+	volumes []corev1.Volume) ([]corev1.EnvVar, []corev1.VolumeMount, []corev1.Volume) {
+	ca := h.Spec.TrustCA
+	if ca == nil {
+		return env, mounts, volumes
+	}
+	env = append(env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: "/etc/ssl/certs:" + haganeTrustDir})
+	mounts = append(mounts, corev1.VolumeMount{Name: "trust-ca", MountPath: haganeTrustDir, ReadOnly: true})
+	volumes = append(volumes, secretKeyVolume("trust-ca", ca.Name, caCertKey, caCertKey))
+	return env, mounts, volumes
 }
 
 // haganeSecretsHash hashes the input Secrets' data; a missing one counts
@@ -438,7 +466,10 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 			{Name: httpPortName, Port: 80, TargetPort: intstr.FromString(httpPortName)},
 			{Name: portMetrics, Port: haganeMetricsPort, TargetPort: intstr.FromString(portMetrics)},
 		}},
-		{haganeAuthz(h), []corev1.ServicePort{{Name: "authz", Port: haganeAuthzPort, TargetPort: intstr.FromString("authz")}}},
+		{haganeAuthz(h), []corev1.ServicePort{
+			{Name: "authz", Port: haganeAuthzPort, TargetPort: intstr.FromString("authz")},
+			{Name: haganeIssuerPortName, Port: haganeIssuerPort, TargetPort: intstr.FromString(haganeIssuerPortName)},
+		}},
 	} {
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: s.name, Namespace: h.Namespace}}
 		if err := r.upsert(ctx, h, svc, haganeApp, func() error {
@@ -521,7 +552,7 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 	return []*netv1.NetworkPolicy{
 		policy(h.Name, haganeServeSelector(h),
 			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)},
-			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort, haganeIssuerPort)},
 			// The search nodes, from each other only.
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(searchComponent)}, Ports: ports(searchPort)}),
 		policy(haganeRegistry(h), haganeSelector(h, registryComponent),

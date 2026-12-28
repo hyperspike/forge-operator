@@ -71,6 +71,11 @@ keys in OpenBao's Transit engine. If OpenBao's certificate is a private
 CA's, put the CA's PEM in a Secret and name it in
 `spec.secrets.bao.caSecret`: Hagane then trusts only that CA for OpenBao.
 
+If an identity provider, a webhook target or a mirror is signed by a
+private CA, put the CA's PEM in a Secret under `ca.crt` and name it in
+`spec.trustCA`. Hagane trusts it in addition to the public CAs, on every
+pod and Job. Changing it rolls Hagane.
+
 Without `spec.secrets.bao`, Hagane seals its secrets with a key file the
 operator generates in `<name>-secrets-key`, and `SecretsReady` is False
 with `DevelopmentKey`. That's for trying Hagane out: anyone who can read

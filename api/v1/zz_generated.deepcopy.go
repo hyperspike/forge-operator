@@ -1967,6 +1967,11 @@ func (in *HaganeSpec) DeepCopyInto(out *HaganeSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.TrustCA != nil {
+		in, out := &in.TrustCA, &out.TrustCA
+		*out = new(corev1.LocalObjectReference)
+		**out = **in
+	}
 	if in.Env != nil {
 		in, out := &in.Env, &out.Env
 		*out = make([]corev1.EnvVar, len(*in))
