@@ -32,7 +32,7 @@ func haganeSample(name string) *hyperv1.Hagane {
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: DEFAULT},
 		Spec: hyperv1.HaganeSpec{
 			Version: "0.42.0",
-			Ingress: &hyperv1.IngressSpec{Host: "git.example.com",
+			Ingress: &hyperv1.IngressSpec{Host: anubisTestHost,
 				Certificate: &hyperv1.CertificateIssuerSpec{Issuer: "letsencrypt"}},
 			Gitdb: hyperv1.HaganeGitdbSpec{Version: "0.46.0"},
 		},
@@ -57,7 +57,7 @@ var _ = Describe("Hagane validation", func() {
 	It("needs exactly one of ingress and gateway", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Ingress = nil })).NotTo(Succeed())
 		Expect(create(func(h *hyperv1.Hagane) {
-			h.Spec.Gateway = &hyperv1.GatewaySpec{Host: "git.example.com",
+			h.Spec.Gateway = &hyperv1.GatewaySpec{Host: anubisTestHost,
 				ParentRefs: []gwv1.ParentReference{{Name: "gw"}}}
 		})).NotTo(Succeed())
 	})

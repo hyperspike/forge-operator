@@ -78,7 +78,7 @@ func haganeIngressSpec(h *hyperv1.Hagane) netv1.IngressSpec {
 					Path:     "/",
 					PathType: &prefix,
 					Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{
-						Name: h.Name, Port: netv1.ServiceBackendPort{Name: "http"},
+						Name: h.Name, Port: netv1.ServiceBackendPort{Name: httpPortName},
 					}},
 				}},
 			}},
@@ -130,7 +130,7 @@ func (r *HaganeReconciler) upsertHaganeExposure(ctx context.Context, h *hyperv1.
 		if err := r.deleteHaganeOwned(ctx, h, route, grant); err != nil {
 			return err
 		}
-		if err := r.upsert(ctx, h, ing, "hagane", func() error {
+		if err := r.upsert(ctx, h, ing, haganeApp, func() error {
 			if ing.Annotations == nil {
 				ing.Annotations = map[string]string{}
 			}
@@ -150,7 +150,7 @@ func (r *HaganeReconciler) upsertHaganeExposure(ctx context.Context, h *hyperv1.
 				"spec.gateway is set but the Gateway API HTTPRoute CRD (gateway.networking.k8s.io/v1) is not installed")
 			return nil
 		}
-		if err := r.upsert(ctx, h, route, "hagane", func() error {
+		if err := r.upsert(ctx, h, route, haganeApp, func() error {
 			applyManagedAnnotations(route, h.Spec.Gateway.Annotations)
 			route.Spec = haganeHTTPRouteSpec(h)
 			return nil
@@ -160,7 +160,7 @@ func (r *HaganeReconciler) upsertHaganeExposure(ctx context.Context, h *hyperv1.
 		if spec, ok := secretReferenceGrantSpec(h.Spec.Gateway.ParentRefs, h.Namespace, haganePublicCert(h)); ok &&
 			kindServed(r.RESTMapper(), gatewayV1.WithKind("ReferenceGrant")) {
 			g := grant.(*gwv1.ReferenceGrant)
-			if err := r.upsert(ctx, h, g, "hagane", func() error {
+			if err := r.upsert(ctx, h, g, haganeApp, func() error {
 				g.Spec = spec
 				return nil
 			}); err != nil {
@@ -177,7 +177,7 @@ func (r *HaganeReconciler) upsertHaganeExposure(ctx context.Context, h *hyperv1.
 		}
 	}
 	if spec := haganePublicCertSpec(h, certificate); spec != nil {
-		return r.upsert(ctx, h, cert, "hagane", func() error {
+		return r.upsert(ctx, h, cert, haganeApp, func() error {
 			cert.Spec = *spec
 			return nil
 		})

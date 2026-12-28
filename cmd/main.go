@@ -329,14 +329,6 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "Woodpecker")
 		os.Exit(1)
 	}
-	if err = (&controller.HaganeReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("hagane-controller"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Hagane")
-		os.Exit(1)
-	}
 	if err = (&controller.WoodpeckerAgentReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
@@ -346,13 +338,15 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "WoodpeckerAgent")
 		os.Exit(1)
 	}
-	if err = (&controller.AuthReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Auth")
-		os.Exit(1)
-	}
+	mustSetupControllers(mgr,
+		namedController{"Auth", &controller.AuthReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}},
+		namedController{"OAuthApp", &controller.OAuthAppReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Recorder: mgr.GetEventRecorder("gitea-oauthapp-controller")}},
+		namedController{"MigrateRepo", &controller.MigrateRepoReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Recorder: mgr.GetEventRecorder("gitea-migraterepo-controller")}},
+		namedController{"Hagane", &controller.HaganeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Recorder: mgr.GetEventRecorder("hagane-controller")}},
+	)
 	if err := (&controller.ForgeAgentReconciler{
 		Client:     mgr.GetClient(),
 		Scheme:     mgr.GetScheme(),
@@ -360,22 +354,6 @@ func main() {
 		WebhookURL: runnerWebhookURL,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ForgeAgent")
-		os.Exit(1)
-	}
-	if err := (&controller.OAuthAppReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("gitea-oauthapp-controller"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "OAuthApp")
-		os.Exit(1)
-	}
-	if err := (&controller.MigrateRepoReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("gitea-migraterepo-controller"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "MigrateRepo")
 		os.Exit(1)
 	}
 	if err := (&controller.BackupReconciler{
@@ -406,6 +384,23 @@ func main() {
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
+	}
+}
+
+// namedController is a reconciler and the name its setup errors give.
+type namedController struct {
+	name string
+	r    interface{ SetupWithManager(ctrl.Manager) error }
+}
+
+// mustSetupControllers sets up each controller, exiting at the first that
+// fails.
+func mustSetupControllers(mgr ctrl.Manager, cs ...namedController) {
+	for _, c := range cs {
+		if err := c.r.SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", c.name)
+			os.Exit(1)
+		}
 	}
 }
 

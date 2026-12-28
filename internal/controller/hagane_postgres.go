@@ -47,11 +47,11 @@ import (
 var haganePostgresParameters = map[string]string{
 	"pg_stat_statements.track":              "top",
 	"pg_qualstats.sample_rate":              "0.01",
-	"pg_qualstats.track_constants":          "off",
+	"pg_qualstats.track_constants":          pgOff,
 	"auto_explain.log_min_duration":         "250ms",
 	"auto_explain.sample_rate":              "0.1",
 	"auto_explain.log_analyze":              "on",
-	"auto_explain.log_timing":               "off",
+	"auto_explain.log_timing":               pgOff,
 	"auto_explain.log_buffers":              "on",
 	"auto_explain.log_parameter_max_length": "0",
 }
@@ -96,14 +96,14 @@ func (r *HaganeReconciler) upsertHaganeCAs(ctx context.Context, h *hyperv1.Hagan
 	}); err != nil {
 		return err
 	}
-	selfRef := cmetav1.IssuerReference{Name: haganeSelfSigned(h), Kind: "Issuer", Group: "cert-manager.io"}
+	selfRef := cmetav1.IssuerReference{Name: haganeSelfSigned(h), Kind: "Issuer", Group: certManagerGroup}
 	caRef := selfRef
 	if h.Spec.CertIssuer != "" {
 		kind := h.Spec.CertIssuerType
 		if kind == "" {
 			kind = "ClusterIssuer"
 		}
-		caRef = cmetav1.IssuerReference{Name: h.Spec.CertIssuer, Kind: kind, Group: "cert-manager.io"}
+		caRef = cmetav1.IssuerReference{Name: h.Spec.CertIssuer, Kind: kind, Group: certManagerGroup}
 	}
 	for _, ca := range []struct {
 		name, cn string
@@ -151,7 +151,7 @@ func (r *HaganeReconciler) upsertHaganeCert(ctx context.Context, h *hyperv1.Haga
 	cert := &certv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
 	return r.upsert(ctx, h, cert, component, func() error {
 		spec.SecretName = name
-		spec.IssuerRef = cmetav1.IssuerReference{Name: issuer, Kind: "Issuer", Group: "cert-manager.io"}
+		spec.IssuerRef = cmetav1.IssuerReference{Name: issuer, Kind: "Issuer", Group: certManagerGroup}
 		spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
 		spec.RenewBefore = &metav1.Duration{Duration: 8 * time.Hour}
 		spec.PrivateKey = &certv1.CertificatePrivateKey{Algorithm: certv1.ECDSAKeyAlgorithm, Size: 256,
@@ -165,10 +165,7 @@ func (r *HaganeReconciler) upsertHaganeCert(ctx context.Context, h *hyperv1.Haga
 // preloaded libraries and settings, and the client CA that gitdb's logins
 // present certificates from.
 func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
-	instances := h.Spec.Postgres.Instances
-	if instances < 1 {
-		instances = 1
-	}
+	instances := max(h.Spec.Postgres.Instances, 1)
 	image := h.Spec.Postgres.Image
 	if image == "" {
 		image = defaultImage(haganePostgresImage)
@@ -298,7 +295,7 @@ func (r *HaganeReconciler) upsertHaganeSecrets(ctx context.Context, h *hyperv1.H
 		r.mark(h, conditionSecretsReady, metav1.ConditionTrue, "OpenBao",
 			"secrets are sealed by OpenBao at "+h.Spec.Secrets.Bao.Address)
 	} else {
-		if _, err := r.keepSecret(ctx, h, haganeKeySecret(h), "secrets", func(data map[string][]byte) error {
+		if _, err := r.keepSecret(ctx, h, haganeKeySecret(h), resSecrets, func(data map[string][]byte) error {
 			if len(data["secrets.key"]) > 0 {
 				return nil
 			}
@@ -333,7 +330,7 @@ func (r *HaganeReconciler) upsertHaganeSecrets(ctx context.Context, h *hyperv1.H
 			data["app-password"] = []byte(p)
 		}
 		data["app-url"] = []byte(haganeDSN(h, haganeAppRole, string(data["app-password"])))
-		data["migrate-url"] = []byte(haganeDSN(h, string(owner.Data["username"]), string(owner.Data["password"])))
+		data["migrate-url"] = []byte(haganeDSN(h, string(owner.Data["username"]), string(owner.Data[PASSWORD])))
 		return nil
 	})
 	return err
@@ -345,7 +342,7 @@ const haganePGCAPath = "/etc/hagane/pg-ca/ca.crt"
 // haganeDSN is a password login to Hagane's database, verifying the
 // server's certificate against CloudNativePG's CA.
 func haganeDSN(h *hyperv1.Hagane, user, password string) string {
-	u := url.URL{Scheme: "postgres", User: url.UserPassword(user, password), Host: haganeDBHost(h) + ":5432",
+	u := url.URL{Scheme: schemePostgres, User: url.UserPassword(user, password), Host: haganeDBHost(h) + ":5432",
 		Path: "/" + haganeDatabase, RawQuery: "sslmode=verify-full&sslrootcert=" + haganePGCAPath}
 	return u.String()
 }

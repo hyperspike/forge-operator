@@ -1290,7 +1290,7 @@ _Appears in:_
 | `replicas` _integer_ | replicas of the API (hagane serve). Defaults to 1. More than one<br />needs blobs. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `ingress` _[IngressSpec](#ingressspec)_ | ingress exposes Hagane through an Ingress for ingress.host, which is<br />Hagane's external address (HAGANE_BASE_URL, https://<host>) and the<br />issuer gitdb trusts for users' git tokens. |  | Optional: \{\} <br /> |
 | `gateway` _[GatewaySpec](#gatewayspec)_ | gateway exposes Hagane through an HTTPRoute for gateway.host, in<br />place of ingress. |  | Optional: \{\} <br /> |
-| `certIssuer` _string_ | certIssuer, when set, signs the install's internal CA, which then is<br />an intermediate of it. Unset, the internal CA is self-signed. The<br />internal CA signs gitdb's mutual TLS, the gitdb router's API<br />certificate and Hagane's authz listener. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `certIssuer` _string_ | certIssuer signs the install's internal CA, which is then an<br />intermediate of it. Unset, the internal CA is self-signed. The<br />internal CA signs gitdb's mutual TLS, the gitdb router's API<br />certificate and Hagane's authz listener. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `certIssuerType` _string_ | certIssuerType is ClusterIssuer or Issuer, the kind of certIssuer.<br />Defaults to ClusterIssuer. |  | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
 | `postgres` _[HaganePostgresSpec](#haganepostgresspec)_ | postgres is the CloudNativePG Cluster <name>-db that holds Hagane's<br />databases (hagane, hagane_signals) and gitdb's. |  | Optional: \{\} <br /> |
 | `gitdb` _[HaganeGitdbSpec](#haganegitdbspec)_ | gitdb is the git storage Hagane keeps its repositories in: a NodeSet<br />that a gitdb-operator of this install runs, and gitdb's routers and<br />reconcilers. |  | Required: \{\} <br /> |
@@ -1320,7 +1320,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the generation the status describes. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions: "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part, and<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions of the install. "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part, and<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao. |  | Optional: \{\} <br /> |
 | `version` _string_ | version is the Hagane release running. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
 | `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 | `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |

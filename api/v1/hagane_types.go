@@ -68,8 +68,8 @@ type HaganeSpec struct {
 	// +optional
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
 
-	// certIssuer, when set, signs the install's internal CA, which then is
-	// an intermediate of it. Unset, the internal CA is self-signed. The
+	// certIssuer signs the install's internal CA, which is then an
+	// intermediate of it. Unset, the internal CA is self-signed. The
 	// internal CA signs gitdb's mutual TLS, the gitdb router's API
 	// certificate and Hagane's authz listener.
 	// +kubebuilder:validation:MaxLength=253
@@ -295,7 +295,7 @@ type HaganeStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// conditions: "Ready" is True once every part is up and Hagane's API
+	// conditions of the install. "Ready" is True once every part is up and Hagane's API
 	// is available. "DatabaseReady", "CacheReady", "GitdbReady",
 	// "Migrated" and "InstanceReady" follow each part, and
 	// "SecretsReady" is False with reason DevelopmentKey without

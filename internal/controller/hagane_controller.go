@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -223,14 +224,50 @@ func (r *HaganeReconciler) reconcileHagane(ctx context.Context, h *hyperv1.Hagan
 		r.wait(h, conditionReady, "DatabaseNotReady", "waiting for the Postgres cluster "+haganeDBCluster(h))
 		return ctrl.Result{}, nil
 	}
-	_ = cacheReady
-	r.wait(h, conditionGitdbReady, reasonProgressing, "gitdb comes next")
-	return ctrl.Result{}, nil
+	forge, res, err := r.reconcileGitdb(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	migrated, err := r.reconcileHaganeMigration(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	switch {
+	case forge == nil:
+		markCondition(h, &h.Status.Conditions, conditionReady, metav1.ConditionFalse, "GitdbNotReady",
+			conditionMessage(h, conditionGitdbReady))
+		return res, nil
+	case !cacheReady:
+		r.wait(h, conditionReady, "CacheNotReady", "waiting for Valkey "+haganeValkey(h))
+		return res, nil
+	case !migrated:
+		markCondition(h, &h.Status.Conditions, conditionReady, metav1.ConditionFalse, "NotMigrated",
+			conditionMessage(h, conditionMigrated))
+		return res, nil
+	}
+	available, err := r.upsertHaganeServer(ctx, h, forge)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !available {
+		r.wait(h, conditionInstanceReady, reasonProgressing, "waiting for Hagane's Deployment "+h.Name+" to become available")
+		return res, nil
+	}
+	r.mark(h, conditionInstanceReady, metav1.ConditionTrue, "Available", "Hagane's API is available")
+	h.Status.Image = haganeImage(h)
+	h.Status.Version = h.Spec.Version
+	r.mark(h, conditionReady, metav1.ConditionTrue, reasonSynced, "Hagane is available at "+h.Status.URL)
+	return res, nil
 }
 
 // finalizeHagane deletes the cluster-scoped objects a Hagane's
 // gitdb-operator needs, which can't be owned by it; the rest go with it.
 func (r *HaganeReconciler) finalizeHagane(ctx context.Context, h *hyperv1.Hagane) error {
+	for _, obj := range haganeClusterScoped(h) {
+		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
 	if controllerutil.RemoveFinalizer(h, haganeFinalizer) {
 		return r.Update(ctx, h)
 	}
@@ -275,7 +312,7 @@ func (r *HaganeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Secrets Hagane reads that others own: CloudNativePG's owner login,
 	// Valkey's password, and the spec's.
 	b = b.Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.haganesReading))
-	return b.Named("hagane").Complete(r)
+	return b.Named(haganeApp).Complete(r)
 }
 
 // haganesReading are the Haganes in secret's namespace that read it.
@@ -287,7 +324,7 @@ func (r *HaganeReconciler) haganesReading(ctx context.Context, secret client.Obj
 	var out []reconcile.Request
 	for i := range list.Items {
 		h := &list.Items[i]
-		names := []string{haganeDBCluster(h) + "-app"}
+		names := append(haganeInputSecrets(h), haganeDBCluster(h)+"-app")
 		if slices.Contains(names, secret.GetName()) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(h)})
 		}
@@ -301,9 +338,7 @@ func (r *HaganeReconciler) haganeOwn(h *hyperv1.Hagane, obj client.Object, compo
 	if l == nil {
 		l = map[string]string{}
 	}
-	for k, v := range haganeLabels(h, component) {
-		l[k] = v
-	}
+	maps.Copy(l, haganeLabels(h, component))
 	obj.SetLabels(l)
 	return controllerutil.SetControllerReference(h, obj, r.Scheme)
 }

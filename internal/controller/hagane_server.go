@@ -1,0 +1,498 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	hyperv1 "hyperspike.io/forge-operator/api/v1"
+)
+
+// haganeUID runs Hagane: its image is distroless, as nonroot.
+const haganeUID = 65532
+
+// haganeConfigHash is the pod annotation that rolls Hagane when one of
+// its Secrets changes.
+const haganeConfigHash = "hagane.hyperspike.io/config-hash"
+
+func haganePodSecurity() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   new(true),
+		RunAsUser:      new(int64(haganeUID)),
+		RunAsGroup:     new(int64(haganeUID)),
+		FSGroup:        new(int64(haganeUID)),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+// secretKeyVolume mounts only key of secret, as path: CloudNativePG's CA
+// Secret holds the CA's key too, which no pod should see.
+func secretKeyVolume(name, secret, key, path string) corev1.Volume {
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName: secret, DefaultMode: new(int32(0o440)), Items: []corev1.KeyToPath{{Key: key, Path: path}}}}}
+}
+
+func secretEnv(name, secret, key string) corev1.EnvVar {
+	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key}}}
+}
+
+// haganeDBEnv are the DSNs, from <name>-db.
+func haganeDBEnv(h *hyperv1.Hagane) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		secretEnv("HAGANE_DATABASE_URL", haganeDBSecret(h), "app-url"),
+		secretEnv("HAGANE_MIGRATE_DATABASE_URL", haganeDBSecret(h), "migrate-url"),
+	}
+}
+
+func haganeContainerSecurity() *corev1.SecurityContext {
+	return gitdbContainerSecurity()
+}
+
+// haganeMigrateJob runs hagane migrate, as the database's owner, and then
+// setup-roles, which gives hagane_app its password. The image has no shell,
+// so migrate is an init container.
+func haganeMigrateJob(h *hyperv1.Hagane) batchv1.JobSpec {
+	mounts := []corev1.VolumeMount{
+		{Name: "pg-ca", MountPath: "/etc/hagane/pg-ca", ReadOnly: true},
+		{Name: "db", MountPath: "/etc/hagane/db", ReadOnly: true},
+		{Name: tmpVolume, MountPath: tmpDir},
+	}
+	c := func(name string, args ...string) corev1.Container {
+		return corev1.Container{
+			Name: name, Image: haganeImage(h), Args: args, Env: haganeDBEnv(h),
+			SecurityContext: haganeContainerSecurity(), VolumeMounts: mounts,
+		}
+	}
+	return batchv1.JobSpec{
+		BackoffLimit: new(int32(3)),
+		Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: haganeSelector(h, "hagane-migrate")},
+			Spec: corev1.PodSpec{
+				RestartPolicy:                corev1.RestartPolicyNever,
+				AutomountServiceAccountToken: new(false),
+				SecurityContext:              haganePodSecurity(),
+				ImagePullSecrets:             h.Spec.ImagePullSecrets,
+				InitContainers:               []corev1.Container{c("migrate", "migrate")},
+				Containers:                   []corev1.Container{c("setup-roles", "setup-roles", "--app-password-file", "/etc/hagane/db/app-password")},
+				Volumes: []corev1.Volume{
+					secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
+					secretKeyVolume("db", haganeDBSecret(h), "app-password", "app-password"),
+					{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				},
+			},
+		},
+	}
+}
+
+// reconcileHaganeMigration runs the migrate Job of the image, one per
+// image, and once it has succeeded deletes the earlier ones: a failed Job
+// stays until the next one succeeds. Migrated follows it.
+func (r *HaganeReconciler) reconcileHaganeMigration(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	db := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Name: haganeDBSecret(h), Namespace: h.Namespace}, db); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.mark(h, conditionMigrated, metav1.ConditionFalse, reasonProgressing,
+				"waiting for CloudNativePG's owner Secret "+haganeDBCluster(h)+"-app")
+			return false, nil
+		}
+		return false, err
+	}
+	name := h.Name + "-migrate-" + haganeVersionSuffix(haganeImage(h))
+	state, err := r.runJob(ctx, h, name, "hagane-migrate", haganeMigrateJob(h))
+	if err != nil {
+		return false, err
+	}
+	switch state {
+	case jobRunning:
+		r.mark(h, conditionMigrated, metav1.ConditionFalse, reasonProgressing, "migrating Hagane's database for "+haganeImage(h))
+		return false, nil
+	case jobFailed:
+		r.mark(h, conditionMigrated, metav1.ConditionFalse, "MigrationFailed",
+			"the Job "+name+" failed; see its log, and delete it to retry")
+		return false, nil
+	}
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs, client.InNamespace(h.Namespace), client.MatchingLabels(haganeSelector(h, "hagane-migrate"))); err != nil {
+		return false, err
+	}
+	for i := range jobs.Items {
+		j := &jobs.Items[i]
+		if j.Name != name && metav1.IsControlledBy(j, h) {
+			if err := client.IgnoreNotFound(r.Delete(ctx, j, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+				return false, err
+			}
+		}
+	}
+	r.mark(h, conditionMigrated, metav1.ConditionTrue, "Migrated", "Hagane's database is migrated for "+haganeImage(h))
+	return true, nil
+}
+
+// haganeEnvNames are the variables the operator sets, which spec.env
+// can't override.
+func haganeOperatorEnv(env []corev1.EnvVar, extra []corev1.EnvVar) []corev1.EnvVar {
+	for _, e := range extra {
+		if !slices.ContainsFunc(env, func(o corev1.EnvVar) bool { return o.Name == e.Name }) {
+			env = append(env, e)
+		}
+	}
+	return env
+}
+
+// haganeServerPod is Hagane's pod: hagane serve with the install's
+// settings and the Secrets they come from.
+func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
+	router := gitdbName(h, "router")
+	routerHost := router + "." + h.Namespace + ".svc"
+	env := append(haganeDBEnv(h),
+		corev1.EnvVar{Name: "HAGANE_ADDR", Value: ":" + strconv.Itoa(haganeHTTPPort)},
+		corev1.EnvVar{Name: "HAGANE_METRICS_LISTEN", Value: ":" + strconv.Itoa(haganeMetricsPort)},
+		corev1.EnvVar{Name: "HAGANE_AUTHZ_LISTEN", Value: ":" + strconv.Itoa(haganeAuthzPort)},
+		corev1.EnvVar{Name: "HAGANE_AUTHZ_TLS_CERT", Value: "/etc/hagane/authz/tls.crt"},
+		corev1.EnvVar{Name: "HAGANE_AUTHZ_TLS_KEY", Value: "/etc/hagane/authz/tls.key"},
+		corev1.EnvVar{Name: "HAGANE_BASE_URL", Value: haganeURL(h)},
+		corev1.EnvVar{Name: "HAGANE_OPERATOR", Value: "forge-operator"},
+		corev1.EnvVar{Name: "HAGANE_GITDB_ADDR", Value: routerHost + ":" + strconv.Itoa(gitdbAPIPort)},
+		secretEnv("HAGANE_GITDB_TOKEN", gitdbName(h, "forge"), fieldToken),
+		secretEnv("HAGANE_GITDB_FORGE_ID", gitdbName(h, "forge"), "principal"),
+		// The authz certificate's ca.crt is the internal CA, which signs
+		// the router's certificate too.
+		corev1.EnvVar{Name: "HAGANE_GITDB_CA_FILE", Value: "/etc/hagane/authz/ca.crt"},
+		corev1.EnvVar{Name: "HAGANE_GITDB_GIT_URL", Value: "https://" + routerHost},
+		corev1.EnvVar{Name: "HAGANE_GITDB_POLICY_HOOK", Value: "1"},
+		corev1.EnvVar{Name: "HAGANE_VALKEY_URL", Value: "valkey://" + haganeValkey(h) + "." + h.Namespace + ".svc:6379"},
+		corev1.EnvVar{Name: "HAGANE_VALKEY_PASSWORD_FILE", Value: "/etc/hagane/valkey/password"},
+		corev1.EnvVar{Name: "HAGANE_EXPORT_DIR", Value: "/var/lib/hagane/export"},
+	)
+	mounts := []corev1.VolumeMount{
+		{Name: "pg-ca", MountPath: "/etc/hagane/pg-ca", ReadOnly: true},
+		{Name: "authz", MountPath: "/etc/hagane/authz", ReadOnly: true},
+		{Name: "valkey", MountPath: "/etc/hagane/valkey", ReadOnly: true},
+		{Name: tmpVolume, MountPath: tmpDir},
+		{Name: "export", MountPath: "/var/lib/hagane/export"},
+	}
+	volumes := []corev1.Volume{
+		secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
+		secretVolume("authz", haganeAuthz(h)),
+		secretKeyVolume("valkey", haganeValkey(h), PASSWORD, PASSWORD),
+		{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "export", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	var envFrom []corev1.EnvFromSource
+	if b := h.Spec.Blobs; b != nil {
+		env = append(env, corev1.EnvVar{Name: "HAGANE_BLOB_URL", Value: b.URL})
+		if b.Endpoint != "" {
+			env = append(env, corev1.EnvVar{Name: "HAGANE_BLOB_S3_ENDPOINT", Value: b.Endpoint})
+		}
+		if b.PathStyle {
+			env = append(env, corev1.EnvVar{Name: "HAGANE_BLOB_S3_PATH_STYLE", Value: "1"})
+		}
+		if b.CredentialsSecret != nil {
+			envFrom = append(envFrom, corev1.EnvFromSource{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: *b.CredentialsSecret}})
+		}
+	} else {
+		env = append(env, corev1.EnvVar{Name: "HAGANE_BLOB_URL", Value: "file:///var/lib/hagane/blobs"})
+		mounts = append(mounts, corev1.VolumeMount{Name: "blobs", MountPath: "/var/lib/hagane/blobs"})
+		volumes = append(volumes, corev1.Volume{Name: "blobs", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: haganeBlobs(h)}}})
+	}
+	if l := h.Spec.Licence; l != nil {
+		env = append(env, corev1.EnvVar{Name: "HAGANE_LICENCE_FILE", Value: "/etc/hagane/licence/licence"})
+		mounts = append(mounts, corev1.VolumeMount{Name: "licence", MountPath: "/etc/hagane/licence", ReadOnly: true})
+		volumes = append(volumes, secretKeyVolume("licence", l.Name, "licence", "licence"))
+	}
+	var inits []corev1.Container
+	if bao := h.Spec.Secrets.Bao; bao != nil {
+		env = append(env,
+			corev1.EnvVar{Name: "HAGANE_BAO_ADDR", Value: bao.Address},
+			corev1.EnvVar{Name: "HAGANE_BAO_TOKEN_FILE", Value: "/etc/hagane/bao/token"})
+		if bao.TransitMount != "" {
+			env = append(env, corev1.EnvVar{Name: "HAGANE_BAO_TRANSIT_MOUNT", Value: bao.TransitMount})
+		}
+		if bao.TransitKey != "" {
+			env = append(env, corev1.EnvVar{Name: "HAGANE_BAO_TRANSIT_KEY", Value: bao.TransitKey})
+		}
+		mounts = append(mounts, corev1.VolumeMount{Name: "bao", MountPath: "/etc/hagane/bao", ReadOnly: true})
+		volumes = append(volumes, secretKeyVolume("bao", bao.TokenSecret.Name, bao.TokenSecret.Key, fieldToken))
+	} else {
+		// Hagane refuses a key file its group can read, which a Secret's
+		// volume always is with fsGroup, so a copy is made, mode 0600, in
+		// memory. Hagane's image has no shell; gitdb-admin's has.
+		env = append(env, corev1.EnvVar{Name: "HAGANE_SECRETS_KEY_FILE", Value: "/var/run/hagane/key/secrets.key"})
+		mounts = append(mounts, corev1.VolumeMount{Name: fieldKey, MountPath: "/var/run/hagane/key", ReadOnly: true})
+		volumes = append(volumes,
+			secretKeyVolume("key-secret", haganeKeySecret(h), "secrets.key", "secrets.key"),
+			corev1.Volume{Name: fieldKey, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
+		inits = append(inits, corev1.Container{
+			Name:    "secrets-key",
+			Image:   gitdbImage(h, "admin"),
+			Command: []string{"/bin/sh", "-c", "cp /in/secrets.key /key/secrets.key && chmod 0600 /key/secrets.key"},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "key-secret", MountPath: "/in", ReadOnly: true},
+				{Name: fieldKey, MountPath: "/key"},
+			},
+			SecurityContext: haganeContainerSecurity(),
+		})
+	}
+	env = haganeOperatorEnv(env, h.Spec.Env)
+	c := corev1.Container{
+		Name:    haganeApp,
+		Image:   haganeImage(h),
+		Args:    []string{"serve"},
+		Env:     env,
+		EnvFrom: envFrom,
+		Ports: []corev1.ContainerPort{
+			{Name: httpPortName, ContainerPort: haganeHTTPPort},
+			{Name: "authz", ContainerPort: haganeAuthzPort},
+			{Name: portMetrics, ContainerPort: haganeMetricsPort},
+		},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromString(portMetrics)}},
+			PeriodSeconds: 5, FailureThreshold: 3,
+		},
+		LivenessProbe: &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromString(portMetrics)}},
+			PeriodSeconds: 10, FailureThreshold: 6,
+		},
+		SecurityContext: haganeContainerSecurity(),
+		VolumeMounts:    mounts,
+	}
+	if h.Spec.Resources != nil {
+		c.Resources = *h.Spec.Resources
+	}
+	ann := maps.Clone(h.Spec.PodAnnotations)
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[haganeConfigHash] = hash
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: haganeLabels(h, haganeApp), Annotations: ann},
+		Spec: corev1.PodSpec{
+			AutomountServiceAccountToken: new(false),
+			SecurityContext:              haganePodSecurity(),
+			ImagePullSecrets:             h.Spec.ImagePullSecrets,
+			NodeSelector:                 h.Spec.NodeSelector,
+			Tolerations:                  h.Spec.Tolerations,
+			Affinity:                     h.Spec.Affinity,
+			InitContainers:               inits,
+			Containers:                   []corev1.Container{c},
+			Volumes:                      volumes,
+		},
+	}
+}
+
+// haganeInputSecrets are the Secrets Hagane's pods read, whose changes
+// roll them.
+func haganeInputSecrets(h *hyperv1.Hagane) []string {
+	s := []string{haganeDBSecret(h), gitdbName(h, "forge"), haganeValkey(h)}
+	if h.Spec.Secrets.Bao != nil {
+		s = append(s, h.Spec.Secrets.Bao.TokenSecret.Name)
+	} else {
+		s = append(s, haganeKeySecret(h))
+	}
+	if h.Spec.Licence != nil {
+		s = append(s, h.Spec.Licence.Name)
+	}
+	if b := h.Spec.Blobs; b != nil && b.CredentialsSecret != nil {
+		s = append(s, b.CredentialsSecret.Name)
+	}
+	return s
+}
+
+// haganeSecretsHash hashes the input Secrets' data; a missing one counts
+// as empty.
+func (r *HaganeReconciler) haganeSecretsHash(ctx context.Context, h *hyperv1.Hagane) (string, error) {
+	var b strings.Builder
+	for _, name := range haganeInputSecrets(h) {
+		s := &corev1.Secret{}
+		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: h.Namespace}, s)
+		if client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+		b.WriteString(name + "=" + hashSecretData(s.Data) + ";")
+	}
+	return shortHash([]byte(b.String())), nil
+}
+
+// upsertHaganeServer keeps Hagane's Deployment, its authz certificate,
+// Services, blob volume, budget and network policies. It returns true once
+// a replica is available.
+func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Hagane, forge *gitdbForge) (bool, error) {
+	_ = forge
+	if err := r.upsertHaganeCert(ctx, h, haganeAuthz(h), haganeApp, haganeCA(h), certv1.CertificateSpec{
+		DNSNames: gitdbServiceDNS(h, haganeAuthz(h)),
+		Usages:   []certv1.KeyUsage{certv1.UsageServerAuth, certv1.UsageDigitalSignature},
+	}); err != nil {
+		return false, err
+	}
+	if h.Spec.Blobs == nil {
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: haganeBlobs(h), Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, pvc, haganeApp, func() error {
+			if !pvc.CreationTimestamp.IsZero() {
+				return nil
+			}
+			var size = haganeSize(nil)
+			var class string
+			if s := h.Spec.Storage; s != nil {
+				size = haganeSize(s.Size)
+				class = s.StorageClassName
+			}
+			pvc.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+			pvc.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: size}
+			if class != "" {
+				pvc.Spec.StorageClassName = new(class)
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+	}
+	hash, err := r.haganeSecretsHash(ctx, h)
+	if err != nil {
+		return false, err
+	}
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
+	if err := r.upsert(ctx, h, dep, haganeApp, func() error {
+		dep.Spec.Replicas = new(haganeReplicas(h))
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: haganeSelector(h, haganeApp)}
+		if h.Spec.Blobs == nil {
+			// One volume, which only one pod can mount.
+			dep.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+		} else {
+			dep.Spec.Strategy = rollingNoUnavailable()
+		}
+		dep.Spec.Template = haganeServerPod(h, hash)
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	for _, s := range []struct {
+		name  string
+		ports []corev1.ServicePort
+	}{
+		{h.Name, []corev1.ServicePort{
+			{Name: httpPortName, Port: 80, TargetPort: intstr.FromString(httpPortName)},
+			{Name: portMetrics, Port: haganeMetricsPort, TargetPort: intstr.FromString(portMetrics)},
+		}},
+		{haganeAuthz(h), []corev1.ServicePort{{Name: "authz", Port: haganeAuthzPort, TargetPort: intstr.FromString("authz")}}},
+	} {
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: s.name, Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, svc, haganeApp, func() error {
+			svc.Spec.Selector = haganeSelector(h, haganeApp)
+			svc.Spec.Ports = s.ports
+			return nil
+		}); err != nil {
+			return false, err
+		}
+	}
+	pdb := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
+	if haganeReplicas(h) > 1 {
+		if err := r.upsertPDB(ctx, h, h.Name, haganeApp, haganeSelector(h, haganeApp)); err != nil {
+			return false, err
+		}
+	} else if err := r.deleteHaganeOwned(ctx, h, pdb); err != nil {
+		return false, err
+	}
+	if err := r.upsertHaganeNetworkPolicies(ctx, h); err != nil {
+		return false, err
+	}
+	return dep.Status.AvailableReplicas > 0, nil
+}
+
+// haganeNetworkPolicies are the install's policies. The doors, Hagane's
+// HTTP port and the routers, are open: the ingress controller's or the
+// Gateway's pods are the cluster's to say. Everything else takes only its
+// callers, and metrics from anywhere.
+func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
+	pods := func(component string) netv1.NetworkPolicyPeer {
+		return netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: haganeSelector(h, component)}}
+	}
+	install := netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+		appInstanceLabel: h.Name, appPartOfLabel: haganeApp}}}
+	namespace := func(ns string) netv1.NetworkPolicyPeer {
+		return netv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"kubernetes.io/metadata.name": ns}}}
+	}
+	nodes := netv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+		appNameLabel: "gitdb-node", "gitdb.hyperspike.io/nodeset": gitdbName(h, "node")}}}
+	ports := func(ps ...int32) []netv1.NetworkPolicyPort {
+		out := make([]netv1.NetworkPolicyPort, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, netv1.NetworkPolicyPort{Port: new(intstr.FromInt32(p))})
+		}
+		return out
+	}
+	policy := func(name string, sel map[string]string, rules ...netv1.NetworkPolicyIngressRule) *netv1.NetworkPolicy {
+		return &netv1.NetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace},
+			Spec: netv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: sel},
+				PolicyTypes: []netv1.PolicyType{netv1.PolicyTypeIngress},
+				Ingress:     rules,
+			},
+		}
+	}
+	metrics := func(p int32) netv1.NetworkPolicyIngressRule { return netv1.NetworkPolicyIngressRule{Ports: ports(p)} }
+	return []*netv1.NetworkPolicy{
+		policy(h.Name, haganeSelector(h, haganeApp),
+			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort)}),
+		policy(gitdbName(h, "node"), nodes.PodSelector.MatchLabels,
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods("gitdb-reconciler"), nodes},
+				Ports: ports(7001, 7002, 7003)},
+			metrics(gitdbMetricsPort)),
+		policy(gitdbName(h, "reconciler"), haganeSelector(h, "gitdb-reconciler"), metrics(gitdbMetricsPort)),
+		policy(gitdbName(h, gitdbOperatorPart), haganeSelector(h, "gitdb-operator"), metrics(gitdbMetricsPort)),
+		policy(haganeDBCluster(h), map[string]string{"cnpg.io/cluster": haganeDBCluster(h)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{install, nodes, namespace(cnpgOperatorNamespace),
+				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/cluster": haganeDBCluster(h)}}}},
+				Ports: ports(5432, 8000)},
+			metrics(postgresMetricsPort)),
+		policy(haganeValkey(h), map[string]string{appNameLabel: "valkey", appInstanceLabel: haganeValkey(h)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(haganeApp), namespace(valkeyOperatorNamespace),
+				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{appInstanceLabel: haganeValkey(h)}}}}},
+			metrics(valkeyMetricsPort)),
+	}
+}
+
+func (r *HaganeReconciler) upsertHaganeNetworkPolicies(ctx context.Context, h *hyperv1.Hagane) error {
+	for _, want := range haganeNetworkPolicies(h) {
+		np := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: want.Name, Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, np, "network-policy", func() error {
+			np.Spec = want.Spec
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

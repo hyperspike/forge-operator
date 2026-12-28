@@ -56,19 +56,19 @@ const (
 // haganeLabels are the labels of a Hagane's objects of component.
 func haganeLabels(h *hyperv1.Hagane, component string) map[string]string {
 	return map[string]string{
-		appNameLabel:                  "hagane",
-		"app.kubernetes.io/instance":  h.Name,
+		appNameLabel:                  haganeApp,
+		appInstanceLabel:              h.Name,
 		"app.kubernetes.io/component": component,
-		"app.kubernetes.io/part-of":   "hagane",
+		appPartOfLabel:                haganeApp,
 	}
 }
 
 // haganeSelector selects the pods of one component of a Hagane.
 func haganeSelector(h *hyperv1.Hagane, component string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/instance":  h.Name,
+		appInstanceLabel:              h.Name,
 		"app.kubernetes.io/component": component,
-		"app.kubernetes.io/part-of":   "hagane",
+		appPartOfLabel:                haganeApp,
 	}
 }
 
@@ -163,7 +163,6 @@ func haganePGClientCA(h *hyperv1.Hagane) string     { return h.Name + "-pg-clien
 func haganePGClient(h *hyperv1.Hagane) string       { return h.Name + "-pg-client" }
 func haganeReplicationTLS(h *hyperv1.Hagane) string { return haganeDBCluster(h) + "-replication" }
 func haganeDBSecret(h *hyperv1.Hagane) string       { return h.Name + "-db" }
-func haganeOwnerSecret(h *hyperv1.Hagane) string    { return h.Name + "-hagane-owner" }
 func haganeKeySecret(h *hyperv1.Hagane) string      { return h.Name + "-secrets-key" }
 func haganeAuthz(h *hyperv1.Hagane) string          { return h.Name + "-authz" }
 func haganeBlobs(h *hyperv1.Hagane) string          { return h.Name + "-blobs" }
@@ -174,3 +173,23 @@ func gitdbName(h *hyperv1.Hagane, part string) string {
 // haganeVersionSuffix names a Job for one image: a short hash, since a
 // version may hold characters names can't.
 func haganeVersionSuffix(image string) string { return shortHash([]byte(image))[:10] }
+
+// Words the install's objects share with the rest of the package.
+const (
+	appPartOfLabel    = "app.kubernetes.io/part-of"
+	portMetrics       = "metrics"
+	pgOff             = "off"
+	kindRole          = "Role"
+	certManagerGroup  = "cert-manager.io"
+	fieldName         = "name"
+	fieldKey          = "key"
+	gitdbOperatorPart = "operator"
+	haganeApp         = "hagane"
+	schemePostgres    = "postgres"
+	resSecrets        = "secrets"
+	portSSH           = "ssh"
+	fieldToken        = "token"
+	verbWatch         = "watch"
+	verbPatch         = "patch"
+	verbUpdate        = "update"
+)

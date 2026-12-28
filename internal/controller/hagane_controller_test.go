@@ -18,6 +18,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
@@ -27,6 +32,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -77,12 +84,40 @@ func haganeScheme() *runtime.Scheme {
 	return s
 }
 
+// fakeGitdbAdmin answers the admin API calls the bootstrap makes.
+type fakeGitdbAdmin struct {
+	mu    sync.Mutex
+	calls []string
+	auth  []string
+}
+
+func (f *fakeGitdbAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/v1/orgs":
+		// A retry after a partial bootstrap finds the org there.
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "already exists"})
+	case "/api/v1/tokens":
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 9, fieldToken: "gdbs_forge"})
+	case "/api/v1/whoami":
+		_ = json.NewEncoder(w).Encode(map[string]any{"principal": 42, "kind": "service"})
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1})
+	}
+}
+
 var _ = Describe("Hagane install", func() {
 	ctx := context.Background()
 	var (
-		c client.Client
-		r *HaganeReconciler
-		h *hyperv1.Hagane
+		c     client.Client
+		r     *HaganeReconciler
+		h     *hyperv1.Hagane
+		admin *fakeGitdbAdmin
 	)
 	key := client.ObjectKey{Name: "hg", Namespace: DEFAULT}
 	nn := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: DEFAULT} }
@@ -105,6 +140,20 @@ var _ = Describe("Hagane install", func() {
 		GinkgoHelper()
 		Expect(c.Get(ctx, nn(name), obj)).To(Succeed(), name)
 	}
+	finishJob := func(name string) {
+		GinkgoHelper()
+		job := &batchv1.Job{}
+		get(job, name)
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+		Expect(c.Status().Update(ctx, job)).To(Succeed())
+	}
+	envOf := func(cn corev1.Container) map[string]string {
+		out := map[string]string{}
+		for _, e := range cn.Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
 
 	BeforeEach(func() {
 		mapper := meta.NewDefaultRESTMapper(nil)
@@ -118,10 +167,15 @@ var _ = Describe("Hagane install", func() {
 			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
 				&appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).Build()
 		c = fc
-		r = &HaganeReconciler{Client: c, Scheme: s, Recorder: events.NewFakeRecorder(1000)}
+		admin = &fakeGitdbAdmin{}
+		srv := httptest.NewTLSServer(admin)
+		DeferCleanup(srv.Close)
+		r = &HaganeReconciler{Client: c, Scheme: s, Recorder: events.NewFakeRecorder(1000),
+			HTTP:     func([]byte) *http.Client { return srv.Client() },
+			GitdbURL: func(*hyperv1.Hagane) string { return srv.URL }}
 	})
 
-	It("makes the CAs, Postgres and Valkey", func() {
+	It("installs Postgres, Valkey, gitdb and Hagane, in order", func() {
 		By("making the CAs, the database and the cache first")
 		reconcileOnce()
 		Expect(h.Finalizers).To(ContainElement(haganeFinalizer))
@@ -169,11 +223,218 @@ var _ = Describe("Hagane install", func() {
 
 		ing := &netv1.Ingress{}
 		get(ing, "hg")
-		Expect(ing.Spec.Rules[0].Host).To(Equal("git.example.com"))
+		Expect(ing.Spec.Rules[0].Host).To(Equal(anubisTestHost))
 		Expect(ing.Spec.TLS[0].SecretName).To(Equal("hg-tls"))
 		pub := &certv1.Certificate{}
 		get(pub, "hg-tls")
 		Expect(pub.Spec.IssuerRef.Name).To(Equal("letsencrypt"))
 
+		By("migrating gitdb and Hagane once Postgres is up")
+		cl.Status.ReadyInstances = 1
+		Expect(c.Status().Update(ctx, cl)).To(Succeed())
+		for _, db := range []*cnpgv1.Database{gitdbDB, signals} {
+			db.Status.Applied = new(true)
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-db-app", Namespace: DEFAULT},
+			Data: map[string][]byte{"username": []byte(haganeOwnerRole), PASSWORD: []byte("owner-pw")}})).To(Succeed())
+		reconcileOnce()
+		Expect(condition(conditionDatabaseReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionGitdbReady).Message).To(ContainSubstring("migrating gitdb"))
+
+		db := &corev1.Secret{}
+		get(db, "hg-db")
+		Expect(string(db.Data["migrate-url"])).To(HavePrefix("postgres://hagane_owner:owner-pw@hg-db-rw.default.svc:5432/hagane?"))
+		Expect(string(db.Data["app-url"])).To(HavePrefix("postgres://hagane_app:"))
+		Expect(string(db.Data["app-url"])).To(ContainSubstring("sslmode=verify-full"))
+
+		kek := &corev1.Secret{}
+		get(kek, "hg-gitdb-router")
+		Expect(string(kek.Data["platform.kek"])).To(HavePrefix("v1 "))
+		Expect(string(kek.Data["ssh_host_ed25519_key"])).To(HavePrefix("-----BEGIN PRIVATE KEY-----"))
+		rec := &corev1.Secret{}
+		get(rec, "hg-gitdb-reconciler")
+		Expect(rec.Data["platform.kek"]).To(Equal(kek.Data["platform.kek"]))
+
+		mtls := &certv1.Certificate{}
+		get(mtls, "hg-gitdb-router-mtls")
+		Expect(mtls.Spec.URIs).To(ConsistOf("spiffe://gitdb/router/hg-gitdb-router"))
+		pgCert := &certv1.Certificate{}
+		get(pgCert, "hg-gitdb-operator-pg")
+		Expect(pgCert.Spec.CommonName).To(Equal("gitdb_operator"))
+		Expect(pgCert.Spec.IssuerRef.Name).To(Equal("hg-pg-client"))
+
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		var gitdbMigrate, haganeMigrate string
+		for _, j := range jobs.Items {
+			switch {
+			case strings.HasPrefix(j.Name, "hg-gitdb-migrate-"):
+				gitdbMigrate = j.Name
+				Expect(j.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"migrate", "up"}))
+				Expect(envOf(j.Spec.Template.Spec.Containers[0])["GITDB_ADMIN_DSN"]).
+					To(HavePrefix("postgres://gitdb_migrator@hg-db-rw.default.svc:5432/gitdb?sslmode=verify-full"))
+			case strings.HasPrefix(j.Name, "hg-migrate-"):
+				haganeMigrate = j.Name
+				Expect(j.Spec.Template.Spec.InitContainers[0].Args).To(Equal([]string{"migrate"}))
+				Expect(j.Spec.Template.Spec.Containers[0].Args).To(Equal(
+					[]string{"setup-roles", "--app-password-file", "/etc/hagane/db/app-password"}))
+			}
+		}
+		Expect(gitdbMigrate).NotTo(BeEmpty())
+		Expect(haganeMigrate).NotTo(BeEmpty())
+
+		By("deploying gitdb, with the routers paused for gitdb-operator")
+		finishJob(gitdbMigrate)
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-valkey", Namespace: DEFAULT},
+			Data: map[string][]byte{PASSWORD: []byte("vk")}})).To(Succeed())
+		reconcileOnce()
+		ns := &unstructured.Unstructured{}
+		ns.SetGroupVersionKind(nodeSetGVK)
+		get(ns, "hg-gitdb-node")
+		replicas, _, _ := unstructured.NestedInt64(ns.Object, "spec", "replicas")
+		Expect(replicas).To(Equal(int64(3)))
+		issuer, _, _ := unstructured.NestedString(ns.Object, "spec", "certificates", schemePostgres, fieldName)
+		Expect(issuer).To(Equal("hg-pg-client"))
+		after, _, _ := unstructured.NestedStringSlice(ns.Object, "spec", "gates", "after")
+		Expect(after).To(ConsistOf("hg-gitdb-router"))
+
+		router := &appsv1.Deployment{}
+		get(router, "hg-gitdb-router")
+		Expect(router.Spec.Paused).To(BeTrue())
+		Expect(envOf(router.Spec.Template.Spec.Containers[0])).NotTo(HaveKey("GITDB_AUTHZ_PROVIDER_ADDR"),
+			"Hagane can't answer before it has its gitdb account")
+		get(&appsv1.Deployment{}, "hg-gitdb-reconciler")
+		op := &appsv1.Deployment{}
+		get(op, "hg-gitdb-operator")
+		Expect(op.Spec.Template.Spec.ServiceAccountName).To(Equal("hg-gitdb-operator"))
+		get(&rbacv1.Role{}, "hg-gitdb-operator")
+		Expect(c.Get(ctx, client.ObjectKey{Name: "default-hg-gitdb-operator"}, &rbacv1.ClusterRole{})).To(Succeed())
+		Expect(condition(conditionGitdbReady).Message).To(ContainSubstring("waiting for gitdb's nodes"))
+
+		By("bootstrapping gitdb once a router is up")
+		router.Status.AvailableReplicas = 1
+		Expect(c.Status().Update(ctx, router)).To(Succeed())
+		reconcileOnce()
+		boot := &batchv1.Job{}
+		get(boot, "hg-gitdb-bootstrap")
+		Expect(boot.Spec.Template.Spec.Containers[0].Args[1]).To(ContainSubstring("gitdb-admin bootstrap --name forge-operator"))
+
+		finishJob("hg-gitdb-bootstrap")
+		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hg-gitdb-bootstrap-x", Namespace: DEFAULT,
+			Labels: map[string]string{"job-name": "hg-gitdb-bootstrap"}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gitdb-admin", Image: "x"}}}})).To(Succeed())
+		pod := &corev1.Pod{}
+		get(pod, "hg-gitdb-bootstrap-x")
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "gitdb-admin",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "gdb_root\n"}}}}
+		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		reconcileOnce()
+		root := &corev1.Secret{}
+		get(root, "hg-gitdb-root")
+		Expect(string(root.Data[fieldToken])).To(Equal("gdb_root"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-gitdb-bootstrap"), &batchv1.Job{}))).To(BeTrue(),
+			"the Job goes, so its pod's token does")
+
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-ca", Namespace: DEFAULT},
+			Data: map[string][]byte{caCertKey: []byte("ca")}})).To(Succeed())
+		reconcileOnce()
+		Expect(admin.calls).To(Equal([]string{
+			"POST /api/v1/orgs",
+			"POST /api/v1/orgs/forge/service-accounts",
+			"PUT /api/v1/orgs/forge/service-accounts/hagane/act-as",
+			"PUT /api/v1/orgs/forge/service-accounts/hagane/site-admin",
+			"POST /api/v1/issuers",
+			"POST /api/v1/tokens",
+			"GET /api/v1/whoami",
+		}))
+		Expect(admin.auth[0]).To(Equal("Bearer gdb_root"))
+		Expect(admin.auth[6]).To(Equal("Bearer gdbs_forge"))
+		forge := &corev1.Secret{}
+		get(forge, "hg-gitdb-forge")
+		Expect(string(forge.Data[fieldToken])).To(Equal("gdbs_forge"))
+		Expect(string(forge.Data["principal"])).To(Equal("42"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-gitdb-root"), &corev1.Secret{}))).To(BeTrue())
+
+		By("pointing the routers at Hagane and starting Hagane once it has migrated")
+		reconcileOnce()
+		get(router, "hg-gitdb-router")
+		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_AUTHZ_PROVIDER_ADDR", "hg-authz.default.svc:9443"))
+		Expect(condition(conditionGitdbReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionReady).Reason).To(Equal("CacheNotReady"))
+
+		vk.Status.Ready = true
+		Expect(c.Status().Update(ctx, vk)).To(Succeed())
+		finishJob(haganeMigrate)
+		reconcileOnce()
+		Expect(condition(conditionMigrated).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionCacheReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
+
+		dep := &appsv1.Deployment{}
+		get(dep, "hg")
+		Expect(dep.Spec.Strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType), "the blob volume takes one pod")
+		pod0 := dep.Spec.Template.Spec
+		Expect(pod0.Containers[0].Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+		Expect(pod0.Containers[0].Args).To(Equal([]string{"serve"}))
+		env := envOf(pod0.Containers[0])
+		Expect(env).To(HaveKeyWithValue("HAGANE_BASE_URL", "https://git.example.com"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_GITDB_ADDR", "hg-gitdb-router.default.svc:9443"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_SECRETS_KEY_FILE", "/var/run/hagane/key/secrets.key"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_BLOB_URL", "file:///var/lib/hagane/blobs"))
+		Expect(env).To(HaveKey("HAGANE_GITDB_TOKEN"))
+		Expect(pod0.InitContainers).To(HaveLen(1))
+		Expect(dep.Spec.Template.Annotations).To(HaveKey(haganeConfigHash))
+		get(&corev1.Service{}, "hg")
+		get(&corev1.Service{}, "hg-authz")
+		get(&corev1.PersistentVolumeClaim{}, "hg-blobs")
+		get(&netv1.NetworkPolicy{}, "hg-gitdb-node")
+		get(&netv1.NetworkPolicy{}, "hg-db")
+		Expect(condition(conditionReady).Reason).To(Equal(reasonProgressing))
+
+		By("being Ready once Hagane is available")
+		dep.Status.AvailableReplicas = 1
+		Expect(c.Status().Update(ctx, dep)).To(Succeed())
+		reconcileOnce()
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(h.Status.Version).To(Equal("0.42.0"))
+
+		By("deleting the cluster-scoped roles with the Hagane")
+		Expect(c.Delete(ctx, h)).To(Succeed())
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: "default-hg-gitdb-operator"}, &rbacv1.ClusterRole{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(c.Get(ctx, key, &hyperv1.Hagane{}))).To(BeTrue())
+	})
+
+	It("seals with OpenBao when spec.secrets.bao is set, and makes no key", func() {
+		h.Spec.Secrets.Bao = &hyperv1.HaganeBaoSpec{Address: "https://bao.vault.svc:8200",
+			TokenSecret: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bao"}, Key: fieldToken}}
+		pod := haganeServerPod(h, "x")
+		env := envOf(pod.Spec.Containers[0])
+		Expect(env).To(HaveKeyWithValue("HAGANE_BAO_ADDR", "https://bao.vault.svc:8200"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_BAO_TOKEN_FILE", "/etc/hagane/bao/token"))
+		Expect(env).NotTo(HaveKey("HAGANE_SECRETS_KEY_FILE"))
+		Expect(pod.Spec.InitContainers).To(BeEmpty())
+	})
+
+	It("keeps the operator's settings over spec.env", func() {
+		h.Spec.Env = []corev1.EnvVar{{Name: "HAGANE_BASE_URL", Value: "https://evil"}, {Name: "HAGANE_TRUSTED_PROXIES", Value: "10.0.0.0/8"}}
+		env := envOf(haganeServerPod(h, "x").Spec.Containers[0])
+		Expect(env).To(HaveKeyWithValue("HAGANE_BASE_URL", "https://git.example.com"))
+		Expect(env).To(HaveKeyWithValue("HAGANE_TRUSTED_PROXIES", "10.0.0.0/8"))
+	})
+
+	It("mounts only the CA's certificate from CloudNativePG's CA Secret", func() {
+		for _, v := range haganeServerPod(h, "x").Spec.Volumes {
+			if v.Secret != nil && v.Secret.SecretName == "hg-db-ca" {
+				Expect(v.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: caCertKey, Path: caCertKey}}))
+			}
+		}
+		for _, v := range (gitdbService{part: "router", login: "gitdb_router"}).volumes(h) {
+			if v.Secret != nil && v.Secret.SecretName == "hg-db-ca" {
+				Expect(v.Secret.Items).To(HaveLen(1))
+			}
+		}
 	})
 })
