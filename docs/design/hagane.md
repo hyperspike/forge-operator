@@ -47,7 +47,9 @@ spec:
   - **One-shot commands:** `migrate`, `maintenance on|off`, `upgrade check|plan`, `licence install`, `idp add`, `sync-gitdb-users`.
 - **gitdb is separate.**
   - Its nodes are a `NodeSet` (`gitdb.hyperspike.io/v1alpha1`), which gitdb-operator rolls.
-  - Its router, reconciler and migrate Job are templates in gitdb's Helm chart, not resources of gitdb-operator. forge-operator deploys those three itself.
+  - gitdb-operator is one per gitdb install, namespaced, as gitdb's chart runs it. It logs into gitdb's database as `gitdb_operator` and makes each node's login (`node_<id>`).
+  - Its router, reconciler and migrate Job are templates in gitdb's Helm chart, not resources of gitdb-operator. forge-operator deploys those, and the gitdb-operator, itself.
+  - Nodes always log into Postgres with client certificates, and the chart's default is certificates for every gitdb service.
   - Hagane reaches gitdb's router on 9443 with a bearer token for the `forge/hagane` service account.
   - The router calls back into Hagane's authz service.
   - gitdb trusts Hagane's `HAGANE_BASE_URL` as an OIDC issuer for users' git tokens.
@@ -123,11 +125,12 @@ Conditions:
 
 ### Install, in order
 
-1. **Dependencies.** The `forgeDependencies` table gains CNPG, valkey-operator, gitdb-operator (the `NodeSet` CRD) and cert-manager. A missing one sets `Ready=False` with its reason, as it does for `Forge`.
+1. **Dependencies.** The `forgeDependencies` table gains CNPG, valkey-operator and cert-manager. A missing one sets `Ready=False` with its reason, as it does for `Forge`. forge-operator applies gitdb's `NodeSet` CRD with its own, from a copy pinned to the gitdb release it deploys.
 2. **Postgres.**
    - A `Cluster` `<name>-db` on Hagane's Postgres image, `ghcr.io/hyperspike/hagane-postgres:18`. It is CloudNativePG's own standard image (uid 26, pgvector) with pgGraph, hypopg, pg_qualstats and pg_stat_kcache added, built from Hagane's `deploy/graph-postgres` (`make image-postgres`). Its `spec.postgresql.shared_preload_libraries` is `graph`, `pg_stat_statements`, `pg_stat_kcache`, `pg_qualstats` and `auto_explain`, with the settings that Dockerfile's compose stage passes on its command line. The superuser Secret is read only by the operator.
    - `Database`s for `hagane`, `hagane_signals` and `gitdb`, with `pg_trgm`.
    - `DatabaseRole`s `hagane_owner` (the migrator; given `pg_create_restore_point`) and `gitdb_owner` (BYPASSRLS, CREATEROLE), each with a generated password Secret.
+   - The `Cluster` trusts a client CA the operator makes (an `Issuer` of its own, given to CNPG as `spec.certificates.clientCASecret`, with the `streaming_replica` certificate it signs as `replicationTLSSecret`). gitdb's services and nodes log in with certificates from it, whose common name is their login, through `pg_hba` lines for gitdb's database only. Hagane's logins use passwords.
    - The login roles (`hagane_app`, `gitdb_router`, `gitdb_reconciler`) come after migrations, below.
    - With `graph`: a `Database` `codeboard` with `vector` and `graph`, and its owner role. The `codeboard_graph_reader` role needs BYPASSRLS, which only the superuser can grant, so the operator does that one.
 3. **Valkey.** A `Valkey` `<name>-valkey`, with AOF on.
@@ -140,7 +143,7 @@ Conditions:
      - the search nodes.
 5. **gitdb.**
    - A Job `<name>-gitdb-migrate` (`gitdb-admin migrate up`), then the login roles' passwords (`gitdb-admin` does `node_<id>` itself).
-   - The `NodeSet` `<name>-gitdb`, and the router and reconciler Deployments, as gitdb's chart has them.
+   - The `NodeSet` `<name>-gitdb`; the router, reconciler and gitdb-operator Deployments, with their certificates, Services, PDBs, ServiceAccount and RBAC, as gitdb's chart has them. The routers start paused, and gitdb-operator unpauses them after the nodes roll.
    - A bootstrap Job, run once and idempotent:
      - `gitdb-admin bootstrap`;
      - the `forge` org and the `hagane` service account, with act-as and site-admin;
@@ -246,7 +249,7 @@ The operator needs these first, in the Hagane repo:
 ## Decided
 
 Dan, 2026-12-27:
-1. **gitdb-operator is installed by the user,** as CNPG and valkey-operator are, and is listed in the dependency table.
+1. **forge-operator runs a gitdb-operator for each `Hagane`,** as gitdb's chart does, and applies the `NodeSet` CRD itself. (First proposed as installed by the user, as CNPG is; it can't be, because each gitdb-operator has its own database login.)
 2. **One CNPG `Cluster` holds gitdb's database with Hagane's** by default; `gitdb.postgres` gives gitdb one of its own.
 3. **The internal CA is one per `Hagane`,** chained to `trustCertIssuer` when one is given.
 4. **Every `Cluster` runs Hagane's own Postgres image** for CloudNativePG, so the code graph's extensions are there whenever `graph` is turned on.
