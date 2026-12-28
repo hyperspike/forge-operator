@@ -199,7 +199,7 @@ var _ = Describe("Hagane install", func() {
 		Expect(cl.Spec.ImageName).To(Equal(haganePostgresImage))
 		Expect(cl.Spec.Certificates.ClientCASecret).To(Equal("hg-pg-client-ca"))
 		Expect(cl.Spec.Certificates.ReplicationTLSSecret).To(Equal("hg-db-replication"))
-		Expect(cl.Spec.PostgresConfiguration.AdditionalLibraries).To(ConsistOf("graph", "pg_stat_kcache", "pg_qualstats"))
+		Expect(cl.Spec.PostgresConfiguration.AdditionalLibraries).To(Equal([]string{"graph", "pg_stat_statements", "pg_stat_kcache", "pg_qualstats"}))
 		Expect(cl.Spec.PostgresConfiguration.Parameters).To(HaveKeyWithValue("auto_explain.log_min_duration", "250ms"))
 		Expect(cl.Spec.PostgresConfiguration.PgHBA).To(ConsistOf(
 			"hostssl gitdb gitdb_migrator,gitdb_router,gitdb_reconciler,gitdb_operator,+gitdb_node all cert"))
@@ -212,6 +212,16 @@ var _ = Describe("Hagane install", func() {
 		signals := &cnpgv1.Database{}
 		get(signals, "hg-hagane-signals")
 		Expect(signals.Spec.Name).To(Equal(haganeSignalsDatabase))
+		haganeDB := &cnpgv1.Database{}
+		get(haganeDB, "hg-hagane")
+		Expect(haganeDB.Spec.Name).To(Equal(haganeDatabase))
+		Expect(haganeDB.Spec.Owner).To(Equal(haganeOwnerRole))
+		for _, db := range []*cnpgv1.Database{gitdbDB, signals, haganeDB} {
+			Expect(db.Spec.Permissions.Connect).To(ConsistOf(HaveField("Name", "public")),
+				"CloudNativePG takes CONNECT from PUBLIC")
+		}
+		Expect(cl.Spec.PostgresConfiguration.Parameters).NotTo(HaveKey(HavePrefix("pg_stat_statements.")),
+			"or CloudNativePG creates the extension in every database")
 
 		vk := &valkeyv1.Valkey{}
 		get(vk, "hg-valkey")
@@ -232,7 +242,7 @@ var _ = Describe("Hagane install", func() {
 		By("migrating gitdb and Hagane once Postgres is up")
 		cl.Status.ReadyInstances = 1
 		Expect(c.Status().Update(ctx, cl)).To(Succeed())
-		for _, db := range []*cnpgv1.Database{gitdbDB, signals} {
+		for _, db := range []*cnpgv1.Database{gitdbDB, signals, haganeDB} {
 			db.Status.Applied = new(true)
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
 		}

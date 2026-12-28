@@ -42,10 +42,12 @@ import (
 // with in Hagane's compose stack (deploy/graph-postgres's Dockerfile):
 // pg_qualstats samples 1 statement in 100 and keeps no constants, and
 // auto_explain logs plans slower than 250 ms, never their parameters.
-// CloudNativePG preloads pg_stat_statements and auto_explain itself once
-// their settings are set.
+// CloudNativePG preloads auto_explain itself once its settings are set.
+// No pg_stat_statements setting is set (its default, track top, is
+// Hagane's): CloudNativePG would then also create the extension in every
+// database, as the superuser, and Hagane's first migration, revoking
+// EXECUTE on every function in public, fails on functions it doesn't own.
 var haganePostgresParameters = map[string]string{
-	"pg_stat_statements.track":              "top",
 	"pg_qualstats.sample_rate":              "0.01",
 	"pg_qualstats.track_constants":          pgOff,
 	"auto_explain.log_min_duration":         "250ms",
@@ -57,8 +59,9 @@ var haganePostgresParameters = map[string]string{
 }
 
 // haganePreload are the libraries the image adds, preloaded besides the
-// ones CloudNativePG manages.
-var haganePreload = []string{"graph", "pg_stat_kcache", "pg_qualstats"}
+// ones CloudNativePG manages, and pg_stat_statements, which
+// pg_stat_kcache refuses to start without, loaded before it.
+var haganePreload = []string{"graph", "pg_stat_statements", "pg_stat_kcache", "pg_qualstats"}
 
 // gitdbCertLogins log into gitdb's database with client certificates from
 // the install's Postgres client CA: gitdb's chart default, and the only way
@@ -205,10 +208,14 @@ func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
 	return spec
 }
 
-// upsertHaganePostgres keeps the Cluster and the databases beside Hagane's:
-// hagane_signals, which Hagane's migrator owns, and gitdb, which gitdb's
-// does. ready is true once the cluster is healthy and both are applied,
-// and DatabaseReady says so.
+// upsertHaganePostgres keeps the Cluster and its databases: hagane, made
+// by the bootstrap, hagane_signals, which Hagane's migrator owns too, and
+// gitdb, which gitdb's does. CloudNativePG takes CONNECT from PUBLIC on
+// every database it makes; each is given it back, as Postgres has it by
+// default and gitdb and Hagane expect: their logins are made later, by
+// their migrations, and pg_hba and their grants still say who gets in.
+// ready is true once the cluster is healthy and all are applied, and
+// DatabaseReady says so.
 func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
 	if haganeGraphOn(h) {
 		// Before the Cluster, whose managed role reads it.
@@ -240,6 +247,7 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 	}
 	applied := true
 	dbs := []struct{ object, name, owner string }{
+		{h.Name + "-hagane", haganeDatabase, haganeOwnerRole},
 		{h.Name + "-hagane-signals", haganeSignalsDatabase, haganeOwnerRole},
 		{h.Name + "-gitdb", gitdbDatabase, gitdbMigratorRole},
 	}
@@ -253,6 +261,7 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 			db.Spec.Owner = d.owner
 			db.Spec.ClusterRef = corev1.LocalObjectReference{Name: haganeDBCluster(h)}
 			db.Spec.ReclaimPolicy = cnpgv1.DatabaseReclaimRetain
+			db.Spec.Permissions = &cnpgv1.DatabasePermissionsSpec{Connect: []cnpgv1.UsageSpec{{Name: "public"}}}
 			switch d.name {
 			case gitdbDatabase:
 				db.Spec.Extensions = []cnpgv1.ExtensionSpec{{DatabaseObjectSpec: cnpgv1.DatabaseObjectSpec{
