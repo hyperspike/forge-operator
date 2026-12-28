@@ -221,6 +221,67 @@ mode, configured through Gateway API resources (`AgentgatewayBackend` and
 `HTTPRoute`) instead of a file. The Runner only needs a Service with a
 selector, so either mode works.
 
+#### Caller identity on Forgejo
+
+agentgateway can tell callers apart by the job's Actions ID token. It
+checks the token against Forgejo's keys, removes it before calling the
+provider, and can log its claims:
+
+```yaml
+llm:
+  policies:
+    jwtAuth:
+      mode: optional        # strict refuses requests without a token
+      issuer: https://git.example.com/api/actions   # ROOT_URL plus api/actions
+      audiences: [agentgateway]
+      jwks:
+        # The issuer is only matched as a string, so the keys can come
+        # from the forge's Service when the gateway can't reach ROOT_URL.
+        url: http://forge.forge.svc/api/actions/.well-known/keys
+frontendPolicies:
+  accessLog:
+    add:
+      forge.repository: jwt.repository
+      forge.run_id: jwt.run_id
+      forge.workflow_ref: jwt.workflow_ref
+```
+
+If the Forge has a NetworkPolicy, let the gateway's pods in through
+`networkPolicy.ingressFrom`, or it can't fetch the keys.
+
+The job turns ID tokens on with `enable-openid-connect: true` on the job
+or workflow; Forgejo ignores `permissions: id-token: write`. A token lasts
+an hour (`[actions] ID_TOKEN_EXPIRATION_TIME`), so a longer job must fetch
+another.
+
+gitea-runner 6.1 doesn't set `ACTIONS_ID_TOKEN_REQUEST_URL` or
+`ACTIONS_ID_TOKEN_REQUEST_TOKEN` for Forgejo's jobs: it reads Gitea's
+names for them, and Forgejo sends them under others
+([#996](https://github.com/hyperspike/forge-operator/issues/996)). Until
+gitea-runner reads Forgejo's names, the job builds the request itself. The
+request token is the job's runtime token, `ACTIONS_RUNTIME_TOKEN`, and the
+URL is `<server_url>/api/actions/_apis/pipelines/workflows/<run_id>/idtoken`:
+
+```yaml
+jobs:
+  agent:
+    runs-on: agent
+    enable-openid-connect: true
+    steps:
+    - run: |
+        url="$GITHUB_SERVER_URL/api/actions/_apis/pipelines/workflows/$GITHUB_RUN_ID/idtoken?audience=agentgateway"
+        token=$(curl -sf -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "$url" | jq -r .value)
+        ANTHROPIC_AUTH_TOKEN="$token" ANTHROPIC_BASE_URL="$MODEL_GATEWAY_URL" claude -p "..."
+```
+
+This works only while Forgejo still sends the runtime token under its old
+name, `gitea_runtime_token`, which Forgejo marks for removal after Forgejo
+19. gitea-runner would then pass the job's automatic token as
+`ACTIONS_RUNTIME_TOKEN`, and that token can't fetch ID tokens.
+
+The ForgeAgent's workflow doesn't fetch a token, and the operator sets back
+changes to it, so this is for workflows you write for an agent Runner.
+
 ### LiteLLM
 
 [LiteLLM](https://docs.litellm.ai)'s proxy, sending every model name to
@@ -490,7 +551,9 @@ The agent is contained only while all of these hold:
   that mustn't see each other need separate agents.
 - **The gateway can't tell agents apart.** Job pods call it without a
   credential, so its logs show only their addresses. Run a gateway per
-  agent to account for each one's spending.
+  agent to account for each one's spending. On Forgejo, a workflow you
+  write can send the job's ID token instead
+  ([caller identity](#caller-identity-on-forgejo)).
 - **One task per issue.** The agent doesn't answer review comments or
   start again when the issue changes.
 - **On Gitea, any runner with the agent's label counts.** Gitea's API
