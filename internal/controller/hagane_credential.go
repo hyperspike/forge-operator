@@ -32,9 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 	"hyperspike.io/forge-operator/internal/hagane"
@@ -47,10 +45,11 @@ import (
 // old. What it knows of the token lives in the Secret's annotations, so a
 // restarted operator picks up where it left off.
 const (
-	// haganeTokenLifetime is how long each new token lives, and
-	// haganeTokenRenewAfter how old one gets before it is rotated (or half
-	// its life, if that's sooner): six days to notice a failing rotation.
-	haganeTokenLifetime   = 7 * 24 * time.Hour
+	// haganeTokenLifetime is how long each new token lives (the org's
+	// token policy may cut it), and haganeTokenRenewAfter how old one gets
+	// before it is rotated (or half its life, if that's sooner): 29 days to
+	// notice a failing rotation, and for a stopped operator to come back.
+	haganeTokenLifetime   = 30 * 24 * time.Hour
 	haganeTokenRenewAfter = 24 * time.Hour
 	// haganeRotationRetry spaces attempts after a failure.
 	haganeRotationRetry = 5 * time.Minute
@@ -150,8 +149,10 @@ func (st haganeTokenState) renewAt() time.Time {
 
 // rotateHaganeCredential keeps the scale set's token fresh, and returns
 // the client to use for the rest of the reconcile, on the newest token.
-// A failure to rotate leaves the scale set on the token it has, and says
-// so (condition, event, metric); it is retried every haganeRotationRetry.
+// It is the fast path; the scale set's CronJob (hagane_rotation_job.go)
+// does the same when the controller isn't running. A failure leaves the
+// scale set on the token it has, and says so (condition, event, metric);
+// it is retried every haganeRotationRetry.
 func (r *HaganeRunnerScaleSetReconciler) rotateHaganeCredential(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet,
 	hc *hagane.Client) *hagane.Client {
 	ref := s.Spec.CredentialsSecretRef
@@ -163,85 +164,47 @@ func (r *HaganeRunnerScaleSetReconciler) rotateHaganeCredential(ctx context.Cont
 	// The failures series starts at 0, so increase() sees the first one.
 	haganeCredentialRotationFailures.WithLabelValues(s.Namespace, s.Name)
 
-	// Read the Secret past the cache: another scale set sharing it may
-	// have just rotated it.
-	secret := &corev1.Secret{}
-	if err := r.reader().Get(ctx, key, secret); err != nil {
-		r.markRotationFailed(s, now, reasonRotationFailing, fmt.Errorf("reading secret %s: %w", ref.Name, err), time.Time{})
-		return hc
+	last := haganeLastRotationFailure(s.UID)
+	rot := HaganeTokenRotation{Client: r.Client, Reader: r.reader(), Now: r.now, Holder: haganeControllerHolder}
+	out, err := rot.Rotate(ctx, key, ref.Key, hc, haganeScope(s), last.IsZero() || now.Sub(last) >= haganeRotationRetry)
+	if out.Client != nil {
+		hc = out.Client
 	}
-	st, err := readHaganeTokenState(secret, ref.Key)
-	if err != nil {
-		r.markRotationFailed(s, now, reasonRotationFailing, err, time.Time{})
-		return hc
+	if out.State.known {
+		r.observeCredential(s, out.State)
 	}
-	hc = hc.WithToken(st.token)
-	scope := haganeScope(s)
-	if st.known {
-		r.observeCredential(s, st)
-	}
-	if st.known && st.revokePrevious {
-		// The new token was stored; the one it replaced goes now.
-		if err := hc.RevokePreviousToken(ctx, scope); err != nil {
-			log.FromContext(ctx).Error(err, "revoking the token the scaler's replaced; it expires within the hour anyway")
-		} else if err := r.annotateToken(ctx, key, ref.Key, st.token, func(a map[string]string) {
-			delete(a, haganeTokenRevokeAnnotation)
-		}); err != nil {
-			log.FromContext(ctx).Error(err, "recording the previous token's revocation")
-		}
-	}
-	if st.known && now.Before(st.renewAt()) {
-		markCondition(s, &s.Status.Conditions, conditionCredentialRotated, metav1.ConditionTrue, reasonRotated,
-			fmt.Sprintf("the token expires at %s; it is rotated at %s", st.expires.UTC().Format(time.RFC3339),
-				st.renewAt().UTC().Format(time.RFC3339)))
-		return hc
-	}
-	if last := haganeLastRotationFailure(s.UID); !last.IsZero() && now.Sub(last) < haganeRotationRetry {
-		return hc
-	}
-
-	// Rotate: at once for a token the operator didn't make (one a person
-	// handled), else because it's due.
-	rt, err := hc.RotateToken(ctx, scope, haganeTokenLifetime)
 	switch {
+	case errors.Is(err, ErrHaganeRotationBusy):
+		// The CronJob, or another scale set sharing the Secret, is at it.
+		return hc
 	case errors.Is(err, hagane.ErrNotRotatable):
 		r.markRotationFailed(s, now, reasonNotRotatable, fmt.Errorf(
-			"the token in secret %s isn't a bot's, so it can't rotate: give the scale set an org bot's token (%w)", ref.Name, err), st.expires)
+			"the token in secret %s isn't a bot's, so it can't rotate: give the scale set an org bot's token (%w)", ref.Name, err),
+			out.State.expires)
 		return hc
 	case errors.Is(err, hagane.ErrSuperseded):
 		r.markRotationFailed(s, now, reasonSuperseded, fmt.Errorf(
 			"the token in secret %s was rotated by someone else, whose new token is in use; put that token in the secret (%w)",
-			ref.Name, err), st.expires)
+			ref.Name, err), out.State.expires)
 		return hc
 	case err != nil:
-		r.markRotationFailed(s, now, reasonRotationFailing, fmt.Errorf("rotating the token in secret %s: %w", ref.Name, err), st.expires)
+		r.markRotationFailed(s, now, reasonRotationFailing, fmt.Errorf("rotating the token in secret %s: %w", ref.Name, err),
+			out.State.expires)
 		return hc
 	}
-	// Store the new token. If this fails the old one still works for its
-	// overlap, and the next attempt rotates from it again, which replaces
-	// the new token no one stored.
-	next := haganeTokenState{known: true, token: rt.Token, fingerprint: tokenFingerprint(rt.Token), expires: rt.ExpiresAt,
-		rotated: now, revokePrevious: true}
-	if err := r.storeToken(ctx, key, ref.Key, st.token, next); err != nil {
-		r.markRotationFailed(s, now, reasonRotationFailing, fmt.Errorf("writing the new token to secret %s: %w", ref.Name, err), st.expires)
-		return hc
+	if out.Deferred || !out.State.known {
+		return hc // due, but waiting out a recent failure
 	}
-	hc = hc.WithToken(rt.Token)
-	if err := hc.RevokePreviousToken(ctx, scope); err != nil {
-		// The annotation stays, so the next reconcile tries again.
-		log.FromContext(ctx).Error(err, "revoking the token the scaler's replaced; it expires within the hour anyway")
-	} else if err := r.annotateToken(ctx, key, ref.Key, rt.Token, func(a map[string]string) {
-		delete(a, haganeTokenRevokeAnnotation)
-	}); err != nil {
-		log.FromContext(ctx).Error(err, "recording the previous token's revocation")
+	if out.Rotated {
+		haganeRotationFailed(s.UID, time.Time{})
+		r.Recorder.Eventf(s, nil, corev1.EventTypeNormal, "CredentialRotated", "Rotate",
+			"rotated the token in secret %s; the new one expires at %s", ref.Name, out.State.expires.UTC().Format(time.RFC3339))
 	}
-	haganeRotationFailed(s.UID, time.Time{})
-	r.observeCredential(s, next)
-	r.Recorder.Eventf(s, nil, corev1.EventTypeNormal, "CredentialRotated", "Rotate",
-		"rotated the token in secret %s; the new one expires at %s", ref.Name, rt.ExpiresAt.UTC().Format(time.RFC3339))
-	markCondition(s, &s.Status.Conditions, conditionCredentialRotated, metav1.ConditionTrue, reasonRotated,
-		fmt.Sprintf("the token expires at %s; it is rotated at %s", next.expires.UTC().Format(time.RFC3339),
-			next.renewAt().UTC().Format(time.RFC3339)))
+	if out.Rotated || now.Before(out.State.renewAt()) {
+		markCondition(s, &s.Status.Conditions, conditionCredentialRotated, metav1.ConditionTrue, reasonRotated,
+			fmt.Sprintf("the token expires at %s; it is rotated at %s", out.State.expires.UTC().Format(time.RFC3339),
+				out.State.renewAt().UTC().Format(time.RFC3339)))
+	}
 	return hc
 }
 
@@ -272,50 +235,6 @@ func (r *HaganeRunnerScaleSetReconciler) markRotationFailed(s *hyperv1.HaganeRun
 	}
 	markCondition(s, &s.Status.Conditions, conditionCredentialRotated, metav1.ConditionFalse, reason, msg)
 	r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "CredentialRotationFailed", "Rotate", "%s", msg)
-}
-
-// storeToken writes next to the Secret's key, if it still holds old.
-func (r *HaganeRunnerScaleSetReconciler) storeToken(ctx context.Context, key types.NamespacedName, dataKey, old string,
-	next haganeTokenState) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		secret := &corev1.Secret{}
-		if err := r.reader().Get(ctx, key, secret); err != nil {
-			return err
-		}
-		if strings.TrimSpace(string(secret.Data[dataKey])) != old {
-			return errors.New("the secret's token changed while it was rotated")
-		}
-		if secret.Data == nil {
-			secret.Data = map[string][]byte{}
-		}
-		secret.Data[dataKey] = []byte(next.token)
-		if secret.Annotations == nil {
-			secret.Annotations = map[string]string{}
-		}
-		secret.Annotations[haganeTokenFingerprintAnnotation] = next.fingerprint
-		secret.Annotations[haganeTokenExpiresAnnotation] = next.expires.UTC().Format(time.RFC3339)
-		secret.Annotations[haganeTokenRotatedAnnotation] = next.rotated.UTC().Format(time.RFC3339)
-		if next.revokePrevious {
-			secret.Annotations[haganeTokenRevokeAnnotation] = "true"
-		}
-		return r.Update(ctx, secret)
-	})
-}
-
-// annotateToken changes the Secret's annotations while it holds token.
-func (r *HaganeRunnerScaleSetReconciler) annotateToken(ctx context.Context, key types.NamespacedName, dataKey, token string,
-	change func(map[string]string)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		secret := &corev1.Secret{}
-		if err := r.reader().Get(ctx, key, secret); err != nil {
-			return err
-		}
-		if strings.TrimSpace(string(secret.Data[dataKey])) != token || secret.Annotations == nil {
-			return nil
-		}
-		change(secret.Annotations)
-		return r.Update(ctx, secret)
-	})
 }
 
 // --- overlapping scale sets ---

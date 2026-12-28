@@ -30,7 +30,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -181,7 +183,7 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 
 	reconciler := func() *HaganeRunnerScaleSetReconciler {
 		return &HaganeRunnerScaleSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
-			Recorder: rec, Now: func() time.Time { return clock }}
+			Recorder: rec, Now: func() time.Time { return clock }, RotationImage: testOperatorImage}
 	}
 	newScaleSet := func(mutate func(*hyperspikeiov1.HaganeRunnerScaleSetSpec)) *hyperspikeiov1.HaganeRunnerScaleSet {
 		spec := hyperspikeiov1.HaganeRunnerScaleSetSpec{
@@ -250,6 +252,11 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		Expect(k8sClient.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(DEFAULT),
 			client.MatchingLabels{haganeScaleSetLabel: key.Name})).To(Succeed())
 		cleanup(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-hagane-runner-config", Namespace: DEFAULT}})
+		rotation := metav1.ObjectMeta{Name: key.Name + "-hagane-token-rotation", Namespace: DEFAULT}
+		cleanup(ctx, &batchv1.CronJob{ObjectMeta: rotation})
+		cleanup(ctx, &rbacv1.RoleBinding{ObjectMeta: rotation})
+		cleanup(ctx, &rbacv1.Role{ObjectMeta: rotation})
+		cleanup(ctx, &corev1.ServiceAccount{ObjectMeta: rotation})
 		hg.Close()
 	})
 
@@ -497,6 +504,103 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		hg.mu.Unlock()
 	})
 
+	It("keeps a daily CronJob, on the operator's image, that may rotate only its own Secret", func() {
+		Expect(k8sClient.Create(ctx, newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) {
+			s.Repository = "widgets"
+			s.CASecretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "hagane-ca"}, Key: caCertKey}
+		}))).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		name := types.NamespacedName{Name: key.Name + "-hagane-token-rotation", Namespace: DEFAULT}
+		cj := &batchv1.CronJob{}
+		Expect(k8sClient.Get(ctx, name, cj)).To(Succeed())
+		Expect(cj.Spec.Schedule).To(MatchRegexp(`^\d+ \d+ \* \* \*$`))
+		Expect(cj.Spec.ConcurrencyPolicy).To(Equal(batchv1.ForbidConcurrent))
+		Expect(cj.OwnerReferences).To(HaveLen(1))
+		pod := cj.Spec.JobTemplate.Spec.Template.Spec
+		Expect(pod.ServiceAccountName).To(Equal(name.Name))
+		Expect(pod.Containers).To(HaveLen(1))
+		c := pod.Containers[0]
+		Expect(c.Image).To(Equal(testOperatorImage))
+		Expect(c.Command).To(Equal([]string{operatorBinary}))
+		Expect(c.Args).To(Equal([]string{RotateHaganeTokenCommand, "--namespace=" + DEFAULT, "--secret=" + tokenSecret,
+			"--key=" + runnerTokenKey, "--url=" + hg.URL, "--org=" + testOrgName, "--repository=widgets",
+			"--ca-file=" + haganeCADir + "/" + haganeCAFile}))
+		Expect(pod.Volumes).To(HaveLen(1))
+		Expect(pod.Volumes[0].Secret.SecretName).To(Equal("hagane-ca"))
+
+		role := &rbacv1.Role{}
+		Expect(k8sClient.Get(ctx, name, role)).To(Succeed())
+		Expect(role.Rules).To(Equal([]rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"},
+			ResourceNames: []string{tokenSecret}, Verbs: []string{"get", "update"}}}))
+		rb := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, name, rb)).To(Succeed())
+		Expect(rb.Subjects).To(Equal([]rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: name.Name, Namespace: DEFAULT}}))
+		Expect(k8sClient.Get(ctx, name, &corev1.ServiceAccount{})).To(Succeed())
+	})
+
+	It("rotates from the CronJob while the controller is stopped, and the two don't both rotate", func() {
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		secret := types.NamespacedName{Name: tokenSecret, Namespace: DEFAULT}
+		scope := hagane.Scope{Org: testOrgName}
+		hc, err := hagane.New(hg.URL, "", nil)
+		Expect(err).NotTo(HaveOccurred())
+		job := HaganeTokenRotation{Client: k8sClient, Now: func() time.Time { return clock }, Holder: "cronjob/a"}
+
+		// Not due: the CronJob leaves it.
+		out, err := job.Rotate(ctx, secret, runnerTokenKey, hc, scope, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out.Rotated).To(BeFalse())
+
+		// A day later, with the controller stopped, the CronJob rotates
+		// it; the controller then finds it fresh.
+		clock = clock.Add(25 * time.Hour)
+		out, err = job.Rotate(ctx, secret, runnerTokenKey, hc, scope, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out.Rotated).To(BeTrue())
+		sec := tokenSecretNow()
+		Expect(string(sec.Data[runnerTokenKey])).To(Equal("hgt_scaler-2"))
+		Expect(sec.Annotations).NotTo(HaveKey(haganeTokenRotatingAnnotation))
+		Expect(sec.Annotations).NotTo(HaveKey(haganeTokenRevokeAnnotation))
+		reconcileOnce()
+		hg.mu.Lock()
+		Expect(hg.rotations).To(Equal(2))
+		hg.mu.Unlock()
+
+		// While the CronJob holds the lease the controller backs off,
+		// without calling it a failure; a lapsed lease is taken over.
+		clock = clock.Add(25 * time.Hour)
+		sec = tokenSecretNow()
+		sec.Annotations[haganeTokenRotatingAnnotation] = "cronjob/b " + clock.Add(-time.Minute).UTC().Format(time.RFC3339)
+		Expect(k8sClient.Update(ctx, sec)).To(Succeed())
+		_, s := reconcileOnce()
+		Expect(meta.IsStatusConditionFalse(s.Status.Conditions, conditionCredentialRotated)).To(BeFalse(), "%+v", s.Status.Conditions)
+		hg.mu.Lock()
+		Expect(hg.rotations).To(Equal(2))
+		hg.mu.Unlock()
+		clock = clock.Add(haganeRotationLease)
+		reconcileOnce()
+		Expect(string(tokenSecretNow().Data[runnerTokenKey])).To(Equal("hgt_scaler-3"))
+
+		// Two that claim at once: the Secret's resourceVersion lets only
+		// one through, and the other backs off before calling Hagane.
+		clock = clock.Add(25 * time.Hour)
+		racer := HaganeTokenRotation{Client: k8sClient, Now: func() time.Time { return clock }, Holder: "controller"}
+		job.Client = &raceClient{Client: k8sClient, before: func() {
+			defer GinkgoRecover()
+			_, err := racer.Rotate(ctx, secret, runnerTokenKey, hc.WithToken("hgt_scaler-3"), scope, true)
+			Expect(err).NotTo(HaveOccurred())
+		}}
+		_, err = job.Rotate(ctx, secret, runnerTokenKey, hc, scope, true)
+		Expect(err).To(MatchError(ErrHaganeRotationBusy))
+		Expect(string(tokenSecretNow().Data[runnerTokenKey])).To(Equal("hgt_scaler-4"))
+		hg.mu.Lock()
+		Expect(hg.rotations).To(Equal(4))
+		hg.mu.Unlock()
+	})
+
 	It("names the scale sets that fit the same jobs more specifically, so each job is counted once", func() {
 		hg.set(func(h *fakeHagane) { h.queued, h.ceded = 1, 2 })
 		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
@@ -542,3 +646,21 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 			Labels: []string{"ubuntu-latest", "linux"}}}))
 	})
 })
+
+const testOperatorImage = "ghcr.io/hyperspike/forge-operator:test"
+
+// raceClient runs before, once, ahead of its first Update: another writer
+// getting there first.
+type raceClient struct {
+	client.Client
+	before func()
+	done   bool
+}
+
+func (c *raceClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if !c.done {
+		c.done = true
+		c.before()
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}

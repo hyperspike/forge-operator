@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -77,6 +78,15 @@ func init() {
 }
 
 func main() {
+	// The manager's one subcommand, which HaganeRunnerScaleSets' token
+	// rotation CronJobs run with the operator's image.
+	if len(os.Args) > 1 && os.Args[1] == controller.RotateHaganeTokenCommand {
+		os.Exit(rotateHaganeToken(os.Args[2:]))
+	}
+	runManager()
+}
+
+func runManager() {
 	var metricsAddr string
 	var enableLeaderElection bool
 	var probeAddr string
@@ -88,6 +98,10 @@ func main() {
 	var runnerWebhookAddr, runnerWebhookURL string
 	var imageRegistry string
 	var installCRDs bool
+	var operatorImage string
+	flag.StringVar(&operatorImage, "operator-image", os.Getenv("OPERATOR_IMAGE"),
+		"The operator's own image, which each HaganeRunnerScaleSet's token rotation CronJob runs. "+
+			"Empty (the default) reads it from the operator's pod.")
 	flag.StringVar(&eksClusterName, "eks-cluster-name", os.Getenv("EKS_CLUSTER_NAME"),
 		"The EKS cluster the operator runs in, for Gitea object storage using EKS Pod Identity.")
 	flag.StringVar(&eksClusterRegion, "eks-cluster-region", os.Getenv("EKS_CLUSTER_REGION"),
@@ -338,6 +352,7 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "WoodpeckerAgent")
 		os.Exit(1)
 	}
+	operatorImage = findOperatorImage(mgr.GetAPIReader(), operatorImage)
 	mustSetupControllers(mgr,
 		namedController{"Auth", &controller.AuthReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}},
 		namedController{"OAuthApp", &controller.OAuthAppReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
@@ -347,7 +362,9 @@ func main() {
 		namedController{"Hagane", &controller.HaganeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr)}},
 		namedController{"HaganeRunnerScaleSet", &controller.HaganeRunnerScaleSetReconciler{Client: mgr.GetClient(),
-			APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Recorder: mgr.GetEventRecorder("gitea-hagane-runner-scale-set-controller")}},
+			APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
+			Recorder:      mgr.GetEventRecorder("gitea-hagane-runner-scale-set-controller"),
+			RotationImage: operatorImage}},
 	)
 	if err := (&controller.ForgeAgentReconciler{
 		Client:     mgr.GetClient(),
@@ -433,4 +450,53 @@ func mustInstallCRDs(cfg *rest.Config) {
 // haganeCheckReader reads Hagane's upgrade checks from their pods' status.
 func haganeCheckReader(mgr ctrl.Manager) controller.UpgradeCheckReader {
 	return controller.PodStatusCheckReader{Client: mgr.GetClient()}
+}
+
+// rotateHaganeToken is the rotate-hagane-token subcommand, which a
+// HaganeRunnerScaleSet's CronJob runs: one rotation of its token, if due.
+func rotateHaganeToken(args []string) int {
+	fs := flag.NewFlagSet(controller.RotateHaganeTokenCommand, flag.ContinueOnError)
+	var o controller.HaganeRotateOptions
+	fs.StringVar(&o.Namespace, "namespace", "", "The Secret's namespace.")
+	fs.StringVar(&o.Secret, "secret", "", "The Secret holding the scaler's token.")
+	fs.StringVar(&o.Key, "key", "", "The Secret's key holding the token.")
+	fs.StringVar(&o.URL, "url", "", "Hagane's URL.")
+	fs.StringVar(&o.Org, "org", "", "The org the token is for.")
+	fs.StringVar(&o.Repository, "repository", "", "The repository the token is for, if it is a repository's.")
+	fs.StringVar(&o.CAFile, "ca-file", "", "A PEM CA bundle Hagane's certificate is checked against.")
+	zo := zap.Options{}
+	zo.BindFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zo)))
+	if o.Namespace == "" || o.Secret == "" || o.Key == "" || o.URL == "" || o.Org == "" {
+		setupLog.Error(nil, "--namespace, --secret, --key, --url and --org are required")
+		return 2
+	}
+	host, _ := os.Hostname()
+	o.Holder = "cronjob/" + host
+	ctx, cancel := context.WithTimeout(ctrl.SetupSignalHandler(), 5*time.Minute)
+	defer cancel()
+	if err := controller.RunHaganeTokenRotation(ctx, o); err != nil {
+		setupLog.Error(err, "rotating the scaler's token")
+		return 1
+	}
+	return 0
+}
+
+// findOperatorImage returns image, or if that's empty the operator's own,
+// read from its pod.
+func findOperatorImage(c client.Reader, image string) string {
+	if image != "" {
+		return image
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	image, err := controller.OperatorImage(ctx, c)
+	if err != nil {
+		setupLog.Error(err, "finding the operator's image; HaganeRunnerScaleSets get no token rotation CronJob, "+
+			"so their tokens rotate only while the operator runs (set --operator-image)")
+	}
+	return image
 }

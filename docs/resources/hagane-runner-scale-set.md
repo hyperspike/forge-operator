@@ -59,7 +59,7 @@ Nobody rotates it after that. The operator does:
 - When it finds a token it didn't make, such as the one you just put
   there, it rotates it at once, so the token a person handled stops
   working.
-- Then it rotates it every day. Each new token lives 7 days, or less if
+- Then it rotates it every day. Each new token lives 30 days, or less if
   the org's token policy says so.
 - Each rotation writes the new token back to the same key of the Secret,
   then has Hagane revoke the old one. Hagane audits both
@@ -68,13 +68,29 @@ Nobody rotates it after that. The operator does:
   operator finishes the revocation when it starts again: the Secret's
   `hyperspike.io/hagane-token-*` annotations record where it got to.
 
+The rotation doesn't depend on the operator running. Beside each scale set
+the operator makes a CronJob, `<name>-hagane-token-rotation`, that runs
+once a day, at a minute of the day fixed by the scale set's name, with the
+operator's own image (`/manager rotate-hagane-token`). Its ServiceAccount,
+Role and RoleBinding, of the same name, may only read and update the one
+Secret. It does what the operator does, so if the operator is stopped or
+crashing, the token still rotates. When both are running, the operator
+usually gets there first and the CronJob finds nothing due. They never both
+rotate: a rotation first claims the Secret with the
+`hyperspike.io/hagane-token-rotating` annotation, written against the
+Secret's resourceVersion, and whoever loses backs off. A claim lapses after
+10 minutes, so one whose holder died doesn't block the next. The operator
+finds its image from its own pod; set `--operator-image` (or
+`OPERATOR_IMAGE`) if it can't read the pod, or it logs that scale sets get
+no CronJob, and then only the operator rotates.
+
 The operator must be able to update the Secret. Don't let a GitOps tool or
 an external secret store reset it, or the operator's tokens are replaced
 by an old one.
 
 If a rotation fails, the scale set keeps working on the token it has and
-retries every 5 minutes. It shows the failure about 6 days before the token
-expires:
+retries every 5 minutes. It shows the failure about 29 days before the
+token expires:
 
 - the `CredentialRotated` condition turns False, with the reason, the
   error and when the token expires (`kubectl get hrss -o wide` shows the
@@ -83,7 +99,8 @@ expires:
 - `forge_operator_hagane_credential_rotation_failures_total` counts the
   failures, and `forge_operator_hagane_credential_expiry_timestamp_seconds`
   is the expiry. The alerts `HaganeCredentialRotationFailing` and
-  `HaganeCredentialExpiringSoon` (3 days left) fire on them.
+  `HaganeCredentialExpiringSoon` (7 days left) fire on them;
+- a failed Job of the rotation CronJob, whose log says why.
 
 Only a bot's token rotates. A person's token gives `NotRotatable`.
 

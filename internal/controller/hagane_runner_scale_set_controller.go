@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -77,7 +78,10 @@ type HaganeRunnerScaleSetReconciler struct {
 	// its token; the Client when nil.
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
-	Recorder  events.EventRecorder
+	// RotationImage is the operator's own image, which each scale set's
+	// token rotation CronJob runs; no CronJob when empty.
+	RotationImage string
+	Recorder      events.EventRecorder
 	// Now is the clock pods' ages are measured by; time.Now when nil.
 	Now func() time.Time
 }
@@ -88,6 +92,9 @@ type HaganeRunnerScaleSetReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=create;delete;get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;get;list;watch;update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=create;get;list;watch;update
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=create;get;list;watch;update
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=create;get;list;watch;update
+// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=create;get;list;watch;update;delete
 
 func (r *HaganeRunnerScaleSetReconciler) now() time.Time {
 	if r.Now != nil {
@@ -226,6 +233,10 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 	fail := func(err error) (ctrl.Result, error) {
 		markReadyCondition(s, &s.Status.Conditions, err, "", "", "")
 		return ctrl.Result{}, err
+	}
+	// First, so the token rotates on schedule whatever else is wrong.
+	if err := r.upsertHaganeRotationJob(ctx, s); err != nil {
+		return fail(fmt.Errorf("token rotation CronJob: %w", err))
 	}
 	hc, ca, err := r.haganeClient(ctx, s)
 	if err != nil {
@@ -659,6 +670,7 @@ func (r *HaganeRunnerScaleSetReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		// Runner pods carry runnerModeLabel, which the Pod cache selects.
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
+		Owns(&batchv1.CronJob{}).
 		Named("haganerunnerscaleset").
 		Complete(r)
 }

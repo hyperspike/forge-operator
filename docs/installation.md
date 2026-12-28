@@ -212,6 +212,7 @@ Flags with an environment variable fall back to it when unset.
 | `--azure-subnets` | `AZURE_SUBNETS` | | Subnets allowed to reach storage accounts. |
 | `--azure-ip-ranges` | `AZURE_IP_RANGES` | | Public addresses allowed to reach storage accounts. |
 | `--image-registry` | `IMAGE_REGISTRY` | upstream registries | Registry mirror to pull default images from. See [below](#mirrored-and-air-gapped-registries). |
+| `--operator-image` | `OPERATOR_IMAGE` | read from the operator's pod | The operator's own image, which HaganeRunnerScaleSets' token rotation CronJobs run. |
 | `--zap-log-level`, `--zap-devel`, … | | JSON, info | Logging; see `--help`. |
 
 Other environment variables the manager reads:

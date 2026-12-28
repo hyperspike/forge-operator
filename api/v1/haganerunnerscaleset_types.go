@@ -47,11 +47,13 @@ type HaganeRunnerScaleSetSpec struct {
 	// namespace, holding a Hagane token that may manage the org's (or the
 	// repository's) runners: a bot's token with the scope org:runners (or
 	// repo:runners). The operator rotates it: at once when it finds a token
-	// it didn't make, then daily, each new token living 7 days, and writes
-	// the new one back to this key. Hagane revokes the old one. Nobody needs
-	// to rotate it, but the Secret must be one the operator may update, not
-	// one a GitOps tool or an external secret store keeps resetting. The
-	// runner pods never see it.
+	// it didn't make, then daily, each new token living 30 days, and writes
+	// the new one back to this key. Hagane revokes the old one. A CronJob
+	// the operator makes beside the scale set rotates it too, so it doesn't
+	// run out while the operator is stopped. Nobody needs to rotate it, but
+	// the Secret must be one the operator may update, not one a GitOps tool
+	// or an external secret store keeps resetting. The runner pods never
+	// see it.
 	// +required
 	CredentialsSecretRef corev1.SecretKeySelector `json:"credentialsSecretRef"`
 
