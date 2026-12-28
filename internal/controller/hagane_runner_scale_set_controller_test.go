@@ -19,9 +19,11 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,11 +70,19 @@ type fakeHagane struct {
 	rotateRefuse int
 	revokeRefuse int
 	ceded        int64
+	// scaleSets are those registered, by id; taken names another scaler
+	// holds; registers and heartbeats count the calls, and deregistered
+	// the ids removed.
+	scaleSets    map[int64]*hagane.ScaleSet
+	taken        map[string]bool
+	registers    []fakeRegistration
+	heartbeats   int
+	deregistered []int64
 }
 
 func newFakeHagane() *fakeHagane {
 	h := &fakeHagane{status: map[int64]string{}, nextID: 100, tokens: map[string]bool{"hgt_scaler": true},
-		previous: map[string]string{}}
+		previous: map[string]string{}, scaleSets: map[int64]*hagane.ScaleSet{}, taken: map[string]bool{}}
 	h.Server = httptest.NewServer(http.HandlerFunc(h.serve))
 	return h
 }
@@ -101,6 +111,9 @@ func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	if h.serveScaleSets(w, r, reply) {
+		return
 	}
 	switch {
 	case r.Method == http.MethodPost && path == base+"/scaler-token/rotate":
@@ -133,6 +146,11 @@ func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == base+"/demand":
 		h.demands = append(h.demands, r.URL.RawQuery)
+		if name := r.URL.Query().Get("scale_set"); name != "" &&
+			!slices.ContainsFunc(slices.Collect(maps.Values(h.scaleSets)), func(x *hagane.ScaleSet) bool { return x.Name == name }) {
+			fakeConflict(w, "not_registered")
+			return
+		}
 		reply(http.StatusOK, map[string]any{"queued": h.queued, "held": 1, "running": 0, "ceded": h.ceded,
 			"runners": map[string]any{}})
 	case r.Method == http.MethodGet && path == base:
@@ -169,6 +187,75 @@ func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// fakeRegistration is a registerOrgRunnerScaleSet body.
+type fakeRegistration struct {
+	Name         string   `json:"name"`
+	Class        string   `json:"class"`
+	Labels       []string `json:"labels"`
+	LeaseSeconds int      `json:"lease_seconds"`
+}
+
+func fakeConflict(w http.ResponseWriter, code string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code})
+}
+
+// serveScaleSets answers registering, renewing and removing scale sets,
+// reporting whether r was one of those.
+func (h *fakeHagane) serveScaleSets(w http.ResponseWriter, r *http.Request, reply func(int, any)) bool {
+	const sets = "/api/v1/orgs/acme/actions/runner-scale-sets"
+	path := r.URL.Path
+	lease := func(seconds int) time.Time {
+		return time.Now().Add(time.Duration(seconds) * time.Second).UTC().Truncate(time.Second)
+	}
+	id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, sets+"/"), "/heartbeat"), 10, 64)
+	switch {
+	case r.Method == http.MethodPost && path == sets:
+		var body fakeRegistration
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		h.registers = append(h.registers, body)
+		if h.taken[body.Name] {
+			fakeConflict(w, "taken")
+			return true
+		}
+		for _, x := range h.scaleSets {
+			if x.Name == body.Name {
+				x.Class, x.Labels, x.LeaseExpiresAt, x.Live = body.Class, body.Labels, lease(body.LeaseSeconds), true
+				reply(http.StatusOK, x)
+				return true
+			}
+		}
+		h.nextID++
+		x := &hagane.ScaleSet{ID: h.nextID, Name: body.Name, Class: body.Class, Labels: body.Labels, Live: true,
+			LeaseExpiresAt: lease(body.LeaseSeconds)}
+		h.scaleSets[x.ID] = x
+		reply(http.StatusCreated, x)
+	case r.Method == http.MethodPost && strings.HasPrefix(path, sets+"/") && strings.HasSuffix(path, "/heartbeat"):
+		x, ok := h.scaleSets[id]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		var body fakeRegistration
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		h.heartbeats++
+		x.LeaseExpiresAt = lease(body.LeaseSeconds)
+		reply(http.StatusOK, x)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, sets+"/"):
+		if _, ok := h.scaleSets[id]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		delete(h.scaleSets, id)
+		h.deregistered = append(h.deregistered, id)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		return false
+	}
+	return true
 }
 
 var _ = Describe("HaganeRunnerScaleSet", func() {
@@ -280,7 +367,8 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 
 		// Demand is asked by the labels' names, for standard runners.
 		hg.mu.Lock()
-		Expect(hg.demands[len(hg.demands)-1]).To(Equal("class=standard&label=ubuntu-latest&label=linux"))
+		Expect(hg.demands[len(hg.demands)-1]).To(Equal("class=standard&label=ubuntu-latest&label=linux&scale_set=" +
+			url.QueryEscape(DEFAULT+"/hrss")))
 		Expect(hg.created).To(HaveLen(3))
 		Expect(hg.created[0]["labels"]).To(Equal([]any{"ubuntu-latest:docker://node:24", "linux"}))
 		Expect(hg.created[0]["class"]).To(Equal("standard"))
@@ -400,6 +488,8 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		hg.mu.Lock()
 		Expect(hg.deleted).To(HaveLen(2))
 		Expect(hg.status).To(BeEmpty())
+		Expect(hg.deregistered).To(Equal([]int64{s.Status.ScaleSetID}))
+		Expect(hg.scaleSets).To(BeEmpty())
 		hg.mu.Unlock()
 	})
 
@@ -601,49 +691,71 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		hg.mu.Unlock()
 	})
 
-	It("names the scale sets that fit the same jobs more specifically, so each job is counted once", func() {
+	It("registers with Hagane, renews its lease at every poll, and reads only its own share", func() {
 		hg.set(func(h *fakeHagane) { h.queued, h.ceded = 1, 2 })
 		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
-		peer := newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) { s.Labels = []string{"linux:host"} })
-		peer.Name = "hrss-linux"
-		other := newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) {
-			s.Labels = []string{"linux"}
-			s.Org = "elsewhere"
-		})
-		other.Name = "hrss-elsewhere"
-		Expect(k8sClient.Create(ctx, peer)).To(Succeed())
-		Expect(k8sClient.Create(ctx, other)).To(Succeed())
-		DeferCleanup(func() {
-			for _, o := range []*hyperspikeiov1.HaganeRunnerScaleSet{peer, other} {
-				cleanup(ctx, &hyperspikeiov1.HaganeRunnerScaleSet{ObjectMeta: metav1.ObjectMeta{Name: o.Name, Namespace: o.Namespace}})
-			}
-		})
 		reconcileOnce()
 		_, s := reconcileOnce()
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionRegistered)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(s.Status.ScaleSetID).NotTo(BeZero())
+		Expect(s.Status.ScaleSetName).To(Equal(DEFAULT + "/hrss"))
+		Expect(s.Status.LeaseExpiresAt).NotTo(BeNil())
 		Expect(s.Status.CededJobs).To(Equal(int64(2)))
 		hg.mu.Lock()
-		q, err := url.ParseQuery(hg.demands[len(hg.demands)-1])
+		// Registered once, by its labels' names, sorted, with a lease of
+		// four polls (at least two minutes); then renewed.
+		Expect(hg.registers).To(HaveLen(1))
+		Expect(hg.registers[0]).To(Equal(fakeRegistration{Name: DEFAULT + "/hrss", Class: "standard",
+			Labels: []string{"linux", "ubuntu-latest"}, LeaseSeconds: 120}))
+		Expect(hg.heartbeats).To(Equal(1))
 		hg.mu.Unlock()
-		Expect(err).NotTo(HaveOccurred())
-		// The one-label set in the same org ranks first; the other org's
-		// is none of Hagane's business here.
-		Expect(q["scale_set"]).To(Equal([]string{DEFAULT + "/hrss"}))
-		Expect(q["peer"]).To(Equal([]string{DEFAULT + "/hrss-linux||linux"}))
+		Expect(eventsSeen()).To(ContainElement(ContainSubstring("ScaleSetRegistered")))
 
-		// The peer itself names none: hrss ranks after it.
-		peers, err := reconciler().haganePeers(ctx, peer)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(peers).To(BeEmpty())
-
-		// A repository's scale set ranks before the org's, whatever its labels.
-		Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
-		s.Spec.Repository = "widgets"
+		// Its labels change: it registers them.
+		s.Spec.Labels = []string{"linux:host"}
 		Expect(k8sClient.Update(ctx, s)).To(Succeed())
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: peer.Name, Namespace: DEFAULT}, peer)).To(Succeed())
-		peers, err = reconciler().haganePeers(ctx, peer)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(peers).To(Equal([]hagane.Peer{{Name: DEFAULT + "/hrss", Repository: "widgets",
-			Labels: []string{"ubuntu-latest", "linux"}}}))
+		reconcileOnce()
+		hg.mu.Lock()
+		Expect(hg.registers).To(HaveLen(2))
+		Expect(hg.registers[1].Labels).To(Equal([]string{"linux"}))
+		hg.mu.Unlock()
+
+		// An admin removed it: it registers again.
+		hg.set(func(h *fakeHagane) { clear(h.scaleSets) })
+		_, s = reconcileOnce()
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionRegistered)).To(BeTrue())
+		hg.mu.Lock()
+		Expect(hg.registers).To(HaveLen(3))
+		Expect(hg.scaleSets).To(HaveKey(s.Status.ScaleSetID))
+		hg.mu.Unlock()
+	})
+
+	It("starts nothing while another scaler holds its name, until it takes another", func() {
+		hg.set(func(h *fakeHagane) { h.queued, h.taken[DEFAULT+"/hrss"] = 3, true })
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		_, s := reconcileOnce()
+		c := meta.FindStatusCondition(s.Status.Conditions, conditionRegistered)
+		Expect(c).NotTo(BeNil())
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Reason).To(Equal(reasonNameTaken))
+		ready := meta.FindStatusCondition(s.Status.Conditions, conditionReady)
+		Expect(ready.Reason).To(Equal(reasonNotRegistered))
+		Expect(pods()).To(BeEmpty())
+		hg.mu.Lock()
+		Expect(hg.demands).To(BeEmpty(), "it read a share that isn't its own")
+		hg.mu.Unlock()
+		Expect(eventsSeen()).To(ContainElement(ContainSubstring(reasonNameTaken)))
+
+		s.Spec.ScaleSetName = "cluster-b/hrss"
+		Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		_, s = reconcileOnce()
+		Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionRegistered)).To(BeTrue(), "%+v", s.Status.Conditions)
+		Expect(s.Status.ScaleSetName).To(Equal("cluster-b/hrss"))
+		Expect(pods()).To(HaveLen(3))
+		hg.mu.Lock()
+		Expect(hg.demands[len(hg.demands)-1]).To(ContainSubstring("scale_set=cluster-b%2Fhrss"))
+		hg.mu.Unlock()
 	})
 })
 

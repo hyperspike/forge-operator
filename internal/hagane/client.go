@@ -31,6 +31,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,7 +101,9 @@ func IsStatus(err error, status int) bool {
 	return errors.As(err, &e) && e.Status == status
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body, out any, want int) error {
+// do calls Hagane and decodes its answer into out, unless it is none of
+// want, when it is an *Error.
+func (c *Client) do(ctx context.Context, method, path string, body, out any, want ...int) error {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -123,7 +126,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, wan
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != want {
+	if !slices.Contains(want, resp.StatusCode) {
 		var p struct{ Code, Detail string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&p)
 		return &Error{Status: resp.StatusCode, Code: p.Code, Detail: p.Detail}
@@ -141,8 +144,8 @@ type Demand struct {
 	Queued  int64 `json:"queued"`
 	Held    int64 `json:"held"`
 	Running int64 `json:"running"`
-	// Ceded jobs the labels fit, but that a peer fits more specifically,
-	// so they are counted for it.
+	// Ceded jobs the labels fit, but that another registered scale set
+	// fits more specifically, so they are counted for it.
 	Ceded   int64 `json:"ceded"`
 	Runners struct {
 		Active    int64 `json:"active"`
@@ -152,26 +155,12 @@ type Demand struct {
 	} `json:"runners"`
 }
 
-// Peer is another scale set whose runners may fit the same jobs, so that
-// Hagane counts each job for one scale set only.
-type Peer struct {
-	// Name identifies it, such as namespace/name; ties between equally
-	// specific scale sets go to the lowest name.
-	Name string
-	// Repository, when its runners are a repository's own.
-	Repository string
-	// Labels are its labels' names.
-	Labels []string
-}
-
-func (p Peer) String() string {
-	return p.Name + "|" + p.Repository + "|" + strings.Join(p.Labels, ",")
-}
-
 // Demand reads the scope's demand for runners of class carrying labels.
-// With peers, it is the demand for scale set name: the jobs a peer fits
-// more specifically are counted for it instead (Ceded).
-func (c *Client) Demand(ctx context.Context, s Scope, class string, labels []string, name string, peers []Peer) (Demand, error) {
+// With scaleSet, a scale set registered in the scope (RegisterScaleSet),
+// it is that scale set's share: the jobs another live registered scale set
+// fits more specifically are counted for it instead (Ceded), and all of
+// them while scaleSet's own lease has run out.
+func (c *Client) Demand(ctx context.Context, s Scope, class string, labels []string, scaleSet string) (Demand, error) {
 	q := url.Values{}
 	if class != "" {
 		q.Set("class", class)
@@ -179,15 +168,95 @@ func (c *Client) Demand(ctx context.Context, s Scope, class string, labels []str
 	for _, l := range labels {
 		q.Add("label", l)
 	}
-	if len(peers) > 0 {
-		q.Set("scale_set", name)
-		for _, p := range peers {
-			q.Add("peer", p.String())
-		}
+	if scaleSet != "" {
+		q.Set("scale_set", scaleSet)
 	}
 	var d Demand
 	err := c.do(ctx, http.MethodGet, s.path()+"/demand?"+q.Encode(), nil, &d, http.StatusOK)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusConflict {
+		switch e.Code {
+		case "not_registered":
+			return d, ErrNotRegistered
+		case "not_manager":
+			return d, ErrNotManager
+		}
+	}
 	return d, err
+}
+
+// ScaleSet is a scale set registered with Hagane, which splits demand
+// across every live one of an org and its repositories, whoever runs it.
+type ScaleSet struct {
+	ID     int64    `json:"id"`
+	Name   string   `json:"name"`
+	Class  string   `json:"class"`
+	Labels []string `json:"labels"`
+	// Live while its lease holds; LeaseFrozen while Hagane is read-only,
+	// when heartbeats aren't written but leases hold.
+	Live           bool      `json:"live"`
+	LeaseFrozen    bool      `json:"lease_frozen"`
+	LeaseSeconds   int       `json:"lease_seconds"`
+	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+}
+
+// Registration errors.
+var (
+	// ErrTaken: another credential registered the name, and its lease is
+	// live.
+	ErrTaken = errors.New("hagane: another scaler holds the scale set's name")
+	// ErrNotManager: another credential manages the scale set now.
+	ErrNotManager = errors.New("hagane: another scaler manages the scale set")
+	// ErrNotRegistered: Demand named a scale set that isn't registered.
+	// (Demand gives ErrNotManager for one another credential manages.)
+	ErrNotRegistered = errors.New("hagane: the scale set isn't registered")
+)
+
+func (s Scope) scaleSetsPath() string {
+	if s.Repository != "" {
+		return "/repos/" + url.PathEscape(s.Org) + "/" + url.PathEscape(s.Repository) + "/actions/runner-scale-sets"
+	}
+	return "/orgs/" + url.PathEscape(s.Org) + "/actions/runner-scale-sets"
+}
+
+// RegisterScaleSet registers the scale set name in the scope, or updates
+// its class and labels, with a lease of lease it must renew
+// (HeartbeatScaleSet). ErrTaken when another credential holds the name.
+func (c *Client) RegisterScaleSet(ctx context.Context, s Scope, name, class string, labels []string, lease time.Duration) (ScaleSet, error) {
+	body := map[string]any{"name": name, "labels": labels, "lease_seconds": int(lease.Seconds())}
+	if class != "" {
+		body["class"] = class
+	}
+	var out ScaleSet
+	err := c.do(ctx, http.MethodPost, s.scaleSetsPath(), body, &out, http.StatusCreated, http.StatusOK)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusConflict && e.Code == "taken" {
+		return out, fmt.Errorf("%w: %s", ErrTaken, e.Detail)
+	}
+	return out, err
+}
+
+// HeartbeatScaleSet renews scale set id's lease, for lease from now.
+// ErrNotManager when another credential manages it now; a 404 when it was
+// removed.
+func (c *Client) HeartbeatScaleSet(ctx context.Context, s Scope, id int64, lease time.Duration) (ScaleSet, error) {
+	var out ScaleSet
+	err := c.do(ctx, http.MethodPost, s.scaleSetsPath()+"/"+strconv.FormatInt(id, 10)+"/heartbeat",
+		map[string]any{"lease_seconds": int(lease.Seconds())}, &out, http.StatusOK)
+	var e *Error
+	if errors.As(err, &e) && e.Status == http.StatusConflict && e.Code == "not_manager" {
+		return out, ErrNotManager
+	}
+	return out, err
+}
+
+// DeleteScaleSet deregisters scale set id; one already gone is no error.
+func (c *Client) DeleteScaleSet(ctx context.Context, s Scope, id int64) error {
+	err := c.do(ctx, http.MethodDelete, s.scaleSetsPath()+"/"+strconv.FormatInt(id, 10), nil, nil, http.StatusNoContent)
+	if IsStatus(err, http.StatusNotFound) {
+		return nil
+	}
+	return err
 }
 
 // Runner is a runner as Hagane lists it.

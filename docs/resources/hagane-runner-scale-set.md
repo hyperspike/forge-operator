@@ -131,26 +131,43 @@ A pod still Pending after `idleTimeoutMinutes` (unschedulable, or unable
 to pull its image) is replaced. `Ready` turns False with reason
 `RunnerPodsNotStarting` until a pod starts.
 
-### Scale sets whose labels overlap
+### Registration, and scale sets whose labels overlap
 
 Two scale sets can fit the same job, such as one with `linux` and one with
-`linux` and `gpu` for a job that asks only for `linux`. The operator tells
-Hagane about every scale set it runs for the same Hagane, org and class, and
-Hagane counts each job for one of them only, the most specific:
+`linux` and `gpu` for a job that asks only for `linux`. So the operator
+registers each scale set with Hagane, as `namespace/name` (or
+`spec.scaleSetName`), with its class and labels, and asks for that scale
+set's share of the demand. Hagane counts each job for one live registered
+scale set of the org only, whichever operator or cluster runs it, the most
+specific:
 
 1. a repository's scale set before the org's;
 2. then the one with the fewest labels, so the `gpu` scale set doesn't
    start a GPU pod for a job any runner could take;
-3. then the lowest `namespace/name`, for scale sets just as specific.
+3. then the lowest name, for scale sets just as specific.
 
-A scale set that Hagane refuses, or whose token can't be read, is left out,
-so it doesn't hold on to jobs it can't run. `status.cededJobs` counts the
-jobs a scale set's labels fit that another one is counted for.
+`status.cededJobs` counts the jobs a scale set's labels fit that another
+one is counted for. The split decides only which scale set starts a pod. A
+runner still takes any job its labels fit, the oldest first.
 
-The split decides only which scale set starts a pod. A runner still takes
-any job its labels fit, the oldest first. Scale sets run by another
-operator, or another cluster, aren't known, so their jobs are counted
-twice; give those labels of their own.
+The registration holds a lease, four polls long and at least two minutes,
+which the operator renews at every poll (`status.leaseExpiresAt`). If the
+operator stops, the lease runs out: Hagane then counts the scale set's
+jobs for the others, and the scale set's own runners are left to finish.
+The token rotation CronJob doesn't renew it. While Hagane is in
+maintenance the lease holds without being renewed. Deleting the scale set
+deregisters it at once.
+
+`Registered` says how this went:
+
+- `Registered` (True): the scale set is registered and its lease renewed.
+- `NameTaken`: another scaler, such as another cluster's operator,
+  registered the same name for the same org, and its lease is live. The
+  scale set starts no pods, since it would count that one's jobs. Set
+  `spec.scaleSetName` to register it under another name.
+- `RegistrationFailed`: Hagane couldn't be asked. A scale set already
+  registered goes on until its lease runs out, when Hagane counts it
+  nothing.
 
 ## The runner pods
 
@@ -177,7 +194,7 @@ containers, volumes, node selectors and resources are kept as they are.
 | Secret | `<pod>-token` | The pod's runner credential; owned by the pod |
 | ConfigMap | `<name>-hagane-runner-config` | forgejo-runner's `config.yaml` |
 
-Deleting the scale set removes its runners from Hagane, and its pods with
+Deleting the scale set deregisters it and removes its runners from Hagane, and its pods with
 it.
 
 ## Status

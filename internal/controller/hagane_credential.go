@@ -17,19 +17,16 @@ limitations under the License.
 package controller
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -137,7 +134,7 @@ func readHaganeTokenState(secret *corev1.Secret, key string) (haganeTokenState, 
 		return st, nil
 	}
 	st.known, st.expires, st.rotated = true, exp, rot
-	st.revokePrevious = a[haganeTokenRevokeAnnotation] == "true"
+	st.revokePrevious = a[haganeTokenRevokeAnnotation] == labelTrue
 	return st, nil
 }
 
@@ -235,65 +232,4 @@ func (r *HaganeRunnerScaleSetReconciler) markRotationFailed(s *hyperv1.HaganeRun
 	}
 	markCondition(s, &s.Status.Conditions, conditionCredentialRotated, metav1.ConditionFalse, reason, msg)
 	r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "CredentialRotationFailed", "Rotate", "%s", msg)
-}
-
-// --- overlapping scale sets ---
-
-// haganeScaleSetName is how a scale set is named to Hagane among its peers.
-func haganeScaleSetName(s *hyperv1.HaganeRunnerScaleSet) string {
-	return s.Namespace + "/" + s.Name
-}
-
-// haganeRank orders scale sets as Hagane does for a job they both fit: a
-// repository's before an org's, then the fewest labels, then the lowest
-// name, byte by byte.
-func haganeRank(a, b *hyperv1.HaganeRunnerScaleSet) int {
-	scope := func(s *hyperv1.HaganeRunnerScaleSet) int {
-		if s.Spec.Repository != "" {
-			return 0
-		}
-		return 1
-	}
-	return cmp.Or(cmp.Compare(scope(a), scope(b)), cmp.Compare(len(haganeLabelNames(a)), len(haganeLabelNames(b))),
-		strings.Compare(haganeScaleSetName(a), haganeScaleSetName(b)))
-}
-
-// haganePeersRefused are the Ready reasons of a scale set that can't run
-// anything, so it claims no jobs from the others.
-var haganePeersRefused = []string{"CredentialsUnavailable", "HaganeRefused"}
-
-// haganePeers are the scale sets that could take the same jobs as s and
-// rank before it, for Hagane to count those jobs for them: the same
-// Hagane, org and class, and the org's or s's repository. Those being
-// deleted, or that Hagane refuses, are left out.
-func (r *HaganeRunnerScaleSetReconciler) haganePeers(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) ([]hagane.Peer, error) {
-	list := &hyperv1.HaganeRunnerScaleSetList{}
-	if err := r.List(ctx, list); err != nil {
-		return nil, err
-	}
-	url := strings.TrimSuffix(s.Spec.URL, "/")
-	var peers []*hyperv1.HaganeRunnerScaleSet
-	for i := range list.Items {
-		p := &list.Items[i]
-		if p.UID == s.UID || !p.DeletionTimestamp.IsZero() || strings.TrimSuffix(p.Spec.URL, "/") != url ||
-			!strings.EqualFold(p.Spec.Org, s.Spec.Org) || haganeClass(p) != haganeClass(s) {
-			continue
-		}
-		if p.Spec.Repository != "" && s.Spec.Repository != "" && !strings.EqualFold(p.Spec.Repository, s.Spec.Repository) {
-			continue
-		}
-		if c := meta.FindStatusCondition(p.Status.Conditions, conditionReady); c != nil && c.Status == metav1.ConditionFalse &&
-			slices.Contains(haganePeersRefused, c.Reason) {
-			continue
-		}
-		if haganeRank(p, s) < 0 {
-			peers = append(peers, p)
-		}
-	}
-	slices.SortFunc(peers, haganeRank)
-	out := make([]hagane.Peer, 0, min(len(peers), 50))
-	for _, p := range peers[:min(len(peers), 50)] {
-		out = append(out, hagane.Peer{Name: haganeScaleSetName(p), Repository: p.Spec.Repository, Labels: haganeLabelNames(p)})
-	}
-	return out, nil
 }

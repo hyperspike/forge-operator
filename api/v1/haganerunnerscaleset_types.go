@@ -78,6 +78,18 @@ type HaganeRunnerScaleSetSpec struct {
 	// +optional
 	Repository string `json:"repository,omitempty"`
 
+	// scaleSetName is the name the scale set is registered with in Hagane,
+	// unique in its org (or repository). Hagane splits the demand across
+	// every scale set registered there, whichever operator or cluster runs
+	// it. Defaults to namespace/name; set it when another cluster
+	// registers a scale set of the same namespace and name for the same
+	// org (Registered is then False, NameTaken). Of two scale sets that fit
+	// a job equally well, the one with the lowest name runs it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ScaleSetName string `json:"scaleSetName,omitempty"`
+
 	// class of the runners: Standard runners take people's runs; Agent
 	// runners take only bots' and agents' runs. Defaults to Standard.
 	// +kubebuilder:default=Standard
@@ -163,9 +175,25 @@ type HaganeRunnerScaleSetStatus struct {
 	RunningJobs int64 `json:"runningJobs,omitempty"`
 
 	// cededJobs is the number of queued jobs these runners could take that
-	// another scale set fits more specifically, so that scale set runs them.
+	// another scale set registered with Hagane fits more specifically, so
+	// that scale set runs them; all of them while this one's lease has run
+	// out.
 	// +optional
 	CededJobs int64 `json:"cededJobs,omitempty"`
+
+	// scaleSetID is the scale set's id in Hagane, once registered.
+	// +optional
+	ScaleSetID int64 `json:"scaleSetID,omitempty"`
+
+	// scaleSetName is the name it is registered with.
+	// +optional
+	ScaleSetName string `json:"scaleSetName,omitempty"`
+
+	// leaseExpiresAt is when the registration's lease runs out unless the
+	// operator renews it, which it does at every poll. Once it has run
+	// out, Hagane counts the scale set's jobs for the others.
+	// +optional
+	LeaseExpiresAt *metav1.Time `json:"leaseExpiresAt,omitempty"`
 
 	// credentialExpiresAt is when the token in credentialsSecretRef
 	// expires. The operator rotates it well before then.
@@ -190,6 +218,9 @@ type HaganeRunnerScaleSetStatus struct {
 	// operator follows Hagane's demand, and False, with a reason, when it
 	// can't read its credentials or Hagane refuses it, or when runner pods
 	// didn't start within idleTimeoutMinutes (RunnerPodsNotStarting).
+	// "Registered" is True while the scale set is registered with Hagane
+	// and its lease renewed, and False (NameTaken, RegistrationFailed)
+	// when it isn't; a scale set that isn't registered starts no runners.
 	// "CredentialRotated" is True while the token is rotated on time, and
 	// False (RotationFailing, Superseded or NotRotatable) when it can't be,
 	// days before it expires.
@@ -208,6 +239,7 @@ type HaganeRunnerScaleSetStatus struct {
 // made just in time with its own credential.
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type="string",priority=1,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Registered",type="string",priority=1,JSONPath=`.status.conditions[?(@.type=="Registered")].status`
 // +kubebuilder:printcolumn:name="Org",type="string",JSONPath=".spec.org"
 // +kubebuilder:printcolumn:name="Queued",type="integer",JSONPath=".status.queuedJobs"
 // +kubebuilder:printcolumn:name="Active",type="integer",JSONPath=".status.activeRunners"

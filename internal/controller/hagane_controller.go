@@ -173,7 +173,7 @@ func (r *HaganeReconciler) keepExistingValkey(ctx context.Context, h *hyperv1.Ha
 	if h.Annotations == nil {
 		h.Annotations = map[string]string{}
 	}
-	h.Annotations[annotationValkeyDecided] = "true"
+	h.Annotations[annotationValkeyDecided] = labelTrue
 	if err := r.Update(ctx, h); err != nil {
 		return err
 	}

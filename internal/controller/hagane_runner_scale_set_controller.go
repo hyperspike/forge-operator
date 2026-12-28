@@ -246,11 +246,30 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 	}
 	scope := haganeScope(s)
 	hc = r.rotateHaganeCredential(ctx, s, hc)
-	peers, err := r.haganePeers(ctx, s)
-	if err != nil {
-		return fail(fmt.Errorf("listing the scale sets that overlap: %w", err))
+	// Registered, so Hagane splits the demand with every other scale set
+	// of the org, whoever runs it. Not registered, it would count jobs
+	// another scale set counts too, so it starts nothing.
+	registered, refused := r.registerHagane(ctx, s, hc, settings)
+	if refused != nil {
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "HaganeRefused",
+			fmt.Sprintf("Hagane refused the token for the runners of %s: %v", scope, refused))
+		return ctrl.Result{RequeueAfter: settings.poll}, nil
 	}
-	demand, err := hc.Demand(ctx, scope, haganeClass(s), haganeLabelNames(s), haganeScaleSetName(s), peers)
+	if !registered {
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, reasonNotRegistered,
+			"the scale set isn't registered with Hagane; see the Registered condition")
+		return ctrl.Result{RequeueAfter: settings.poll}, nil
+	}
+	demand, err := hc.Demand(ctx, scope, haganeClass(s), haganeLabelNames(s), haganeScaleSetName(s))
+	if errors.Is(err, hagane.ErrNotRegistered) || errors.Is(err, hagane.ErrNotManager) {
+		// Removed, or taken over, since it was renewed: register it
+		// again at the next poll.
+		s.Status.ScaleSetID = 0
+		markCondition(s, &s.Status.Conditions, conditionRegistered, metav1.ConditionFalse, reasonRegistrationFailed, err.Error())
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, reasonNotRegistered,
+			"the scale set isn't registered with Hagane; see the Registered condition")
+		return ctrl.Result{RequeueAfter: settings.poll}, nil
+	}
 	if err != nil {
 		if hagane.IsStatus(err, 401) || hagane.IsStatus(err, 403) || hagane.IsStatus(err, 404) {
 			markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "HaganeRefused",
@@ -616,14 +635,20 @@ func haganeRunnerContainer(spec *corev1.PodSpec) *corev1.Container {
 	return &spec.Containers[0]
 }
 
-// finalize removes the runners of the scale set's pods from Hagane, as a
-// courtesy, then lets the scale set go; its pods and ConfigMap are owned,
-// and go with it.
+// finalize deregisters the scale set from Hagane and removes the runners of
+// its pods, as a courtesy, then lets the scale set go; its pods and
+// ConfigMap are owned, and go with it.
 func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) error {
 	if !controllerutil.ContainsFinalizer(s, haganeScaleSetFinalizer) {
 		return nil
 	}
 	if hc, _, err := r.haganeClient(ctx, s); err == nil {
+		// Deregistered first, so its jobs go to the other scale sets at
+		// once. Failing, the lease runs out by itself.
+		if err := r.deregisterHagane(ctx, s, hc); err != nil {
+			r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ScaleSetNotDeregistered", "Delete",
+				"deregistering the scale set from Hagane: %v; its lease runs out in %s", err, haganeLease(haganeScaleSettings(s)))
+		}
 		pods := &corev1.PodList{}
 		if err := r.List(ctx, pods, client.InNamespace(s.Namespace), haganePodSelector(s)); err != nil {
 			return err
