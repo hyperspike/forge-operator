@@ -1,0 +1,503 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+
+	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	hyperv1 "hyperspike.io/forge-operator/api/v1"
+	valkeyv1 "hyperspike.io/valkey-operator/api/v1"
+)
+
+// fakeCheckReader answers each check Job by name.
+type fakeCheckReader struct {
+	mu      sync.Mutex
+	results map[string]fakeCheck
+}
+
+type fakeCheck struct {
+	exit int32
+	out  string
+}
+
+func (f *fakeCheckReader) CheckResult(_ context.Context, job *batchv1.Job) (int32, []byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.results[job.Name]
+	if !ok {
+		return 0, nil, false, nil
+	}
+	return r.exit, []byte(r.out), true, nil
+}
+
+// checkLog is a check's log, as Hagane prints it, with plan and results.
+func checkLog(plan string, results ...string) string {
+	rs := make([]string, 0, len(results))
+	for _, r := range results {
+		check, status, _ := strings.Cut(r, "=")
+		rs = append(rs, fmt.Sprintf("    {\n      \"check\": %q,\n      \"status\": %q,\n      \"detail\": \"because\"\n    }", check, status))
+	}
+	return "2026/12/28 09:00:00 WARN something on stderr\n{\n  \"release\": \"0.43.0\",\n  \"plan\": \"" + plan +
+		"\",\n  \"results\": [\n" + strings.Join(rs, ",\n") + "\n  ],\n  \"steps\": []\n}\n"
+}
+
+var _ = Describe("Hagane upgrade check report", func() {
+	It("reads the report from between Hagane's log lines", func() {
+		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.log")
+		Expect(err).NotTo(HaveOccurred())
+		r, err := parseCheck(10, out)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(r.Plan).To(Equal(planMaintenance))
+		Expect(r.Release).To(Equal("0.43.0"))
+		Expect(r.Results).To(HaveLen(4))
+		Expect(r.Steps[0]).To(HavePrefix("hagane maintenance on"))
+		res := statusResults(r)
+		Expect(res[0].Status).To(Equal("warn"), "warnings before passes")
+		Expect(res[0].Detail).To(Equal("2 pending migrations; 00281 is offline: 00280 expand, 00281 offline"))
+		Expect(res[len(res)-1].Status).To(Equal("pass"))
+	})
+	It("refuses a report whose plan isn't its exit code, and a log without one", func() {
+		out, err := os.ReadFile("testdata/hagane/upgrade-check-maintenance.log")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = parseCheck(0, out)
+		Expect(err).To(MatchError(ContainSubstring("exited 0")))
+		_, err = parseCheck(1, []byte("2026/12/28 ERROR hagane err=\"HAGANE_DATABASE_URL is not set\"\n"))
+		Expect(err).To(MatchError(ContainSubstring("no report")))
+	})
+	It("bounds the results it keeps", func() {
+		rs := make([]string, 0, 40)
+		for i := range 40 {
+			rs = append(rs, fmt.Sprintf("c%d=block", i))
+		}
+		r, err := parseCheck(1, []byte(checkLog(planBlocked, rs...)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(statusResults(r)).To(HaveLen(maxCheckResults))
+		Expect(truncate(strings.Repeat("x", 600), maxCheckDetail)).To(HaveLen(maxCheckDetail))
+	})
+})
+
+var _ = Describe("Hagane upgrades", func() {
+	ctx := context.Background()
+	var (
+		c      client.Client
+		r      *HaganeReconciler
+		h      *hyperv1.Hagane
+		checks *fakeCheckReader
+	)
+	key := client.ObjectKey{Name: "hu", Namespace: DEFAULT}
+	nn := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: DEFAULT} }
+	reconcileOnce := func() ctrl.Result {
+		GinkgoHelper()
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		h = &hyperv1.Hagane{}
+		Expect(c.Get(ctx, key, h)).To(Succeed())
+		return res
+	}
+	condition := func(t string) *metav1.Condition {
+		GinkgoHelper()
+		cond := meta.FindStatusCondition(h.Status.Conditions, t)
+		Expect(cond).NotTo(BeNil(), t)
+		return cond
+	}
+	get := func(obj client.Object, name string) {
+		GinkgoHelper()
+		Expect(c.Get(ctx, nn(name), obj)).To(Succeed(), name)
+	}
+	finishJob := func(name string, ok bool) {
+		GinkgoHelper()
+		job := &batchv1.Job{}
+		get(job, name)
+		t := batchv1.JobComplete
+		if !ok {
+			t = batchv1.JobFailed
+		}
+		job.Status.Conditions = []batchv1.JobCondition{{Type: t, Status: corev1.ConditionTrue}}
+		Expect(c.Status().Update(ctx, job)).To(Succeed())
+	}
+	jobsLike := func(prefix string) []string {
+		GinkgoHelper()
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs)).To(Succeed())
+		var out []string
+		for _, j := range jobs.Items {
+			if strings.HasPrefix(j.Name, prefix) {
+				out = append(out, j.Name)
+			}
+		}
+		return out
+	}
+	oneJob := func(prefix string) *batchv1.Job {
+		GinkgoHelper()
+		names := jobsLike(prefix)
+		Expect(names).To(HaveLen(1), prefix)
+		job := &batchv1.Job{}
+		get(job, names[0])
+		return job
+	}
+	// rollOut says the Deployment runs its template on every replica.
+	rollOut := func() {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		dep.Status.ObservedGeneration = dep.Generation
+		dep.Status.Replicas, dep.Status.UpdatedReplicas, dep.Status.AvailableReplicas = 1, 1, 1
+		Expect(c.Status().Update(ctx, dep)).To(Succeed())
+	}
+	setNodeSetVersion := func(v string) {
+		GinkgoHelper()
+		ns := &unstructured.Unstructured{}
+		ns.SetGroupVersionKind(nodeSetGVK)
+		get(ns, "hu-gitdb-node")
+		Expect(unstructured.SetNestedField(ns.Object, v, "status", "currentVersion")).To(Succeed())
+		Expect(c.Update(ctx, ns)).To(Succeed())
+	}
+	serverImage := func() string {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		return dep.Spec.Template.Spec.Containers[0].Image
+	}
+	// setSpec changes the spec, with the generation the API server would
+	// give it (the fake client doesn't).
+	setSpec := func(f func(*hyperv1.Hagane)) {
+		GinkgoHelper()
+		f(h)
+		h.Generation++
+		Expect(c.Update(ctx, h)).To(Succeed())
+	}
+	// finishMigration finishes the migrate Job, and makes the Deployment's
+	// rollout start: the API server bumps a Deployment's generation when its
+	// template changes, which the fake client doesn't.
+	finishMigration := func(name string, ok bool) {
+		GinkgoHelper()
+		finishJob(name, ok)
+		dep := &appsv1.Deployment{}
+		get(dep, "hu")
+		dep.Status.ObservedGeneration = dep.Generation - 1
+		Expect(c.Status().Update(ctx, dep)).To(Succeed())
+	}
+
+	// install takes the sample to Ready, as the install spec does.
+	install := func() {
+		GinkgoHelper()
+		reconcileOnce()
+		cl := &cnpgv1.Cluster{}
+		get(cl, "hu-db")
+		cl.Status.ReadyInstances = 1
+		Expect(c.Status().Update(ctx, cl)).To(Succeed())
+		for _, name := range []string{"hu-gitdb", "hu-hagane-signals"} {
+			db := &cnpgv1.Database{}
+			get(db, name)
+			db.Status.Applied = new(true)
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+		for name, data := range map[string]map[string][]byte{
+			"hu-db-app": {"username": []byte(haganeOwnerRole), PASSWORD: []byte("pw")},
+			"hu-valkey": {PASSWORD: []byte("vk")},
+			"hu-ca":     {caCertKey: []byte("ca")},
+			// As if bootstrapped: the bootstrap is the install spec's.
+			"hu-gitdb-forge": {fieldToken: []byte("gdbs_forge"), "principal": []byte("42")},
+		} {
+			Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: DEFAULT}, Data: data})).To(Succeed())
+		}
+		reconcileOnce()
+		finishJob(oneJob("hu-gitdb-migrate-").Name, true)
+		reconcileOnce()
+		router := &appsv1.Deployment{}
+		get(router, "hu-gitdb-router")
+		router.Status.AvailableReplicas = 1
+		Expect(c.Status().Update(ctx, router)).To(Succeed())
+		setNodeSetVersion("0.46.0")
+		vk := &valkeyv1.Valkey{}
+		get(vk, "hu-valkey")
+		vk.Status.Ready = true
+		Expect(c.Status().Update(ctx, vk)).To(Succeed())
+		finishJob(oneJob("hu-migrate-").Name, true)
+		reconcileOnce()
+		rollOut()
+		reconcileOnce()
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+		Expect(h.Status.GitdbVersion).To(Equal("0.46.0"))
+		Expect(h.Status.Upgrade).To(BeNil())
+	}
+	const (
+		oldImage = "ghcr.io/hyperspike/hagane:0.42.0"
+		newImage = "ghcr.io/hyperspike/hagane:0.43.0"
+	)
+	// upgradeTo asks for 0.43.0, and has its first check answer as given.
+	upgradeTo := func(exit int32, log string) string {
+		GinkgoHelper()
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Version = "0.43.0" })
+		reconcileOnce()
+		Expect(h.Status.Upgrade).NotTo(BeNil())
+		Expect(h.Status.Upgrade.Step).To(Equal(stepChecking))
+		Expect(condition(conditionUpgrading).Reason).To(Equal(stepChecking))
+		check := oneJob("hu-upgrade-check-")
+		Expect(check.Spec.Template.Spec.Containers[0].Image).To(Equal(newImage))
+		Expect(check.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"upgrade", "check", "--json"}))
+		Expect(serverImage()).To(Equal(oldImage), "held while it checks")
+		checks.mu.Lock()
+		checks.results[check.Name] = fakeCheck{exit: exit, out: log}
+		checks.mu.Unlock()
+		finishJob(check.Name, exit == 0)
+		reconcileOnce()
+		return check.Name
+	}
+
+	BeforeEach(func() {
+		mapper := meta.NewDefaultRESTMapper(nil)
+		for _, gvk := range []schema.GroupVersionKind{cnpgClusterGVK, cnpgDatabaseGVK, valkeyGVK, certificateGVK,
+			issuerGVK, nodeSetGVK, gatewayV1.WithKind("HTTPRoute")} {
+			mapper.Add(gvk, meta.RESTScopeNamespace)
+		}
+		s := haganeScheme()
+		h = haganeSample("hu")
+		c = fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(h).
+			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
+				&appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).Build()
+		checks = &fakeCheckReader{results: map[string]fakeCheck{}}
+		srv := httptest.NewTLSServer(http.NotFoundHandler())
+		DeferCleanup(srv.Close)
+		r = &HaganeReconciler{Client: c, Scheme: s, Recorder: events.NewFakeRecorder(1000),
+			HTTP:         func([]byte) *http.Client { return srv.Client() },
+			GitdbURL:     func(*hyperv1.Hagane) string { return srv.URL },
+			UpgradeCheck: checks}
+		install()
+	})
+
+	It("isn't an upgrade on the first install", func() {
+		Expect(jobsLike("hu-upgrade-")).To(BeEmpty())
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionUpgrading)).To(BeNil())
+	})
+
+	It("migrates, then rolls, on an online plan", func() {
+		upgradeTo(0, checkLog(planOnline, "version path=pass"))
+		Expect(h.Status.Upgrade.Plan).To(Equal(planOnline))
+		Expect(condition(conditionUpgradeBlocked).Status).To(Equal(metav1.ConditionFalse))
+		Expect(jobsLike("hu-upgrade-maintenance-")).To(BeEmpty(), "no window online")
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepMigrating))
+		mig := oneJob("hu-migrate-" + haganeVersionSuffix(newImage))
+		Expect(mig.Spec.Template.Spec.InitContainers[0].Image).To(Equal(newImage))
+		Expect(serverImage()).To(Equal(oldImage), "serve never runs before its migration")
+
+		finishMigration(mig.Name, true)
+		reconcileOnce()
+		Expect(serverImage()).To(Equal(newImage))
+		Expect(h.Status.Upgrade.Step).To(Equal(stepRolling))
+		Expect(h.Status.Image).To(Equal(oldImage), "not done until every pod runs it")
+		rollOut()
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(h.Status.Image).To(Equal(newImage))
+		Expect(h.Status.Version).To(Equal("0.43.0"))
+		Expect(condition(conditionUpgrading).Reason).To(Equal("Upgraded"))
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("plan online"))
+		Expect(jobsLike("hu-upgrade-")).To(BeEmpty())
+	})
+
+	It("holds the running release while blocked, and checks again", func() {
+		upgradeTo(1, checkLog(planBlocked, "backups=block", "config=warn"))
+		Expect(h.Status.Upgrade.Step).To(Equal(stepBlocked))
+		Expect(condition(conditionUpgradeBlocked).Reason).To(Equal(stepBlocked))
+		Expect(condition(conditionUpgradeBlocked).Message).To(ContainSubstring("backups: because"))
+		Expect(condition(conditionUpgrading).Status).To(Equal(metav1.ConditionFalse))
+		Expect(h.Status.Upgrade.Results[0].Check).To(Equal("backups"))
+		res := reconcileOnce()
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(serverImage()).To(Equal(oldImage))
+		Expect(jobsLike("hu-migrate-"+haganeVersionSuffix(newImage))).To(BeEmpty(), "no migration while blocked")
+
+		By("checking again once the spec changes")
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Upgrade.AllowNoBackup = true })
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Attempt).To(Equal(int32(2)))
+		check := oneJob("hu-upgrade-check-")
+		Expect(check.Name).To(HaveSuffix("-2"), "the first attempt's Job is gone")
+		Expect(check.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--allow-no-backup"))
+	})
+
+	It("says a check that didn't report blocks, with its log", func() {
+		upgradeTo(1, "2026/12/28 ERROR hagane err=\"HAGANE_DATABASE_URL is not set\"\n")
+		Expect(condition(conditionUpgradeBlocked).Reason).To(Equal(reasonCheckFailed))
+		Expect(condition(conditionUpgradeBlocked).Message).To(ContainSubstring("HAGANE_DATABASE_URL is not set"))
+		Expect(serverImage()).To(Equal(oldImage))
+	})
+
+	It("drains, migrates, rolls and ends the window, in that order, on a maintenance plan", func() {
+		upgradeTo(10, checkLog(planMaintenance, "schema: hagane=warn"))
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepDraining))
+		on := oneJob("hu-upgrade-maintenance-on-")
+		Expect(on.Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage), "the running release turns it on")
+		Expect(on.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"maintenance", "on", "--drain", "10m0s",
+			"--reason", "upgrade to " + newImage, "--wait"}))
+		Expect(jobsLike("hu-migrate-"+haganeVersionSuffix(newImage))).To(BeEmpty(), "no migration before read-only")
+		Expect(condition(conditionUpgrading).Reason).To(Equal(stepDraining))
+
+		finishJob(on.Name, true)
+		reconcileOnce()
+		Expect(h.Status.Upgrade.MaintenanceOn).To(BeTrue())
+		reconcileOnce()
+		mig := oneJob("hu-migrate-" + haganeVersionSuffix(newImage))
+		finishMigration(mig.Name, true)
+		reconcileOnce()
+		Expect(serverImage()).To(Equal(newImage))
+		Expect(jobsLike("hu-upgrade-maintenance-off-")).To(BeEmpty(), "the window stays on until the roll is done")
+		rollOut()
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepEnding))
+		off := oneJob("hu-upgrade-maintenance-off-")
+		Expect(off.Spec.Template.Spec.Containers[0].Image).To(Equal(newImage))
+		Expect(off.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"maintenance", "off"}))
+		finishJob(off.Name, true)
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(h.Status.Image).To(Equal(newImage))
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("plan maintenance"))
+	})
+
+	It("waits for the annotation when maintenance is denied", func() {
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Upgrade.Maintenance = "Deny" })
+		upgradeTo(10, checkLog(planMaintenance))
+		Expect(h.Status.Upgrade.Step).To(Equal(stepMaintenanceNeeded))
+		Expect(condition(conditionUpgradeBlocked).Reason).To(Equal(stepMaintenanceNeeded))
+		reconcileOnce()
+		Expect(jobsLike("hu-upgrade-maintenance-on-")).To(BeEmpty())
+		Expect(h.Status.Upgrade.Attempt).To(Equal(int32(1)), "waiting isn't checking again")
+
+		// An annotation isn't the spec: its generation stays.
+		h.Annotations = map[string]string{allowMaintenanceAnnotation: newImage}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepDraining))
+		Expect(jobsLike("hu-upgrade-maintenance-on-")).To(HaveLen(1))
+	})
+
+	It("upgrades gitdb first", func() {
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Gitdb.Version = "0.47.0" })
+		upgradeTo(0, checkLog(planOnline))
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepGitdb))
+		Expect(h.Status.Upgrade.GitdbTo).To(Equal("0.47.0"))
+		Expect(jobsLike("hu-gitdb-migrate-" + haganeVersionSuffix("ghcr.io/hyperspike/gitdb-admin:0.47.0"))).To(HaveLen(1))
+		Expect(serverImage()).To(Equal(oldImage))
+		Expect(jobsLike("hu-migrate-"+haganeVersionSuffix(newImage))).To(BeEmpty(), "Hagane waits for gitdb")
+
+		finishJob(oneJob("hu-gitdb-migrate-"+haganeVersionSuffix("ghcr.io/hyperspike/gitdb-admin:0.47.0")).Name, true)
+		reconcileOnce()
+		ns := &unstructured.Unstructured{}
+		ns.SetGroupVersionKind(nodeSetGVK)
+		get(ns, "hu-gitdb-node")
+		v, _, _ := unstructured.NestedString(ns.Object, "spec", "version")
+		Expect(v).To(Equal("0.47.0"))
+		Expect(h.Status.Upgrade.Step).To(Equal(stepGitdb), "until the nodes run it")
+
+		setNodeSetVersion("0.47.0")
+		reconcileOnce()
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepMigrating))
+		Expect(jobsLike("hu-migrate-" + haganeVersionSuffix(newImage))).To(HaveLen(1))
+	})
+
+	It("stops on a failed Job, and goes on once it is deleted", func() {
+		upgradeTo(10, checkLog(planMaintenance))
+		reconcileOnce()
+		on := oneJob("hu-upgrade-maintenance-on-")
+		finishJob(on.Name, false)
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Reason).To(Equal(reasonUpgradeFailed))
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring(on.Name))
+		Expect(h.Status.Upgrade.Step).To(Equal(stepDraining))
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Reason).To(Equal(reasonUpgradeFailed), "stays stopped")
+
+		Expect(c.Delete(ctx, on)).To(Succeed())
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Reason).To(Equal(stepDraining))
+		Expect(jobsLike("hu-upgrade-maintenance-on-")).To(HaveLen(1))
+	})
+
+	It("stays in maintenance when a migration fails inside the window", func() {
+		upgradeTo(10, checkLog(planMaintenance))
+		reconcileOnce()
+		finishJob(oneJob("hu-upgrade-maintenance-on-").Name, true)
+		reconcileOnce()
+		reconcileOnce()
+		finishMigration(oneJob("hu-migrate-"+haganeVersionSuffix(newImage)).Name, false)
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Reason).To(Equal(reasonUpgradeFailed))
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("stays in maintenance"))
+		Expect(serverImage()).To(Equal(oldImage))
+		Expect(jobsLike("hu-upgrade-maintenance-off-")).To(BeEmpty())
+	})
+
+	It("resumes from its Jobs after a restart", func() {
+		upgradeTo(10, checkLog(planMaintenance))
+		reconcileOnce()
+		on := oneJob("hu-upgrade-maintenance-on-")
+		By("a new reconciler, as after the operator restarts")
+		r = &HaganeReconciler{Client: c, Scheme: r.Scheme, Recorder: events.NewFakeRecorder(1000),
+			HTTP: r.HTTP, GitdbURL: r.GitdbURL, UpgradeCheck: &fakeCheckReader{results: map[string]fakeCheck{}}}
+		reconcileOnce()
+		Expect(jobsLike("hu-upgrade-maintenance-on-")).To(Equal([]string{on.Name}), "the same Job, not a second")
+		finishJob(on.Name, true)
+		reconcileOnce()
+		Expect(h.Status.Upgrade.MaintenanceOn).To(BeTrue())
+	})
+
+	It("ends a window it turned on when the upgrade is called off", func() {
+		upgradeTo(10, checkLog(planMaintenance))
+		reconcileOnce()
+		finishJob(oneJob("hu-upgrade-maintenance-on-").Name, true)
+		reconcileOnce()
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Version = "0.42.0" })
+		reconcileOnce()
+		off := oneJob("hu-upgrade-maintenance-off-")
+		Expect(off.Spec.Template.Spec.Containers[0].Image).To(Equal(oldImage))
+		finishJob(off.Name, true)
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(condition(conditionUpgrading).Reason).To(Equal("CalledOff"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn(off.Name), &batchv1.Job{}))).To(BeTrue())
+	})
+})

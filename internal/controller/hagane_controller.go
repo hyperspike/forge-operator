@@ -79,6 +79,8 @@ type HaganeReconciler struct {
 	HTTP func(ca []byte) *http.Client
 	// GitdbURL is the routers' admin API; nil is their Service.
 	GitdbURL func(*hyperv1.Hagane) string
+	// UpgradeCheck reads a finished upgrade check Job (PodLogCheckReader).
+	UpgradeCheck UpgradeCheckReader
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganes,verbs=get;list;watch;create;update;patch;delete
@@ -92,6 +94,7 @@ type HaganeReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete;patch
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;delete;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
@@ -203,6 +206,39 @@ func (r *HaganeReconciler) reconcileHagane(ctx context.Context, h *hyperv1.Hagan
 	if r.missingDependency(h) {
 		return ctrl.Result{}, nil
 	}
+	// An upgrade's first steps, holding the spec to what runs until
+	// Hagane's migration may start; finishUpgrade does the rest after.
+	upRes, err := r.beginUpgrade(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	res, err := r.reconcileInstall(ctx, h)
+	if err != nil {
+		return res, err
+	}
+	finRes, err := r.finishUpgrade(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return soonest(res, upRes, finRes), nil
+}
+
+// soonest is the earliest of results' requeues.
+func soonest(results ...ctrl.Result) ctrl.Result {
+	var out ctrl.Result
+	for _, r := range results {
+		if r.Requeue { //nolint:staticcheck // Requeue is what finishUpgrade asks for to go on at once
+			out.Requeue = true
+		}
+		if r.RequeueAfter > 0 && (out.RequeueAfter == 0 || r.RequeueAfter < out.RequeueAfter) {
+			out.RequeueAfter = r.RequeueAfter
+		}
+	}
+	return out
+}
+
+// reconcileInstall makes the install as the (possibly held) spec says.
+func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Hagane) (ctrl.Result, error) {
 	if err := r.upsertHaganeCAs(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -254,8 +290,11 @@ func (r *HaganeReconciler) reconcileHagane(ctx context.Context, h *hyperv1.Hagan
 		return res, nil
 	}
 	r.mark(h, conditionInstanceReady, metav1.ConditionTrue, "Available", "Hagane's API is available")
-	h.Status.Image = haganeImage(h)
-	h.Status.Version = h.Spec.Version
+	if h.Status.Upgrade == nil && h.Status.Image == "" {
+		// The first install; an upgrade sets them when it is done.
+		h.Status.Image = haganeImage(h)
+		h.Status.Version = h.Spec.Version
+	}
 	r.mark(h, conditionReady, metav1.ConditionTrue, reasonSynced, "Hagane is available at "+h.Status.URL)
 	return res, nil
 }
