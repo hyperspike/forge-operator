@@ -19,6 +19,7 @@ package controller
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 
 	hyperspikeiov1 "hyperspike.io/forge-operator/api/v1"
 )
@@ -57,5 +58,24 @@ var _ = Describe("anvil sidecar image", func() {
 		Entry("pre-release", "v0.1.0-rc.1", "ghcr.io/hyperspike/anvil:v0.1.0-rc.1"),
 		Entry("unset", "", "ghcr.io/hyperspike/anvil:latest"),
 		Entry("git describe of an untagged commit", "v0.0.18-3-gabc1234-dirty", "ghcr.io/hyperspike/anvil:latest"),
+	)
+
+	// Kubernetes pulls Always only for a tag named exactly latest, so a
+	// node that once pulled latest-forgejo would keep that release's anvil.
+	DescribeTable("pulls a development build's moving tag every time",
+		func(version string, want corev1.PullPolicy) {
+			setVersion(version)
+			g := withImage("codeberg.org/forgejo/forgejo:17.0.2")
+			Expect(anvilPullPolicy()).To(Equal(want))
+			for _, c := range initContainers(g) {
+				if c.Image == anvilImage(g) {
+					Expect(c.ImagePullPolicy).To(Equal(want), c.Name)
+				}
+			}
+		},
+		Entry("release", "v0.0.19", corev1.PullPolicy("")),
+		Entry("pre-release", "v0.1.0-rc.1", corev1.PullPolicy("")),
+		Entry("unset", "", corev1.PullAlways),
+		Entry("git describe of an untagged commit", "v0.0.18-3-gabc1234-dirty", corev1.PullAlways),
 	)
 })

@@ -2497,8 +2497,9 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 							},
 						},
 						{
-							Name:  anvilContainer,
-							Image: anvilImage(gitea),
+							Name:            anvilContainer,
+							Image:           anvilImage(gitea),
+							ImagePullPolicy: anvilPullPolicy(),
 							// ANVIL_INSTANCE limits the sidecar to Auths for this
 							// instance; POD_NAMESPACE is the namespace it watches.
 							Env: append(env(map[string]string{

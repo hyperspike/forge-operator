@@ -238,8 +238,9 @@ func mcpBehindTLS(gitea *hyperv1.Forge, mcp corev1.Container, vols *[]corev1.Vol
 		PeriodSeconds: 10,
 	}
 	proxy := corev1.Container{
-		Name:  tlsVolume,
-		Image: anvilImage(gitea),
+		Name:            tlsVolume,
+		Image:           anvilImage(gitea),
+		ImagePullPolicy: anvilPullPolicy(),
 		Args: []string{"tls-proxy",
 			"-listen", fmt.Sprintf(":%d", mcpTLSPort),
 			"-upstream", fmt.Sprintf("http://%s:%d", loopback, mcpPort),
