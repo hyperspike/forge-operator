@@ -79,9 +79,37 @@ artifacts are kept on a volume, `<name>-blobs` (`spec.storage`, 10Gi by
 default), which one pod can use, so the Deployment is replaced rather than
 rolled. More than one replica needs `spec.blobs`.
 
+## Upgrading
+
+Change `spec.version` (or `spec.image`, or `spec.gitdb.version`). The
+running release keeps running while the new image's `hagane upgrade check`
+runs as the Job `<name>-upgrade-check-…`, and `status.upgrade` says what it
+found:
+
+- **online:** Hagane's migration, then its pods roll.
+- **maintenance:** writes are refused and running Actions jobs finish
+  (`spec.upgrade.drainSeconds`, 600 by default), then the migration, the
+  roll, and the end of the window. With `spec.upgrade.maintenance: Deny`
+  it waits, `UpgradeBlocked` with reason `MaintenanceNeeded`, until you
+  annotate the Hagane `hyperspike.io/allow-maintenance=<target image>`.
+- **blocked:** nothing changes. `UpgradeBlocked` says what blocks it and a
+  Warning event is recorded. It checks again when you change the spec, and
+  every 10 minutes. `spec.upgrade.allowNoBackup` lets it go ahead without
+  a restorable backup from the last hour.
+
+When gitdb's release changes too, gitdb goes first: its migration, then
+its nodes and routers, before Hagane's.
+
+`Upgrading` follows each step. If one of its Jobs fails, the upgrade stops
+there, with reason `Failed` naming the Job; delete the Job to run it again.
+A failure inside a maintenance window leaves the install in maintenance.
+Setting the version back calls the upgrade off, and ends a window it
+turned on. An upgrade can only go from the release before it, which the
+check enforces.
+
 ## Not yet
 
-Git over SSH from outside the cluster, search, the registry, upgrades and
+Git over SSH from outside the cluster, search, the registry and
 the code graph come in later releases of the operator, as do fields for
 mail and identity providers. Until then, `spec.env` passes Hagane any
 other `HAGANE_*` setting, such as `HAGANE_SMTP_URL`; the ones the operator

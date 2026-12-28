@@ -242,7 +242,7 @@ The operator needs these first, in the Hagane repo:
 | **H0** | hagane | The image, the CloudNativePG Postgres image, `HAGANE_GITDB_CA_FILE`, `setup-roles`, `maintenance status --json`. Built. |
 | **H1** | forge-operator | The `Hagane` kind and its install: CNPG, Valkey, certificates, gitdb (`NodeSet`, router, reconciler, bootstrap), migrations, secrets, the Deployment, ingress or gateway, network policy, status. Built; see below for where it differs. |
 | **H2** | forge-operator | Search nodes and the registry. |
-| **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). |
+| **H3** | forge-operator | Upgrades: the check, the plans, maintenance, gitdb first, and refusing a blocked one (U3). Built; see below. |
 | **H4** | forge-operator | The code graph's database; SMTP, the licence, identity providers (`hagane idp add` from a Secret). |
 | **Later** | both | Users, Orgs, Repos and Runners on Hagane, through its generated client. |
 
@@ -260,6 +260,19 @@ H1 differs from the install above where building it showed the plan wouldn't wor
 - **The development key is copied by an init container.** Hagane refuses a key file its group can read, which a Secret's volume is under `fsGroup`; an init container (gitdb-admin's image, since Hagane's has no shell) copies it to a memory `emptyDir` with mode 0600.
 - **Network policy is on, but the doors are open:** Hagane's HTTP port and the routers take traffic from anywhere, since the ingress controller's or the Gateway's pods are the cluster's to name. Authz takes only the routers; the nodes take the routers, the reconcilers and each other; Postgres and Valkey take the install's pods and their operators.
 - **External SSH is left out:** the routers' Service is ClusterIP. `ssh.host` and `ssh.service` come later, with `HAGANE_GIT_SSH_URL`.
+
+## As built in H3
+
+H3 follows the upgrade steps above, with these choices:
+
+- **The check's report comes from the pod's log.** A termination message holds 4 KiB, which a report with every check's detail passes, and Hagane's image has no shell to write it anywhere else. The operator reads the exit code from the pod's status and up to 1 MiB of the `check` container's log (`pods/log`, the one pod log it reads), then finds the indented JSON object between Hagane's log lines on stderr. A report whose plan isn't its exit code, or a log with none, blocks with reason `CheckFailed` and the log's last lines.
+- **The hold is in memory.** Until Hagane's migration may start (the check, gitdb's turn, the drain), the reconcile runs with the spec set back to `status.image` and `status.version`, and to `status.gitdbVersion` until gitdb's turn. Nothing is written to the spec. From `Migrating` the reconcile runs the new spec: H1's migrate Job for the new image runs, and `serve` stays on the old image until it succeeds, since the Deployment isn't touched before migration.
+- **`status.image` changes only when an upgrade is done,** so that "every replica runs the new image and is available" (`rolledOut`: the Deployment observed, updated, available and no other replicas) decides the roll, not the first available pod.
+- **Steps don't fail into a step of their own.** A failed Job leaves the upgrade at its step with `Upgrading=True`, reason `Failed`, naming the Job; deleting the Job runs it again. A Deployment past its progress deadline counts the same. Inside a window, nothing turns maintenance off until the roll is done.
+- **`maintenance on` runs with the running image,** the release whose processes are up; **`maintenance off` with the new one,** the release that runs once the roll is done. An upgrade called off (the spec asking for what runs) turns off a window it turned on, with the running image.
+- **Each check attempt is a Job of its own,** `<name>-upgrade-check-<target>-<attempt>`; a new attempt deletes the last one's. A blocked upgrade checks again after a change of generation or every 10 minutes; a `MaintenanceNeeded` one only after a change, or goes on when the annotation names the target.
+- **`spec.upgrade.drainSeconds`,** an integer, not a Go duration (the API linter's rule); 600 by default.
+- **`hagane maintenance status --json`** (on Hagane's `driver-h0` branch, not yet its main) isn't used: the `--wait` Job's success says the install is read-only.
 
 ## Decided
 
