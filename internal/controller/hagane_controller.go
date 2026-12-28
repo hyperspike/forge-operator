@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
@@ -125,10 +126,43 @@ func (r *HaganeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	res, err := r.reconcileHagane(ctx, h)
 	if err != nil {
 		markReadyCondition(h, &h.Status.Conditions, err, "", "", "")
+	} else if wake, werr := r.jobStartWake(ctx, h, time.Now()); werr != nil {
+		err = werr
+	} else if wake > 0 && (res.RequeueAfter == 0 || wake < res.RequeueAfter) {
+		res.RequeueAfter = wake
 	}
 	h.Status.ObservedGeneration = h.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, h.Status)
 	return finishStatus(ctx, r.Client, h, before, changed, res, err)
+}
+
+// jobStartWake is when the next of the install's running Jobs passes its
+// start deadline, from now, or 0 for none: a pod waiting on its image
+// changes nothing the reconciler watches.
+func (r *HaganeReconciler) jobStartWake(ctx context.Context, h *hyperv1.Hagane, now time.Time) (time.Duration, error) {
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs, client.InNamespace(h.Namespace),
+		client.MatchingLabels{appInstanceLabel: h.Name, appPartOfLabel: haganeApp}); err != nil {
+		return 0, err
+	}
+	var wake time.Duration
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if done, failed := jobDone(job); done || failed || job.CreationTimestamp.IsZero() || job.Annotations[jobStuckAnnotation] != "" ||
+			job.Status.Ready != nil && *job.Status.Ready > 0 {
+			continue
+		}
+		d := job.CreationTimestamp.Add(jobStartDeadline).Sub(now)
+		if d <= 0 {
+			// Past it and not failed: its pod runs, or Ready isn't
+			// reported; look again now and then, not in a loop.
+			d = time.Minute
+		}
+		if wake == 0 || d < wake {
+			wake = d
+		}
+	}
+	return wake, nil
 }
 
 // mark records a condition, with an event when its status or reason

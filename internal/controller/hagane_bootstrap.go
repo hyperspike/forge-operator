@@ -154,7 +154,7 @@ func (r *HaganeReconciler) runGitdbBootstrapJob(ctx context.Context, h *hyperv1.
 		return ctrl.Result{}, nil
 	case jobFailed:
 		r.mark(h, conditionGitdbReady, metav1.ConditionFalse, "BootstrapFailed",
-			"gitdb-admin bootstrap failed: see the Job "+name+"'s log. It works only on a gitdb with no site admin yet")
+			"gitdb-admin bootstrap failed"+r.jobStuckDetail(ctx, h, name)+": see the Job "+name+"'s log. It works only on a gitdb with no site admin yet")
 		return ctrl.Result{}, nil
 	}
 	pods := &corev1.PodList{}

@@ -27,6 +27,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"strconv"
+	"time"
 
 	certv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -754,7 +755,96 @@ func (r *HaganeReconciler) runJob(ctx context.Context, h *hyperv1.Hagane, name, 
 			return jobFailed, nil
 		}
 	}
-	return jobRunning, nil
+	if job.Annotations[jobStuckAnnotation] != "" {
+		return jobFailed, nil
+	}
+	reason, stuck, err := r.jobStuck(ctx, job, time.Now())
+	if err != nil || !stuck {
+		return jobRunning, err
+	}
+	// Failed, with the pod's reason; activeDeadlineSeconds makes Kubernetes
+	// end its pod and mark the Job failed too.
+	patch := client.MergeFrom(job.DeepCopy())
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[jobStuckAnnotation] = reason
+	job.Spec.ActiveDeadlineSeconds = new(int64(time.Since(job.CreationTimestamp.Time).Seconds()) + 1)
+	if err := r.Patch(ctx, job, patch); err != nil {
+		return jobRunning, fmt.Errorf("job %s: %w", name, err)
+	}
+	r.Recorder.Eventf(h, nil, corev1.EventTypeWarning, "JobStuck", "Job", "%s: %s", name, reason)
+	return jobFailed, nil
+}
+
+// jobStuckAnnotation holds why a Job's pod never started, once the
+// reconciler has failed it for that.
+const jobStuckAnnotation = "hyperspike.io/stuck"
+
+// jobStartDeadline is how long a Job's pod may take to start: pulling its
+// image or being scheduled. A Job's run may be long (a migration); its
+// start shouldn't be.
+const jobStartDeadline = 10 * time.Minute
+
+// podWaitingReasons are the reasons a container waits that a retry of the
+// same pod won't mend.
+var podWaitingReasons = map[string]bool{"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true,
+	"CreateContainerConfigError": true, "CreateContainerError": true}
+
+// jobStuck says whether job, older than jobStartDeadline, has no pod that
+// started, and why: an image it can't pull, a pod that can't be scheduled,
+// or no pod at all.
+func (r *HaganeReconciler) jobStuck(ctx context.Context, job *batchv1.Job, now time.Time) (string, bool, error) {
+	// A Job without a creation time (never from an API server) isn't
+	// judged.
+	if job.CreationTimestamp.IsZero() || now.Sub(job.CreationTimestamp.Time) < jobStartDeadline {
+		return "", false, nil
+	}
+	pods := &corev1.PodList{}
+	if err := r.List(ctx, pods, client.InNamespace(job.Namespace),
+		client.MatchingLabels{batchv1.JobNameLabel: job.Name}); err != nil {
+		return "", false, err
+	}
+	if len(pods.Items) == 0 {
+		return fmt.Sprintf("no pod started in %s", jobStartDeadline), true, nil
+	}
+	reason := ""
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodPending {
+			return "", false, nil
+		}
+		for _, cs := range append(append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...), pod.Status.ContainerStatuses...) {
+			if w := cs.State.Waiting; w != nil && podWaitingReasons[w.Reason] {
+				reason = fmt.Sprintf("its pod's container %s can't start: %s", cs.Name, w.Reason)
+				if w.Message != "" {
+					reason += " (" + truncate(w.Message, 200) + ")"
+				}
+			}
+		}
+		for _, c := range pod.Status.Conditions {
+			if reason == "" && c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse {
+				reason = "its pod can't be scheduled: " + truncate(c.Message, 200)
+			}
+		}
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("its pod is still pending after %s", jobStartDeadline)
+	}
+	return reason, true, nil
+}
+
+// jobStuckDetail is ", because <why>" for a Job failed for never
+// starting, or "".
+func (r *HaganeReconciler) jobStuckDetail(ctx context.Context, h *hyperv1.Hagane, name string) string {
+	job := &batchv1.Job{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: h.Namespace}, job); err != nil {
+		return ""
+	}
+	if why := job.Annotations[jobStuckAnnotation]; why != "" {
+		return ", because " + why
+	}
+	return ""
 }
 
 // conditionMessage is condition's message, or "".

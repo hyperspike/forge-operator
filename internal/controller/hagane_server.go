@@ -138,7 +138,7 @@ func (r *HaganeReconciler) reconcileHaganeMigration(ctx context.Context, h *hype
 		return false, nil
 	case jobFailed:
 		r.mark(h, conditionMigrated, metav1.ConditionFalse, "MigrationFailed",
-			"the Job "+name+" failed; see its log, and delete it to retry")
+			"the Job "+name+" failed"+r.jobStuckDetail(ctx, h, name)+"; see its log, and delete it to retry")
 		return false, nil
 	}
 	jobs := &batchv1.JobList{}

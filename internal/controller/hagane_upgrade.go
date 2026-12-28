@@ -322,6 +322,16 @@ func (r *HaganeReconciler) upgradeCheck(ctx context.Context, h *hyperv1.Hagane, 
 	if err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: h.Namespace}, job); err != nil {
 		return ctrl.Result{}, err
 	}
+	if why := job.Annotations[jobStuckAnnotation]; why != "" {
+		// Its pod never started, so there is no report: blocked, and
+		// checked again as a block is.
+		u.CheckedGeneration, u.CheckedAt = h.Generation, new(metav1.Now())
+		u.Plan, u.Step = planBlocked, stepBlocked
+		u.Results = []hyperv1.HaganeCheckResult{{Check: "upgrade check", Status: "block",
+			Detail: truncate("the check's Job "+name+" never ran: "+why, maxCheckDetail)}}
+		r.blocked(h, reasonCheckFailed, "the upgrade check of "+want+" didn't run: "+why)
+		return ctrl.Result{RequeueAfter: recheckBlocked}, nil
+	}
 	exit, out, done, err := r.checkReader().CheckResult(ctx, job)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -415,7 +425,7 @@ func (r *HaganeReconciler) upgradeDrain(ctx context.Context, h *hyperv1.Hagane, 
 		r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepDraining,
 			"draining for the upgrade to "+u.To+": writes are refused, running Actions jobs finish ("+name+")")
 	case jobFailed:
-		r.failed(h, u, name)
+		r.failed(ctx, h, u, name)
 	default:
 		u.MaintenanceOn = true
 		u.Step = stepMigrating
@@ -426,8 +436,9 @@ func (r *HaganeReconciler) upgradeDrain(ctx context.Context, h *hyperv1.Hagane, 
 }
 
 // failed stops the upgrade on the Job name.
-func (r *HaganeReconciler) failed(h *hyperv1.Hagane, u *hyperv1.HaganeUpgradeStatus, name string) {
-	msg := fmt.Sprintf("the upgrade to %s stopped at %s: the Job %s failed; see its log, and delete it to retry", u.To, u.Step, name)
+func (r *HaganeReconciler) failed(ctx context.Context, h *hyperv1.Hagane, u *hyperv1.HaganeUpgradeStatus, name string) {
+	msg := fmt.Sprintf("the upgrade to %s stopped at %s: the Job %s failed%s; see its log, and delete it to retry", u.To, u.Step, name,
+		r.jobStuckDetail(ctx, h, name))
 	if u.MaintenanceOn {
 		msg += ". The install stays in maintenance"
 	}
@@ -445,7 +456,7 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 	switch u.Step {
 	case stepGitdb:
 		if c := meta.FindStatusCondition(h.Status.Conditions, conditionGitdbReady); c != nil && c.Reason == "MigrationFailed" {
-			r.failed(h, u, gitdbName(h, "migrate-"+haganeVersionSuffix(gitdbImage(h, "admin"))))
+			r.failed(ctx, h, u, gitdbName(h, "migrate-"+haganeVersionSuffix(gitdbImage(h, "admin"))))
 			return ctrl.Result{}, nil
 		}
 		if h.Status.GitdbVersion != u.GitdbTo {
@@ -463,7 +474,7 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 		c := meta.FindStatusCondition(h.Status.Conditions, conditionMigrated)
 		switch {
 		case c != nil && c.Reason == "MigrationFailed":
-			r.failed(h, u, h.Name+"-migrate-"+haganeVersionSuffix(u.To))
+			r.failed(ctx, h, u, h.Name+"-migrate-"+haganeVersionSuffix(u.To))
 			return ctrl.Result{}, nil
 		case c == nil || c.Status != metav1.ConditionTrue || !strings.HasSuffix(c.Message, u.To):
 			r.mark(h, conditionUpgrading, metav1.ConditionTrue, "Migrating", "migrating Hagane's database for "+u.To)
@@ -480,7 +491,7 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 			return ctrl.Result{}, err
 		}
 		if progressDeadlineExceeded(dep) {
-			r.failed(h, u, h.Name+" (the Deployment's rollout passed its progress deadline)")
+			r.failed(ctx, h, u, h.Name+" (the Deployment's rollout passed its progress deadline)")
 			return ctrl.Result{}, nil
 		}
 		if !rolledOut(dep, u.To) {
@@ -504,7 +515,7 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 		case jobRunning:
 			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepEnding, "ending the maintenance window ("+name+")")
 		case jobFailed:
-			r.failed(h, u, name)
+			r.failed(ctx, h, u, name)
 		default:
 			u.MaintenanceOn = false
 			r.upgraded(ctx, h, u)
@@ -552,7 +563,7 @@ func (r *HaganeReconciler) abandonUpgrade(ctx context.Context, h *hyperv1.Hagane
 				"the upgrade to "+u.To+" was called off: ending its maintenance window ("+name+")")
 			return nil
 		case jobFailed:
-			r.failed(h, u, name)
+			r.failed(ctx, h, u, name)
 			return nil
 		}
 	}

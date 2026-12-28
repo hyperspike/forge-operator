@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	cnpgv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	. "github.com/onsi/ginkgo/v2"
@@ -360,6 +361,63 @@ var _ = Describe("Hagane upgrades", func() {
 		Expect(condition(conditionUpgradeBlocked).Reason).To(Equal(reasonCheckFailed))
 		Expect(condition(conditionUpgradeBlocked).Message).To(ContainSubstring("HAGANE_DATABASE_URL is not set"))
 		Expect(serverImage()).To(Equal(oldImage))
+	})
+
+	It("blocks when the check's pod can't start, and fails a migration whose pod can't", func() {
+		// stuck makes the Job name older than its start deadline, with a
+		// pod that can't pull its image.
+		created := func(name string, at time.Time) {
+			GinkgoHelper()
+			job := &batchv1.Job{}
+			get(job, name)
+			Expect(c.Delete(ctx, job)).To(Succeed())
+			job.ResourceVersion = ""
+			job.CreationTimestamp = metav1.NewTime(at)
+			Expect(c.Create(ctx, job)).To(Succeed())
+		}
+		stuck := func(name string) {
+			GinkgoHelper()
+			created(name, time.Now().Add(-jobStartDeadline-time.Minute))
+			Expect(c.Create(ctx, &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-x", Namespace: DEFAULT, Labels: map[string]string{batchv1.JobNameLabel: name}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "nope"}}},
+				Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{Name: "c",
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "manifest unknown"}}}}},
+			})).To(Succeed())
+		}
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Version = "0.43.0" })
+		reconcileOnce()
+		check := oneJob("hu-upgrade-check-")
+		created(check.Name, time.Now().Add(-time.Minute))
+		wake, err := r.jobStartWake(ctx, h, time.Now())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(wake).To(BeNumerically("~", jobStartDeadline-time.Minute, 5*time.Second), "woken at the start deadline")
+		stuck(check.Name)
+		reconcileOnce()
+		get(check, check.Name)
+		Expect(check.Annotations[jobStuckAnnotation]).To(ContainSubstring("ImagePullBackOff"))
+		Expect(check.Spec.ActiveDeadlineSeconds).NotTo(BeNil(), "Kubernetes ends its pod")
+		Expect(h.Status.Upgrade.Step).To(Equal(stepBlocked))
+		Expect(condition(conditionUpgradeBlocked).Reason).To(Equal(reasonCheckFailed))
+		Expect(condition(conditionUpgradeBlocked).Message).To(ContainSubstring("didn't run: its pod's container c can't start: ImagePullBackOff"))
+		Expect(serverImage()).To(Equal(oldImage))
+
+		By("failing a migration whose pod never starts")
+		setSpec(func(h *hyperv1.Hagane) { h.Spec.Upgrade.AllowNoBackup = true })
+		reconcileOnce()
+		again := oneJob("hu-upgrade-check-").Name
+		checks.mu.Lock()
+		checks.results[again] = fakeCheck{exit: 0, out: checkLog(planOnline, "x=pass")}
+		checks.mu.Unlock()
+		finishJob(again, true)
+		reconcileOnce()
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepMigrating))
+		stuck(oneJob("hu-migrate-" + haganeVersionSuffix(newImage)).Name)
+		reconcileOnce()
+		reconcileOnce()
+		Expect(condition(conditionUpgrading).Reason).To(Equal(reasonUpgradeFailed))
+		Expect(condition(conditionUpgrading).Message).To(ContainSubstring("because its pod's container c can't start"))
 	})
 
 	It("drains, migrates, rolls and ends the window, in that order, on a maintenance plan", func() {
