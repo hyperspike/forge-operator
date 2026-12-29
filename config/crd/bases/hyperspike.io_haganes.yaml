@@ -34,8 +34,9 @@ spec:
     name: v1
     schema:
       openAPIV3Schema:
-        description: 'Hagane is a Hagane forge: Hagane, its gitdb, their Postgres
-          and Valkey.'
+        description: |-
+          Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
+          asked for, Valkey.
         properties:
           apiVersion:
             description: |-
@@ -2454,6 +2455,15 @@ spec:
                     - Allow
                     - Deny
                     type: string
+                type: object
+              valkey:
+                description: |-
+                  valkey is a Valkey <name>-valkey for Hagane, standalone with AOF,
+                  run through valkey-operator when set: rate-limit buckets every
+                  replica shares, the results cache, and sign-ins during a maintenance
+                  window. Without it, each replica keeps its own buckets and nobody
+                  new can sign in while Hagane is read-only. Removing it deletes the
+                  Valkey.
                 type: object
               version:
                 description: |-

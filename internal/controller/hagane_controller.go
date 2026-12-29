@@ -32,6 +32,7 @@ import (
 	netv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -58,6 +59,9 @@ const (
 	// reasonDevelopmentKey is SecretsReady's reason without secrets.bao.
 	reasonDevelopmentKey = "DevelopmentKey"
 	reasonGitdbMissing   = "GitdbCRDMissing"
+	// reasonCacheNotConfigured is CacheReady's reason without
+	// spec.valkey; Ready doesn't wait on it.
+	reasonCacheNotConfigured = "NotConfigured"
 
 	haganeFinalizer = "hagane.hyperspike.io/finalizer"
 )
@@ -69,7 +73,7 @@ var (
 	nodeSetGVK        = schema.GroupVersionKind{Group: "gitdb.hyperspike.io", Version: "v1alpha1", Kind: "NodeSet"}
 )
 
-// HaganeReconciler reconciles a Hagane: its Postgres, Valkey, internal CA,
+// HaganeReconciler reconciles a Hagane: its Postgres, its Valkey if any, internal CA,
 // gitdb (with a gitdb-operator of its own) and Hagane.
 type HaganeReconciler struct {
 	client.Client
@@ -124,6 +128,9 @@ func (r *HaganeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 	}
+	if err := r.keepExistingValkey(ctx, h); err != nil {
+		return ctrl.Result{}, err
+	}
 	before := h.DeepCopy()
 	res, err := r.reconcileHagane(ctx, h)
 	if err != nil {
@@ -136,6 +143,45 @@ func (r *HaganeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	h.Status.ObservedGeneration = h.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, h.Status)
 	return finishStatus(ctx, r.Client, h, before, changed, res, err)
+}
+
+// annotationValkeyDecided marks a Hagane whose Valkey the operator has
+// decided on since spec.valkey made Valkey optional.
+const annotationValkeyDecided = "hyperspike.io/valkey-decided"
+
+// keepExistingValkey runs once per install. An install from before
+// spec.valkey, which has the Valkey the operator made for it, is given
+// spec.valkey, so that making Valkey optional doesn't delete a cache that
+// keeps a maintenance window's sign-ins. Every install is then marked,
+// so that removing spec.valkey later deletes the Valkey as asked.
+func (r *HaganeReconciler) keepExistingValkey(ctx context.Context, h *hyperv1.Hagane) error {
+	if h.Annotations[annotationValkeyDecided] != "" {
+		return nil
+	}
+	kept := false
+	if !haganeValkeyOn(h) && kindServed(r.RESTMapper(), valkeyGVK) {
+		vk := &valkeyv1.Valkey{}
+		err := r.Get(ctx, client.ObjectKey{Name: haganeValkey(h), Namespace: h.Namespace}, vk)
+		switch {
+		case err == nil && metav1.IsControlledBy(vk, h):
+			h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
+			kept = true
+		case err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+			return err
+		}
+	}
+	if h.Annotations == nil {
+		h.Annotations = map[string]string{}
+	}
+	h.Annotations[annotationValkeyDecided] = "true"
+	if err := r.Update(ctx, h); err != nil {
+		return err
+	}
+	if kept {
+		r.Recorder.Eventf(h, nil, corev1.EventTypeNormal, "ValkeyKept", "Update",
+			"set spec.valkey to keep the Valkey %s this install already has; remove spec.valkey to delete it", haganeValkey(h))
+	}
+	return nil
 }
 
 // jobStartWake is when the next of the install's running Jobs passes its
@@ -191,19 +237,21 @@ func (r *HaganeReconciler) wait(h *hyperv1.Hagane, condition, reason, msg string
 
 const reasonProgressing = "Progressing"
 
-// haganeDependency is an operator a Hagane needs.
+// haganeDependency is an operator a Hagane needs, always or, with
+// needed, only when its spec asks for what that operator runs.
 type haganeDependency struct {
 	gvks      []schema.GroupVersionKind
 	condition string
 	reason    string
 	message   string
+	needed    func(*hyperv1.Hagane) bool
 }
 
 var haganeDependencies = []haganeDependency{
 	{gvks: cnpgDatabaseKinds, condition: conditionDatabaseReady, reason: reasonPostgresOperatorMissing,
 		message: "CloudNativePG's Cluster and Database CRDs aren't installed; Hagane needs CloudNativePG 1.30 or later"},
 	{gvks: []schema.GroupVersionKind{valkeyGVK}, condition: conditionCacheReady, reason: reasonValkeyOperatorMissing,
-		message: "the Valkey operator's CRD isn't installed"},
+		message: "the Valkey operator's CRD isn't installed; spec.valkey needs it", needed: haganeValkeyOn},
 	{gvks: []schema.GroupVersionKind{certificateGVK, issuerGVK}, reason: reasonCertManagerMissing,
 		message: "cert-manager's Certificate and Issuer CRDs aren't installed"},
 	{gvks: []schema.GroupVersionKind{nodeSetGVK}, condition: conditionGitdbReady, reason: reasonGitdbMissing,
@@ -215,6 +263,9 @@ var haganeDependencies = []haganeDependency{
 func (r *HaganeReconciler) missingDependency(h *hyperv1.Hagane) bool {
 	missing := false
 	for _, d := range haganeDependencies {
+		if d.needed != nil && !d.needed(h) {
+			continue
+		}
 		served := true
 		for _, gvk := range d.gvks {
 			served = served && kindServed(r.RESTMapper(), gvk)
@@ -312,7 +363,7 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 		markCondition(h, &h.Status.Conditions, conditionReady, metav1.ConditionFalse, "GitdbNotReady",
 			conditionMessage(h, conditionGitdbReady))
 		return res, nil
-	case !cacheReady:
+	case haganeValkeyOn(h) && !cacheReady:
 		r.wait(h, conditionReady, "CacheNotReady", "waiting for Valkey "+haganeValkey(h))
 		return res, nil
 	case !migrated:

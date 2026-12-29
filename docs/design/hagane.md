@@ -105,7 +105,7 @@ spec:
 | `replicas` | API replicas (`hagane serve`). Default 1. |
 | `postgres` | `instances`, `resources`, `storage`, `image`. One CNPG `Cluster` for `hagane`, `hagane_signals`, `gitdb` and, with `graph`, `codeboard`, on Hagane's Postgres image. |
 | `graph` | Off by default. On: the `codeboard` database, the graph's roles, and `HAGANE_GRAPH_*`. |
-| `valkey` | Default on, with AOF; maintenance windows and sessions need it. |
+| `valkey` | Default on, with AOF; maintenance windows and sessions need it. *Changed 2026-12-29 ([one pod](hagane-single-pod.md), P1):* off unless set; `CacheReady` is `NotConfigured` without it and `Ready` doesn't wait on it. |
 | `gitdb` | `replicas`, `storage`, `routers`, `resources`; becomes the `NodeSet` and the router and reconciler Deployments. |
 | `search` | Off by default. On: `nodes`, `storage`; a StatefulSet of search nodes with their own CA. |
 | `registry` | Off by default. On: the registry door and distribution, with its bucket. |

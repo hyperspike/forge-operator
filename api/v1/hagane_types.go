@@ -23,7 +23,8 @@ import (
 )
 
 // HaganeSpec is the desired state of a Hagane install: Hagane, the gitdb
-// it keeps its repositories in, their Postgres cluster and Valkey.
+// it keeps its repositories in, their Postgres cluster and, when asked
+// for, Valkey.
 // +kubebuilder:validation:XValidation:rule="has(self.ingress) != has(self.gateway)",message="set exactly one of ingress and gateway"
 // +kubebuilder:validation:XValidation:rule="!has(self.ingress) || (has(self.ingress.host) && size(self.ingress.host) > 0)",message="ingress needs a host"
 // +kubebuilder:validation:XValidation:rule="has(self.version) || has(self.image)",message="set version or image"
@@ -97,6 +98,15 @@ type HaganeSpec struct {
 	// reconcilers.
 	// +required
 	Gitdb HaganeGitdbSpec `json:"gitdb"`
+
+	// valkey is a Valkey <name>-valkey for Hagane, standalone with AOF,
+	// run through valkey-operator when set: rate-limit buckets every
+	// replica shares, the results cache, and sign-ins during a maintenance
+	// window. Without it, each replica keeps its own buckets and nobody
+	// new can sign in while Hagane is read-only. Removing it deletes the
+	// Valkey.
+	// +optional
+	Valkey *HaganeValkeySpec `json:"valkey,omitempty"`
 
 	// secrets is where Hagane seals secrets (Actions secrets, tokens it
 	// keeps, signing keys).
@@ -214,6 +224,9 @@ type HaganeSpec struct {
 	// +optional
 	Upgrade HaganeUpgradeSpec `json:"upgrade,omitempty"`
 }
+
+// HaganeValkeySpec is Hagane's Valkey. It has no settings yet.
+type HaganeValkeySpec struct{}
 
 // HaganeSearchSpec is the issue index's nodes. Only a process that is a
 // node uses the index, so they are the API.
@@ -721,7 +734,8 @@ type HaganeStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
-// Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and Valkey.
+// Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
+// asked for, Valkey.
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Version",type="string",JSONPath=".status.version"
 // +kubebuilder:printcolumn:name="URL",type="string",JSONPath=".status.url"

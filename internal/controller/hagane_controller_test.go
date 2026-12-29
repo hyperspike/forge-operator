@@ -52,8 +52,9 @@ import (
 
 var _ = Describe("Hagane dependencies", func() {
 	ctx := context.Background()
-	It("waits for the Valkey operator, which envtest doesn't have", func() {
+	It("waits for the Valkey operator, which envtest doesn't have, with spec.valkey", func() {
 		h := haganeSample("hagane-deps")
+		h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
 		Expect(k8sClient.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, h))).To(Succeed())
@@ -66,6 +67,19 @@ var _ = Describe("Hagane dependencies", func() {
 		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionCacheReady).Reason).To(Equal(reasonValkeyOperatorMissing))
 		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionGitdbReady)).To(BeNil(),
 			"the NodeSet CRD is applied with the operator's own")
+	})
+	It("doesn't need the Valkey operator without spec.valkey", func() {
+		h := haganeSample("hagane-deps-novalkey")
+		Expect(k8sClient.Create(ctx, h)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, h))).To(Succeed())
+		})
+		r := &HaganeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		r.missingDependency(h)
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionCacheReady)).To(BeNil())
+		if ready := meta.FindStatusCondition(h.Status.Conditions, conditionReady); ready != nil {
+			Expect(ready.Reason).NotTo(Equal(reasonValkeyOperatorMissing))
+		}
 	})
 })
 
@@ -183,6 +197,8 @@ var _ = Describe("Hagane install", func() {
 	})
 
 	It("installs Postgres, Valkey, gitdb and Hagane, in order", func() {
+		h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
+		Expect(c.Update(ctx, h)).To(Succeed())
 		By("making the CAs, the database and the cache first")
 		reconcileOnce()
 		Expect(h.Finalizers).To(ContainElement(haganeFinalizer))
@@ -446,6 +462,89 @@ var _ = Describe("Hagane install", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: "default-hg-gitdb-operator"}, &rbacv1.ClusterRole{}))).To(BeTrue())
 		Expect(apierrors.IsNotFound(c.Get(ctx, key, &hyperv1.Hagane{}))).To(BeTrue())
+	})
+
+	It("runs no Valkey without spec.valkey, and Hagane without its settings", func() {
+		reconcileOnce()
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-valkey"), &valkeyv1.Valkey{}))).To(BeTrue())
+		Expect(condition(conditionCacheReady).Reason).To(Equal(reasonCacheNotConfigured))
+		Expect(condition(conditionCacheReady).Message).NotTo(ContainSubstring("replicas"))
+		Expect(h.Annotations).To(HaveKeyWithValue(annotationValkeyDecided, "true"))
+		Expect(h.Spec.Valkey).To(BeNil(), "a new install has no Valkey to keep")
+
+		pod := haganeServerPod(h, "x").Spec
+		Expect(envOf(pod.Containers[0])).NotTo(HaveKey("HAGANE_VALKEY_URL"))
+		Expect(envOf(pod.Containers[0])).NotTo(HaveKey("HAGANE_VALKEY_PASSWORD_FILE"))
+		Expect(pod.Volumes).NotTo(ContainElement(HaveField("Name", "valkey")))
+		Expect(haganeInputSecrets(h)).NotTo(ContainElement("hg-valkey"))
+		for _, np := range haganeNetworkPolicies(h) {
+			Expect(np.Name).NotTo(Equal("hg-valkey"))
+		}
+
+		By("saying what more than one replica costs")
+		h.Spec.Replicas = new(int32(3))
+		Expect(r.upsertHaganeValkey(ctx, h)).To(BeFalse())
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionCacheReady).Message).To(
+			ContainSubstring("each of the 3 replicas keeps its own rate-limit buckets"))
+	})
+
+	It("keeps the Valkey of an install from before spec.valkey, and deletes it once spec.valkey goes", func() {
+		h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		get(&valkeyv1.Valkey{}, "hg-valkey")
+		// Policies come with the Deployment, which this install doesn't reach.
+		Expect(r.upsertHaganeNetworkPolicies(ctx, h)).To(Succeed())
+		get(&netv1.NetworkPolicy{}, "hg-valkey")
+
+		By("forgetting the decision and spec.valkey, as an install from before them")
+		h.Spec.Valkey = nil
+		delete(h.Annotations, annotationValkeyDecided)
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		Expect(h.Spec.Valkey).NotTo(BeNil(), "the operator's Valkey is kept")
+		Expect(h.Annotations).To(HaveKeyWithValue(annotationValkeyDecided, "true"))
+		get(&valkeyv1.Valkey{}, "hg-valkey")
+		Expect(envOf(haganeServerPod(h, "x").Spec.Containers[0])).To(HaveKey("HAGANE_VALKEY_URL"))
+
+		By("deleting it once spec.valkey is removed")
+		h.Spec.Valkey = nil
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		Expect(h.Spec.Valkey).To(BeNil(), "decided once: not set back")
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-valkey"), &valkeyv1.Valkey{}))).To(BeTrue())
+		Expect(r.upsertHaganeNetworkPolicies(ctx, h)).To(Succeed())
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-valkey"), &netv1.NetworkPolicy{}))).To(BeTrue())
+		Expect(condition(conditionCacheReady).Reason).To(Equal(reasonCacheNotConfigured))
+	})
+
+	It("waits for one synchronous standby with a replica, as gitdb's pushes need", func() {
+		Expect(haganeCluster(h).PostgresConfiguration.Synchronous).To(BeNil(), "one instance has no standby")
+		h.Spec.Postgres.Instances = 2
+		sync := haganeCluster(h).PostgresConfiguration.Synchronous
+		Expect(sync).NotTo(BeNil())
+		Expect(sync.Method).To(Equal(cnpgv1.SynchronousReplicaConfigurationMethodAny))
+		Expect(sync.Number).To(Equal(1))
+		Expect(sync.FailoverQuorum).To(BeTrue())
+		Expect(sync.DataDurability).To(Equal(cnpgv1.DataDurabilityLevelPreferred),
+			"with one standby, losing it mustn't stop every write")
+		h.Spec.Postgres.Instances = 3
+		Expect(haganeCluster(h).PostgresConfiguration.Synchronous.DataDurability).To(Equal(cnpgv1.DataDurabilityLevelRequired))
+
+		By("setting it on a Cluster that exists")
+		h.Spec.Postgres.Instances = 1
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		cl := &cnpgv1.Cluster{}
+		get(cl, "hg-db")
+		Expect(cl.Spec.PostgresConfiguration.Synchronous).To(BeNil())
+		h.Spec.Postgres.Instances = 3
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		get(cl, "hg-db")
+		Expect(cl.Spec.Instances).To(Equal(3))
+		Expect(cl.Spec.PostgresConfiguration.Synchronous).NotTo(BeNil())
+		Expect(cl.Spec.PostgresConfiguration.Synchronous.DataDurability).To(Equal(cnpgv1.DataDurabilityLevelRequired))
 	})
 
 	It("seals with OpenBao when spec.secrets.bao is set, and makes no key", func() {

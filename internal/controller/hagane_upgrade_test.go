@@ -329,6 +329,7 @@ var _ = Describe("Hagane upgrades", func() {
 		}
 		s := haganeScheme()
 		h = haganeSample("hu")
+		h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
 		c = fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(h).
 			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
 				&appsv1.Deployment{}, &appsv1.StatefulSet{}, &batchv1.Job{}, &corev1.Pod{}).Build()

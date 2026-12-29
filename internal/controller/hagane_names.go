@@ -156,8 +156,11 @@ func haganeDBCluster(h *hyperv1.Hagane) string { return h.Name + "-db" }
 func haganeDBHost(h *hyperv1.Hagane) string {
 	return haganeDBCluster(h) + "-rw." + h.Namespace + ".svc"
 }
-func haganeDBServerCA(h *hyperv1.Hagane) string     { return haganeDBCluster(h) + "-ca" }
-func haganeValkey(h *hyperv1.Hagane) string         { return h.Name + "-valkey" }
+func haganeDBServerCA(h *hyperv1.Hagane) string { return haganeDBCluster(h) + "-ca" }
+func haganeValkey(h *hyperv1.Hagane) string     { return h.Name + "-valkey" }
+
+// haganeValkeyOn is whether the install runs a Valkey for Hagane.
+func haganeValkeyOn(h *hyperv1.Hagane) bool         { return h.Spec.Valkey != nil }
 func haganeCA(h *hyperv1.Hagane) string             { return h.Name + "-ca" }
 func haganeSelfSigned(h *hyperv1.Hagane) string     { return h.Name + "-selfsigned" }
 func haganePGClientCA(h *hyperv1.Hagane) string     { return h.Name + "-pg-client-ca" }

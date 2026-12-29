@@ -2,8 +2,9 @@
 
 A `Hagane` runs a Hagane forge and everything it
 needs in its namespace: a CloudNativePG cluster on Hagane's own Postgres
-image, a Valkey, an internal certificate authority, and gitdb (its nodes,
-routers, reconcilers and a gitdb-operator of its own) for the repositories.
+image, an internal certificate authority, gitdb (its nodes, routers,
+reconcilers and a gitdb-operator of its own) for the repositories, and,
+with `spec.valkey`, a Valkey.
 
 ```yaml
 apiVersion: hyperspike.io/v1
@@ -32,13 +33,15 @@ spec:
   #   url: s3://bucket/hagane
   #   credentialsSecret: {name: hagane-s3}
   # licence: {name: hagane-licence}   # key "licence"; unset runs the trial
+  # valkey: {}               # a Valkey for Hagane; see below
 ```
 
 ## Requirements
 
-- CloudNativePG 1.30 or later, the Valkey operator and cert-manager. Until
-  each is there, `Ready` is False with `PostgresOperatorMissing`,
-  `ValkeyOperatorMissing` or `CertManagerMissing`.
+- CloudNativePG 1.30 or later and cert-manager, and the Valkey operator
+  with `spec.valkey`. Until each is there, `Ready` is False with
+  `PostgresOperatorMissing`, `CertManagerMissing` or
+  `ValkeyOperatorMissing`.
 - gitdb's `NodeSet` CRD, which the operator applies at start with its own.
   The OLM bundle doesn't ship it: install it from gitdb's chart there, or
   `Ready` stays False with `GitdbCRDMissing`.
@@ -54,8 +57,14 @@ spec:
    certificates from.
 2. **Postgres.** A `Cluster` `<name>-db` with the `hagane`, `hagane_signals`
    and `gitdb` databases. Hagane logs in with passwords, gitdb with client
-   certificates. `DatabaseReady` follows it.
-3. **Valkey.** `<name>-valkey`, standalone with AOF. `CacheReady` follows it.
+   certificates. `DatabaseReady` follows it. With `postgres.instances` of 2
+   or more, every commit waits for one standby (quorum-based synchronous
+   replication, with CloudNativePG's failover quorum), since gitdb
+   acknowledges a push once it commits. With exactly 2, a down standby
+   lets writes go on without it (`dataDurability: preferred`) rather than
+   stop them; with 3 or more, either standby confirms (`required`).
+3. **Valkey,** with `spec.valkey`: `<name>-valkey`, standalone with AOF.
+   `CacheReady` follows it, and `Ready` waits for it.
 4. **gitdb.** Its migration, the `NodeSet`, the routers, the reconcilers and
    the gitdb-operator. Then a one-off bootstrap sets up Hagane's account in
    gitdb, `forge/hagane`, whose token goes to `<name>-gitdb-forge`.
@@ -63,6 +72,21 @@ spec:
 5. **Hagane.** A migrate Job per image (`Migrated`), then the Deployment,
    its Services and network policies (`InstanceReady`). `Ready` is True
    once a replica is available.
+
+## Valkey
+
+Hagane runs without Valkey: rate-limit buckets are then kept by each
+replica, the results cache recomputes, and background work is woken by
+Postgres. What it costs: nobody new can sign in while Hagane is in
+maintenance (those signed in stay signed in), and with more than one
+replica a caller's rate budget is per replica. `CacheReady` is False with
+`NotConfigured` and says so; `Ready` doesn't wait on it.
+
+`spec.valkey: {}` runs one, through the Valkey operator; removing it
+deletes it. An install made before `spec.valkey` existed keeps the Valkey
+it has: the operator sets `spec.valkey: {}` on it once, with a
+`ValkeyKept` event, and marks every install with the annotation
+`hyperspike.io/valkey-decided` so it never does so again.
 
 ## Secrets
 

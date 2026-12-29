@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -204,6 +205,7 @@ func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
 			Parameters:          haganePostgresParameters,
 			AdditionalLibraries: haganePreload,
 			PgHBA:               []string{"hostssl " + gitdbDatabase + " " + gitdbCertLogins + " all cert"},
+			Synchronous:         haganeSynchronous(instances),
 		},
 	}
 	if h.Spec.Postgres.StorageClassName != "" {
@@ -213,6 +215,31 @@ func haganeCluster(h *hyperv1.Hagane) cnpgv1.ClusterSpec {
 		spec.Resources = *h.Spec.Postgres.Resources
 	}
 	return spec
+}
+
+// haganeSynchronous is the Cluster's synchronous replication: with a
+// replica, every commit waits for one standby, since gitdb acknowledges a
+// push once its transaction commits and a failover to a standby without
+// it would lose the push (gitdb's design, §4.1). The failover quorum
+// keeps CloudNativePG from promoting a standby that may lack a commit.
+// With two instances durability is preferred: required would stop every
+// write while the one standby is down, so a lost standby costs
+// durability until it is back, not the forge. With three or more it is
+// required, and either standby confirms.
+func haganeSynchronous(instances int32) *cnpgv1.SynchronousReplicaConfiguration {
+	if instances < 2 {
+		return nil
+	}
+	durability := cnpgv1.DataDurabilityLevelRequired
+	if instances == 2 {
+		durability = cnpgv1.DataDurabilityLevelPreferred
+	}
+	return &cnpgv1.SynchronousReplicaConfiguration{
+		Method:         cnpgv1.SynchronousReplicaConfigurationMethodAny,
+		Number:         1,
+		DataDurability: durability,
+		FailoverQuorum: true,
+	}
 }
 
 // upsertHaganePostgres keeps the Cluster and its databases: hagane, made
@@ -247,6 +274,7 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 		cl.Spec.PostgresConfiguration.Parameters = desired.PostgresConfiguration.Parameters
 		cl.Spec.PostgresConfiguration.AdditionalLibraries = desired.PostgresConfiguration.AdditionalLibraries
 		cl.Spec.PostgresConfiguration.PgHBA = desired.PostgresConfiguration.PgHBA
+		cl.Spec.PostgresConfiguration.Synchronous = desired.PostgresConfiguration.Synchronous
 		cl.Spec.Managed = withGraphRoles(h, cl.Spec.Managed)
 		return nil
 	}); err != nil {
@@ -302,10 +330,23 @@ func (r *HaganeReconciler) upsertHaganePostgres(ctx context.Context, h *hyperv1.
 }
 
 // upsertHaganeValkey keeps the Valkey, standalone with AOF, which
-// maintenance windows and sessions need to survive a restart. ready is
-// true once it is up.
+// maintenance windows need to keep sign-ins, when spec.valkey asks for
+// one, and deletes the operator's when it doesn't. It returns whether
+// the Valkey is ready (false without one).
 func (r *HaganeReconciler) upsertHaganeValkey(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
 	vk := &valkeyv1.Valkey{ObjectMeta: metav1.ObjectMeta{Name: haganeValkey(h), Namespace: h.Namespace}}
+	if !haganeValkeyOn(h) {
+		if err := r.deleteHaganeOwned(ctx, h, vk); err != nil {
+			return false, err
+		}
+		msg := "no Valkey: spec.valkey is unset. Nobody new can sign in while Hagane is in maintenance"
+		if haganeReplicas(h) > 1 {
+			msg += ", and each of the " + strconv.Itoa(int(haganeReplicas(h))) +
+				" replicas keeps its own rate-limit buckets, so a caller's budget is per replica"
+		}
+		r.mark(h, conditionCacheReady, metav1.ConditionFalse, reasonCacheNotConfigured, msg)
+		return false, nil
+	}
 	if err := r.upsert(ctx, h, vk, "cache", func() error {
 		vk.Spec.Standalone = true
 		vk.Spec.Persistence = &valkeyv1.PersistenceSpec{Mode: valkeyv1.PersistenceAOF}

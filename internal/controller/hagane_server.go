@@ -214,23 +214,26 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		corev1.EnvVar{Name: "HAGANE_GITDB_CA_FILE", Value: "/etc/hagane/authz/ca.crt"},
 		corev1.EnvVar{Name: "HAGANE_GITDB_GIT_URL", Value: "https://" + routerHost},
 		corev1.EnvVar{Name: "HAGANE_GITDB_POLICY_HOOK", Value: "1"},
-		corev1.EnvVar{Name: "HAGANE_VALKEY_URL", Value: "valkey://" + haganeValkey(h) + "." + h.Namespace + ".svc:6379"},
-		corev1.EnvVar{Name: "HAGANE_VALKEY_PASSWORD_FILE", Value: "/etc/hagane/valkey/password"},
 		corev1.EnvVar{Name: "HAGANE_EXPORT_DIR", Value: "/var/lib/hagane/export"},
 	)
 	mounts := []corev1.VolumeMount{
 		{Name: "pg-ca", MountPath: "/etc/hagane/pg-ca", ReadOnly: true},
 		{Name: "authz", MountPath: "/etc/hagane/authz", ReadOnly: true},
-		{Name: "valkey", MountPath: "/etc/hagane/valkey", ReadOnly: true},
 		{Name: tmpVolume, MountPath: tmpDir},
 		{Name: "export", MountPath: "/var/lib/hagane/export"},
 	}
 	volumes := []corev1.Volume{
 		secretKeyVolume("pg-ca", haganeDBServerCA(h), caCertKey, caCertKey),
 		secretVolume("authz", haganeAuthz(h)),
-		secretKeyVolume("valkey", haganeValkey(h), PASSWORD, PASSWORD),
 		{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "export", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	if haganeValkeyOn(h) {
+		env = append(env,
+			corev1.EnvVar{Name: "HAGANE_VALKEY_URL", Value: "valkey://" + haganeValkey(h) + "." + h.Namespace + ".svc:6379"},
+			corev1.EnvVar{Name: "HAGANE_VALKEY_PASSWORD_FILE", Value: "/etc/hagane/valkey/password"})
+		mounts = append(mounts, corev1.VolumeMount{Name: "valkey", MountPath: "/etc/hagane/valkey", ReadOnly: true})
+		volumes = append(volumes, secretKeyVolume("valkey", haganeValkey(h), PASSWORD, PASSWORD))
 	}
 	var envFrom []corev1.EnvFromSource
 	if b := h.Spec.Blobs; b != nil {
@@ -337,7 +340,10 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 // haganeInputSecrets are the Secrets Hagane's pods read, whose changes
 // roll them.
 func haganeInputSecrets(h *hyperv1.Hagane) []string {
-	s := []string{haganeDBSecret(h), gitdbName(h, "forge"), haganeValkey(h)}
+	s := []string{haganeDBSecret(h), gitdbName(h, "forge")}
+	if haganeValkeyOn(h) {
+		s = append(s, haganeValkey(h))
+	}
 	if h.Spec.Secrets.Bao != nil {
 		s = append(s, h.Spec.Secrets.Bao.TokenSecret.Name)
 		if ca := h.Spec.Secrets.Bao.CASecret; ca != nil {
@@ -549,7 +555,7 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 		}
 	}
 	metrics := func(p int32) netv1.NetworkPolicyIngressRule { return netv1.NetworkPolicyIngressRule{Ports: ports(p)} }
-	return []*netv1.NetworkPolicy{
+	out := []*netv1.NetworkPolicy{
 		policy(h.Name, haganeServeSelector(h),
 			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)},
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort, haganeIssuerPort)},
@@ -573,16 +579,25 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/cluster": haganeDBCluster(h)}}}},
 				Ports: ports(5432, 8000)},
 			metrics(postgresMetricsPort)),
-		policy(haganeValkey(h), map[string]string{appNameLabel: "valkey", appInstanceLabel: haganeValkey(h)},
+	}
+	if haganeValkeyOn(h) {
+		out = append(out, policy(haganeValkey(h), map[string]string{appNameLabel: "valkey", appInstanceLabel: haganeValkey(h)},
 			// The install's pods: serve, and the upgrade check, which
 			// blocks when it can't reach Valkey.
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{install, namespace(valkeyOperatorNamespace),
 				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{appInstanceLabel: haganeValkey(h)}}}}},
-			metrics(valkeyMetricsPort)),
+			metrics(valkeyMetricsPort)))
 	}
+	return out
 }
 
 func (r *HaganeReconciler) upsertHaganeNetworkPolicies(ctx context.Context, h *hyperv1.Hagane) error {
+	if !haganeValkeyOn(h) {
+		np := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: haganeValkey(h), Namespace: h.Namespace}}
+		if err := r.deleteHaganeOwned(ctx, h, np); err != nil {
+			return err
+		}
+	}
 	for _, want := range haganeNetworkPolicies(h) {
 		np := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: want.Name, Namespace: h.Namespace}}
 		if err := r.upsert(ctx, h, np, "network-policy", func() error {

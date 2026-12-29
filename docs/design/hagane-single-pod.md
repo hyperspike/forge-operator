@@ -206,10 +206,18 @@ Nothing else in Hagane changes: `serve` already runs without Valkey and with git
 
 | | Repo | What |
 |---|---|---|
-| **P1** | forge-operator | `spec.valkey` and `CacheReady` out of `Ready`; the existing-install migration. Small, and useful by itself. |
+| **P1** | forge-operator | `spec.valkey` and `CacheReady` out of `Ready`; the existing-install migration. Small, and useful by itself. Built; see below. |
 | **P2** | gitdb, forge-operator | The pod: `node login`, `node domain`; the StatefulSet, role labels on the Services, one-restart upgrades. |
 | **P3** | gitdb, Hagane, forge-operator | External Postgres: `db setup` in both, password logins, `NodeSet.spec.postgres.passwords`. |
 | **P4** | gitdb, forge-operator | Growing: `node retire --wait`, `cluster status`, the growth steps. |
+
+## As built in P1
+
+- **`spec.valkey: {}`** has no fields yet. valkey-operator is a dependency only with it.
+- **Without it:** no `Valkey`, no `HAGANE_VALKEY_*` and no Valkey mount on any pod, no `<name>-valkey` network policy, and the Valkey Secret leaves the pods' input hash. Removing `spec.valkey` deletes the operator's `Valkey` and its policy. `CacheReady` is `False/NotConfigured`; its message names the per-replica buckets when `replicas > 1`.
+- **With it**, as before: `Ready` waits for the Valkey.
+- **Existing installs:** the reconciler runs a one-time step per install, marked by the annotation `hyperspike.io/valkey-decided`. An install with the operator's `Valkey` and no `spec.valkey` gets `spec.valkey: {}` and a `ValkeyKept` event. The annotation goes on every install, so a later removal of `spec.valkey` is respected and never set back.
+- Hagane needed nothing: its upgrade check skips Valkey when `HAGANE_VALKEY_URL` is unset.
 
 ## Open questions
 
