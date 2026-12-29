@@ -1456,7 +1456,9 @@ spec:
                   replicas:
                     description: |-
                       replicas is the number of gitdb nodes, each with its own volume.
-                      Defaults to 3; 1 runs gitdb on one node, without replicas.
+                      1 runs gitdb on one node, without replicas. Unset, a new install is
+                      one pod (status.topology Pod) with its one node in Hagane's pod, and
+                      an install that is a cell has 3.
                     format: int32
                     maximum: 64
                     minimum: 1
@@ -2619,6 +2621,17 @@ spec:
                 description: observedGeneration is the generation the status describes.
                 format: int64
                 type: integer
+              topology:
+                description: |-
+                  topology is the install's shape. Pod is one pod running Hagane and
+                  gitdb's node, router and reconciler, with no gitdb-operator; a new
+                  install is one while replicas, gitdb.replicas and gitdb.routers are
+                  at most 1 and search and the registry are off. Cell is everything
+                  else, and an install from before topology. It is decided once.
+                enum:
+                - Pod
+                - Cell
+                type: string
               upgrade:
                 description: |-
                   upgrade is the upgrade under way, or the last one blocked; empty

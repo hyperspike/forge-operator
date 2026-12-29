@@ -88,20 +88,14 @@ func (r *HaganeReconciler) reconcileGitdb(ctx context.Context, h *hyperv1.Hagane
 		return nil, ctrl.Result{}, err
 	}
 	bootstrapped := err == nil && len(forgeSecret.Data[fieldToken]) > 0
-	if err := r.upsertGitdbOperator(ctx, h); err != nil {
+	if haganePod(h) {
+		ready, err := r.reconcileGitdbPod(ctx, h, bootstrapped)
+		if err != nil || !ready {
+			return nil, ctrl.Result{}, err
+		}
+	} else if routers, err := r.upsertGitdbCell(ctx, h, bootstrapped); err != nil {
 		return nil, ctrl.Result{}, err
-	}
-	if err := r.upsertNodeSet(ctx, h); err != nil {
-		return nil, ctrl.Result{}, err
-	}
-	if err := r.upsertGitdbReconciler(ctx, h); err != nil {
-		return nil, ctrl.Result{}, err
-	}
-	routers, err := r.upsertGitdbRouter(ctx, h, bootstrapped)
-	if err != nil {
-		return nil, ctrl.Result{}, err
-	}
-	if routers < 1 {
+	} else if routers < 1 {
 		r.mark(h, conditionGitdbReady, metav1.ConditionFalse, reasonProgressing,
 			"waiting for gitdb's nodes, then its routers (gitdb-operator starts the routers once the nodes are up)")
 		return nil, ctrl.Result{}, nil
@@ -112,6 +106,21 @@ func (r *HaganeReconciler) reconcileGitdb(ctx context.Context, h *hyperv1.Hagane
 	}
 	r.mark(h, conditionGitdbReady, metav1.ConditionTrue, "Running", "gitdb is up and Hagane's service account is set up")
 	return &gitdbForge{secret: forgeSecret.Name}, ctrl.Result{}, nil
+}
+
+// upsertGitdbCell is gitdb's cell: the gitdb-operator, the NodeSet, the
+// reconcilers and the routers. It returns the routers available.
+func (r *HaganeReconciler) upsertGitdbCell(ctx context.Context, h *hyperv1.Hagane, bootstrapped bool) (int32, error) {
+	if err := r.upsertGitdbOperator(ctx, h); err != nil {
+		return 0, err
+	}
+	if err := r.upsertNodeSet(ctx, h); err != nil {
+		return 0, err
+	}
+	if err := r.upsertGitdbReconciler(ctx, h); err != nil {
+		return 0, err
+	}
+	return r.upsertGitdbRouter(ctx, h, bootstrapped)
 }
 
 // upsertGitdbKeys keeps the keys gitdb's chart expects the deployer to
@@ -462,10 +471,9 @@ func runtimeToUnstructured(v any) (map[string]any, error) {
 	return runtime.DefaultUnstructuredConverter.ToUnstructured(v)
 }
 
-// upsertGitdbReconciler keeps the reconcilers' Deployment and budget.
-func (r *HaganeReconciler) upsertGitdbReconciler(ctx context.Context, h *hyperv1.Hagane) error {
-	name := gitdbName(h, "reconciler")
-	s := gitdbService{part: "reconciler", login: "gitdb_reconciler", mtls: true, secret: name}
+// gitdbReconcilerContainer is the reconciler's container and its volumes.
+func gitdbReconcilerContainer(h *hyperv1.Hagane) (corev1.Container, []corev1.Volume) {
+	s := gitdbService{part: "reconciler", login: "gitdb_reconciler", mtls: true, secret: gitdbName(h, "reconciler")}
 	c := corev1.Container{
 		Name:  "reconciler",
 		Image: gitdbImage(h, "reconciler"),
@@ -476,12 +484,19 @@ func (r *HaganeReconciler) upsertGitdbReconciler(ctx context.Context, h *hyperv1
 		VolumeMounts:    s.mounts(),
 	}
 	gitdbProbes(&c, 5, 2)
+	return c, s.volumes(h)
+}
+
+// upsertGitdbReconciler keeps the reconcilers' Deployment and budget.
+func (r *HaganeReconciler) upsertGitdbReconciler(ctx context.Context, h *hyperv1.Hagane) error {
+	name := gitdbName(h, "reconciler")
+	c, volumes := gitdbReconcilerContainer(h)
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
 	if err := r.upsert(ctx, h, dep, "gitdb-reconciler", func() error {
 		dep.Spec.Replicas = new(gitdbReconcilers(h))
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: haganeSelector(h, "gitdb-reconciler")}
 		dep.Spec.Strategy = rollingNoUnavailable()
-		dep.Spec.Template = gitdbPodTemplate(h, "gitdb-reconciler", s.volumes(h), c, "")
+		dep.Spec.Template = gitdbPodTemplate(h, "gitdb-reconciler", volumes, c, "")
 		return nil
 	}); err != nil {
 		return err
@@ -502,14 +517,11 @@ func gitdbAuthzEnv(h *hyperv1.Hagane) []corev1.EnvVar {
 	}
 }
 
-// upsertGitdbRouter keeps the routers' Deployment, Service and budget. The
-// Deployment is made paused, as gitdb's chart makes it: gitdb-operator
-// unpauses it once the nodes are up, and pauses it for upgrades, so the
-// operator leaves paused alone after that. Until Hagane's service account
-// is set up the routers decide by gitdb's own grants, since Hagane, their
-// authz provider, needs that account to start. It returns the routers
-// available.
-func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hagane, withHagane bool) (int32, error) {
+// gitdbRouterContainer is the router's container and its volumes. Until
+// Hagane's service account is set up (withHagane false) the routers
+// decide by gitdb's own grants, since Hagane, their authz provider, needs
+// that account to start.
+func gitdbRouterContainer(h *hyperv1.Hagane, withHagane bool) (corev1.Container, []corev1.Volume) {
 	name := gitdbName(h, "router")
 	s := gitdbService{part: "router", login: "gitdb_router", mtls: true, secret: name}
 	env := append(s.env(h),
@@ -540,7 +552,17 @@ func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hag
 		VolumeMounts:    append(s.mounts(), corev1.VolumeMount{Name: schemeHTTPS, MountPath: "/etc/gitdb/https", ReadOnly: true}),
 	}
 	gitdbProbes(&c, 2, 1)
-	volumes := append(s.volumes(h), secretVolume(schemeHTTPS, name+"-https"))
+	return c, append(s.volumes(h), secretVolume(schemeHTTPS, name+"-https"))
+}
+
+// upsertGitdbRouter keeps the routers' Deployment, Service and budget. The
+// Deployment is made paused, as gitdb's chart makes it: gitdb-operator
+// unpauses it once the nodes are up, and pauses it for upgrades, so the
+// operator leaves paused alone after that. It returns the routers
+// available.
+func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hagane, withHagane bool) (int32, error) {
+	name := gitdbName(h, "router")
+	c, volumes := gitdbRouterContainer(h, withHagane)
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
 	if err := r.upsert(ctx, h, dep, "gitdb-router", func() error {
 		if dep.CreationTimestamp.IsZero() {
@@ -555,22 +577,28 @@ func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hag
 	}); err != nil {
 		return 0, err
 	}
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
-	if err := r.upsert(ctx, h, svc, "gitdb-router", func() error {
-		svc.Spec.Selector = haganeSelector(h, "gitdb-router")
-		svc.Spec.Ports = []corev1.ServicePort{
-			{Name: schemeHTTPS, Port: 443, TargetPort: intstr.FromString(schemeHTTPS)},
-			{Name: portSSH, Port: 22, TargetPort: intstr.FromString(portSSH)},
-			{Name: "api", Port: gitdbAPIPort, TargetPort: intstr.FromString("api")},
-		}
-		return nil
-	}); err != nil {
+	if err := r.upsertGitdbRouterService(ctx, h, haganeSelector(h, "gitdb-router")); err != nil {
 		return 0, err
 	}
 	if err := r.upsertPDB(ctx, h, name, "gitdb-router", haganeSelector(h, "gitdb-router")); err != nil {
 		return 0, err
 	}
 	return dep.Status.AvailableReplicas, nil
+}
+
+// upsertGitdbRouterService keeps the routers' Service, on the pods sel
+// picks: the routers' Deployment, or the one pod.
+func (r *HaganeReconciler) upsertGitdbRouterService(ctx context.Context, h *hyperv1.Hagane, sel map[string]string) error {
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: gitdbName(h, "router"), Namespace: h.Namespace}}
+	return r.upsert(ctx, h, svc, "gitdb-router", func() error {
+		svc.Spec.Selector = sel
+		svc.Spec.Ports = []corev1.ServicePort{
+			{Name: schemeHTTPS, Port: 443, TargetPort: intstr.FromString(schemeHTTPS)},
+			{Name: portSSH, Port: 22, TargetPort: intstr.FromString(portSSH)},
+			{Name: "api", Port: gitdbAPIPort, TargetPort: intstr.FromString("api")},
+		}
+		return nil
+	})
 }
 
 func rollingNoUnavailable() appsv1.DeploymentStrategy {

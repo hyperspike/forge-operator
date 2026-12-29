@@ -577,7 +577,9 @@ type HaganeGitdbSpec struct {
 	Registry string `json:"registry,omitempty"`
 
 	// replicas is the number of gitdb nodes, each with its own volume.
-	// Defaults to 3; 1 runs gitdb on one node, without replicas.
+	// 1 runs gitdb on one node, without replicas. Unset, a new install is
+	// one pod (status.topology Pod) with its one node in Hagane's pod, and
+	// an install that is a cell has 3.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=64
 	// +optional
@@ -714,6 +716,15 @@ type HaganeStatus struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	GitdbVersion string `json:"gitdbVersion,omitempty"`
+
+	// topology is the install's shape. Pod is one pod running Hagane and
+	// gitdb's node, router and reconciler, with no gitdb-operator; a new
+	// install is one while replicas, gitdb.replicas and gitdb.routers are
+	// at most 1 and search and the registry are off. Cell is everything
+	// else, and an install from before topology. It is decided once.
+	// +kubebuilder:validation:Enum=Pod;Cell
+	// +optional
+	Topology string `json:"topology,omitempty"`
 
 	// upgrade is the upgrade under way, or the last one blocked; empty
 	// when the running release is the one asked for.

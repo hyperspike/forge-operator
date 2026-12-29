@@ -290,6 +290,7 @@ func (r *HaganeReconciler) missingDependency(h *hyperv1.Hagane) bool {
 
 func (r *HaganeReconciler) reconcileHagane(ctx context.Context, h *hyperv1.Hagane) (ctrl.Result, error) {
 	h.Status.URL = haganeURL(h)
+	r.decideTopology(h)
 	if r.missingDependency(h) {
 		return ctrl.Result{}, nil
 	}
@@ -377,7 +378,10 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 	}
 	if !available {
 		what := "Hagane's Deployment " + h.Name
-		if haganeSearchOn(h) {
+		switch {
+		case haganePod(h):
+			what = "Hagane's pod " + h.Name + "-0"
+		case haganeSearchOn(h):
 			what = "Hagane's search nodes " + haganeSearch(h)
 		}
 		r.wait(h, conditionInstanceReady, reasonProgressing, "waiting for "+what+" to become available")

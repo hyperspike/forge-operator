@@ -444,8 +444,13 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 	if err != nil {
 		return false, err
 	}
+	var podReady bool
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
-	if err := r.upsert(ctx, h, dep, haganeApp, func() error {
+	if haganePod(h) {
+		if podReady, err = r.upsertHaganeInPod(ctx, h, hash); err != nil {
+			return false, err
+		}
+	} else if err := r.upsert(ctx, h, dep, haganeApp, func() error {
 		replicas := haganeReplicas(h)
 		if haganeSearchOn(h) {
 			// The search nodes are the API.
@@ -485,6 +490,12 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 		}); err != nil {
 			return false, err
 		}
+	}
+	if haganePod(h) {
+		if err := r.upsertHaganeNetworkPolicies(ctx, h); err != nil {
+			return false, err
+		}
+		return podReady, nil
 	}
 	var sts *appsv1.StatefulSet
 	if haganeSearchOn(h) {
@@ -558,7 +569,8 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 	out := []*netv1.NetworkPolicy{
 		policy(h.Name, haganeServeSelector(h),
 			netv1.NetworkPolicyIngressRule{Ports: ports(haganeHTTPPort, haganeMetricsPort)},
-			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router")}, Ports: ports(haganeAuthzPort, haganeIssuerPort)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods(podComponent)},
+				Ports: ports(haganeAuthzPort, haganeIssuerPort)},
 			// The search nodes, from each other only.
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(searchComponent)}, Ports: ports(searchPort)}),
 		policy(haganeRegistry(h), haganeSelector(h, registryComponent),
@@ -569,8 +581,8 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(registryComponent),
 				{PodSelector: &metav1.LabelSelector{MatchLabels: haganeServeSelector(h)}}}, Ports: ports(distributionPort)}),
 		policy(gitdbName(h, "node"), nodes.PodSelector.MatchLabels,
-			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods("gitdb-reconciler"), nodes},
-				Ports: ports(7001, 7002, 7003)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods("gitdb-router"), pods("gitdb-reconciler"), nodes,
+				pods(podComponent)}, Ports: ports(gitdbControlPort, gitdbBulkPort, gitdbReadPort)},
 			metrics(gitdbMetricsPort)),
 		policy(gitdbName(h, "reconciler"), haganeSelector(h, "gitdb-reconciler"), metrics(gitdbMetricsPort)),
 		policy(gitdbName(h, gitdbOperatorPart), haganeSelector(h, "gitdb-operator"), metrics(gitdbMetricsPort)),
@@ -579,6 +591,16 @@ func haganeNetworkPolicies(h *hyperv1.Hagane) []*netv1.NetworkPolicy {
 				{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"cnpg.io/cluster": haganeDBCluster(h)}}}},
 				Ports: ports(5432, 8000)},
 			metrics(postgresMetricsPort)),
+	}
+	if haganePod(h) {
+		// The pod is serve's too (the policy above); these are gitdb's
+		// ports in it: the routers' doors from anywhere, as the routers'
+		// Deployment's, and the node from gitdb's processes.
+		out = append(out, policy(haganePodService(h), haganeSelector(h, podComponent),
+			netv1.NetworkPolicyIngressRule{Ports: ports(gitdbHTTPSPort, gitdbSSHPort, podRouterAPIPort,
+				podRouterMetricsPort, podReconcilerMetricsPort, podNodeMetricsPort)},
+			netv1.NetworkPolicyIngressRule{From: []netv1.NetworkPolicyPeer{pods(podComponent), pods("gitdb-router"),
+				pods("gitdb-reconciler"), nodes}, Ports: ports(gitdbControlPort, gitdbBulkPort, gitdbReadPort)}))
 	}
 	if haganeValkeyOn(h) {
 		out = append(out, policy(haganeValkey(h), map[string]string{appNameLabel: "valkey", appInstanceLabel: haganeValkey(h)},

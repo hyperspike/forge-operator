@@ -433,7 +433,19 @@ func (r *HaganeReconciler) finishUpgrade(ctx context.Context, h *hyperv1.Hagane)
 			r.failed(ctx, h, u, gitdbName(h, "migrate-"+haganeVersionSuffix(gitdbImage(h, "admin"))))
 			return ctrl.Result{}, nil
 		}
-		if h.Status.GitdbVersion != u.GitdbTo {
+		if haganePod(h) {
+			// In one pod gitdb's turn is its migration; its containers
+			// roll with Hagane's, in one restart.
+			migrated, err := r.podGitdbMigrated(ctx, h, u.GitdbTo)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !migrated {
+				r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepGitdb,
+					"migrating gitdb's database for "+u.GitdbTo+" first; the pod restarts once, with Hagane's new image too")
+				return ctrl.Result{}, nil
+			}
+		} else if h.Status.GitdbVersion != u.GitdbTo {
 			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepGitdb,
 				"upgrading gitdb to "+u.GitdbTo+" first: its migration, then its nodes and routers")
 			return ctrl.Result{}, nil
@@ -560,6 +572,18 @@ func (r *HaganeReconciler) deleteUpgradeJobs(ctx context.Context, h *hyperv1.Hag
 // then the search nodes, then the registry's door. It marks what it waits
 // for, and fails the upgrade on a rollout past its deadline.
 func (r *HaganeReconciler) rolled(ctx context.Context, h *hyperv1.Hagane, u *hyperv1.HaganeUpgradeStatus) (bool, error) {
+	if haganePod(h) {
+		sts := &appsv1.StatefulSet{}
+		if err := r.Get(ctx, client.ObjectKey{Name: h.Name, Namespace: h.Namespace}, sts); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if !podRuns(sts, u.To, h.Spec.Gitdb.Version) {
+			r.mark(h, conditionUpgrading, metav1.ConditionTrue, stepRolling, "restarting Hagane's pod with "+u.To+
+				" and gitdb "+h.Spec.Gitdb.Version)
+			return false, nil
+		}
+		return true, nil
+	}
 	dep := &appsv1.Deployment{}
 	if err := r.Get(ctx, client.ObjectKey{Name: h.Name, Namespace: h.Namespace}, dep); err != nil {
 		if apierrors.IsNotFound(err) {

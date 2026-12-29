@@ -119,6 +119,9 @@ func haganeReplicas(h *hyperv1.Hagane) int32 {
 }
 
 func gitdbNodes(h *hyperv1.Hagane) int32 {
+	if haganePod(h) {
+		return 1
+	}
 	if h.Spec.Gitdb.Replicas > 0 {
 		return h.Spec.Gitdb.Replicas
 	}

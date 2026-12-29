@@ -73,6 +73,30 @@ spec:
    its Services and network policies (`InstanceReady`). `Ready` is True
    once a replica is available.
 
+## One pod
+
+A new `Hagane` whose spec sets no counts (`replicas`, `gitdb.replicas` and
+`gitdb.routers` unset or 1, no `search`, no `registry`) is one pod:
+`status.topology: Pod`. The StatefulSet `<name>` runs one pod, `<name>-0`,
+with four containers: `hagane serve`, and gitdb's node (`<name>-pod-0`,
+its repos on the pod's volume `data-<name>-0`, from `gitdb.storage`), router
+and reconciler, in gitdb's single-node profile. There is no gitdb-operator,
+`NodeSet` or Deployment; the operator makes the node's login itself (the
+Job `<name>-gitdb-node-login`). Until Hagane has its gitdb account the pod
+runs gitdb alone, for the bootstrap, and then restarts with Hagane.
+
+Everything else is as for a larger install: the Postgres `Cluster`, the
+migrate and bootstrap Jobs, the Services, the ingress or gateway. Every
+change to the pod restarts it, and pushes and reads stop while it does.
+An upgrade restarts it once: gitdb's migration and Hagane's run first,
+while the old pod serves, then the pod starts with both new images.
+
+The shape is decided once. An install that existed before
+`status.topology` is a `Cell`, as is one made with a count above 1, and
+keeps `gitdb.replicas` at 3 when it is unset. Growing a `Pod` install into
+a cell isn't built yet: asking for more leaves it one pod, with the
+condition `Growing` False and reason `NotSupported`.
+
 ## Valkey
 
 Hagane runs without Valkey: rate-limit buckets are then kept by each

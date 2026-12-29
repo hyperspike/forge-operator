@@ -267,7 +267,7 @@ var _ = Describe("Hagane upgrades", func() {
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
 		}
 		for name, data := range map[string]map[string][]byte{
-			"hu-db-app": {"username": []byte(haganeOwnerRole), PASSWORD: []byte("pw")},
+			"hu-db-app": {USERNAME: []byte(haganeOwnerRole), PASSWORD: []byte("pw")},
 			"hu-valkey": {PASSWORD: []byte("vk")},
 			"hu-ca":     {caCertKey: []byte("ca")},
 			// As if bootstrapped: the bootstrap is the install spec's.
@@ -329,6 +329,8 @@ var _ = Describe("Hagane upgrades", func() {
 		}
 		s := haganeScheme()
 		h = haganeSample("hu")
+		// The split shape; one pod has its own tests.
+		h.Status.Topology = topologyCell
 		h.Spec.Valkey = &hyperv1.HaganeValkeySpec{}
 		c = fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(h).
 			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
@@ -777,7 +779,7 @@ var _ = Describe("Hagane upgrades", func() {
 	It("mails through spec.smtp, its login from the spec's Secrets", func() {
 		setSpec(func(h *hyperv1.Hagane) {
 			h.Spec.SMTP = &hyperv1.SMTPSpec{Host: "mail.example.com", Protocol: "smtps", From: "Hagane <hagane@example.com>",
-				User:     &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "mail"}, Key: "username"},
+				User:     &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "mail"}, Key: USERNAME},
 				Password: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "mail"}, Key: PASSWORD}}
 		})
 		reconcileOnce()
@@ -792,7 +794,7 @@ var _ = Describe("Hagane upgrades", func() {
 		before := dep.Spec.Template.Annotations[haganeConfigHash]
 
 		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "mail", Namespace: DEFAULT},
-			Data: map[string][]byte{"username": []byte("hagane"), PASSWORD: []byte("p@ss/word")}})).To(Succeed())
+			Data: map[string][]byte{USERNAME: []byte("hagane"), PASSWORD: []byte("p@ss/word")}})).To(Succeed())
 		reconcileOnce()
 		smtp := &corev1.Secret{}
 		get(smtp, "hu-smtp")

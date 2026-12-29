@@ -207,7 +207,7 @@ Nothing else in Hagane changes: `serve` already runs without Valkey and with git
 | | Repo | What |
 |---|---|---|
 | **P1** | forge-operator | `spec.valkey` and `CacheReady` out of `Ready`; the existing-install migration. Small, and useful by itself. Built; see below. |
-| **P2** | gitdb, forge-operator | The pod: `node login`, `node domain`; the StatefulSet, role labels on the Services, one-restart upgrades. |
+| **P2** | gitdb, forge-operator | The pod: `node login`, `node domain`; the StatefulSet, role labels on the Services, one-restart upgrades (U3 for the pod). Built; see below. |
 | **P3** | gitdb, Hagane, forge-operator | External Postgres: `db setup` in both, password logins, `NodeSet.spec.postgres.passwords`. |
 | **P4** | gitdb, forge-operator | Growing: `node retire --wait`, `cluster status`, the growth steps. |
 
@@ -218,6 +218,21 @@ Nothing else in Hagane changes: `serve` already runs without Valkey and with git
 - **With it**, as before: `Ready` waits for the Valkey.
 - **Existing installs:** the reconciler runs a one-time step per install, marked by the annotation `hyperspike.io/valkey-decided`. An install with the operator's `Valkey` and no `spec.valkey` gets `spec.valkey: {}` and a `ValkeyKept` event. The annotation goes on every install, so a later removal of `spec.valkey` is respected and never set back.
 - Hagane needed nothing: its upgrade check skips Valkey when `HAGANE_VALKEY_URL` is unset.
+
+## As built in P2
+
+P2 is also U3 for the pod: the driver's upgrade (check, plan, gitdb first, maintenance, migrate, roll) with one restart.
+
+- **Shape:** `status.topology` is decided on the first reconcile and never again. A new install with no count above 1 and no `search` or `registry` is `Pod`. Anything else, and any install with an observed generation from before, is `Cell`. `gitdbNodes` is 1 on a `Pod` install and keeps its old default, 3, on a `Cell`. A `Pod` install asked for more stays one pod with `Growing=False/NotSupported`, and search and the registry stay off, until P4.
+- **The pod** is the StatefulSet `<name>`, service name `<name>-pod`, claim template `data` (`gitdb.storage`), claims kept when the Hagane is deleted. The node is `<name>-pod-0` and advertises `<name>-0.<name>-pod.<ns>.svc`.
+- **Two stages at install.** Until gitdb's bootstrap, the pod runs gitdb's three containers alone, without the routers' authz. Hagane's part writes the template, with `serve` and authz, only after Hagane's migration. From then on, only Hagane's part changes the template, behind the migration gate, so an upgrade changes it once.
+- **Ports.** Containers share the pod's network, so where gitdb's defaults are Hagane's the pod moves gitdb's: the router's API to 9446 (Hagane's authz is 9443), and metrics to 9091 (router), 9092 (reconciler) and 9093 (node), with probes by number. Services name their target ports, so the router Service's `api` reaches 9446 in the pod and 9443 in a Deployment. Volume names are per pod, so each gitdb container's are prefixed (`router-`, `reconciler-`, `node-`).
+- **Users.** The pod's `fsGroup` is gitdb's (10001), so the node owns its disk and every 0440 Secret is readable by both. Each container sets its own user: 65532 for Hagane, 10001 for gitdb.
+- **The node's login** is a Job running `gitdb-admin node login <id>` as `gitdb_operator`, the role gitdb made for this (CREATEROLE, admin on `gitdb_node`, never a node itself). It isn't the migrator. The certificates are `<id>-mtls` (`spiffe://gitdb/node/<id>`, the pod's DNS names) and `<id>-pg` (CN `node_<id>`).
+- **`node domain` is dropped.** One node has no placement to spread, and at growth the pod's node is the one that retires, so its zone and host never matter. gitdb-operator writes the new nodes' own.
+- **Role labels are deferred to P4.** Instead, the router Service selects the pod (`component: hagane-pod`) on a `Pod` install. Adding a label to the existing Deployments' templates would roll every running install's routers for nothing now. P4 needs one Service across both, and decides then.
+- **Network policy:** `<name>-pod` opens the routers' doors and the gitdb processes' metrics, and the node's ports to the pod itself. The serve policy applies too, through `hyperspike.io/hagane-serve`. The authz and node policies take the pod as a peer.
+- **Upgrades.** During the check, gitdb's turn and the drain, the pod's gitdb release is held at `status.gitdbVersion`. gitdb's turn is its migration alone: the step waits for the target release's migrate Job, not the spec's, which is held in the reconcile that accepts the check. Then Hagane's migration runs, with the old pod still serving, and the roll writes both images at once. The pod is rolled out when the StatefulSet has observed its generation, has one updated, ready replica on one revision, and its template carries the target image and gitdb release. `status.gitdbVersion` follows the rolled-out template.
 
 ## Open questions
 

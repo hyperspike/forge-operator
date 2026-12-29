@@ -59,7 +59,7 @@ const (
 func haganeSearch(h *hyperv1.Hagane) string    { return h.Name + "-search" }
 func haganeSearchCA(h *hyperv1.Hagane) string  { return h.Name + "-search-ca" }
 func haganeSearchTLS(h *hyperv1.Hagane) string { return h.Name + "-search-tls" }
-func haganeSearchOn(h *hyperv1.Hagane) bool    { return h.Spec.Search != nil }
+func haganeSearchOn(h *hyperv1.Hagane) bool    { return h.Spec.Search != nil && !haganePod(h) }
 func haganeServeSelector(h *hyperv1.Hagane) map[string]string {
 	return map[string]string{appInstanceLabel: h.Name, appPartOfLabel: haganeApp, haganeServeLabel: labelTrue}
 }

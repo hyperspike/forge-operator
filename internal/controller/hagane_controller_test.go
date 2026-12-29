@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,9 +185,11 @@ var _ = Describe("Hagane install", func() {
 		}
 		s := haganeScheme()
 		h = haganeSample("hg")
+		// The split shape; one pod has its own tests.
+		h.Status.Topology = topologyCell
 		fc := fake.NewClientBuilder().WithScheme(s).WithRESTMapper(mapper).WithObjects(h).
 			WithStatusSubresource(&hyperv1.Hagane{}, &cnpgv1.Cluster{}, &cnpgv1.Database{}, &valkeyv1.Valkey{},
-				&appsv1.Deployment{}, &batchv1.Job{}, &corev1.Pod{}).Build()
+				&appsv1.Deployment{}, &appsv1.StatefulSet{}, &batchv1.Job{}, &corev1.Pod{}).Build()
 		c = fc
 		admin = &fakeGitdbAdmin{}
 		srv := httptest.NewTLSServer(admin)
@@ -274,7 +277,7 @@ var _ = Describe("Hagane install", func() {
 			Expect(c.Status().Update(ctx, db)).To(Succeed())
 		}
 		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-db-app", Namespace: DEFAULT},
-			Data: map[string][]byte{"username": []byte(haganeOwnerRole), PASSWORD: []byte("owner-pw")}})).To(Succeed())
+			Data: map[string][]byte{USERNAME: []byte(haganeOwnerRole), PASSWORD: []byte("owner-pw")}})).To(Succeed())
 		reconcileOnce()
 		Expect(condition(conditionDatabaseReady).Status).To(Equal(metav1.ConditionTrue))
 		Expect(condition(conditionGitdbReady).Message).To(ContainSubstring("migrating gitdb"))
@@ -545,6 +548,253 @@ var _ = Describe("Hagane install", func() {
 		Expect(cl.Spec.Instances).To(Equal(3))
 		Expect(cl.Spec.PostgresConfiguration.Synchronous).NotTo(BeNil())
 		Expect(cl.Spec.PostgresConfiguration.Synchronous.DataDurability).To(Equal(cnpgv1.DataDurabilityLevelRequired))
+	})
+
+	It("runs one pod, gitdb's containers beside Hagane's, and upgrades it in one restart", func() {
+		h.Status.Topology = ""
+		Expect(c.Status().Update(ctx, h)).To(Succeed())
+		checks := &fakeCheckReader{results: map[string]fakeCheck{}}
+		r.UpgradeCheck = checks
+		sts := &appsv1.StatefulSet{}
+		jobNamed := func(prefix string) string {
+			GinkgoHelper()
+			jobs := &batchv1.JobList{}
+			Expect(c.List(ctx, jobs)).To(Succeed())
+			var names []string
+			for _, j := range jobs.Items {
+				if strings.HasPrefix(j.Name, prefix) {
+					if done, failed := jobDone(&j); !done && !failed {
+						names = append(names, j.Name)
+					}
+				}
+			}
+			Expect(names).To(HaveLen(1), prefix)
+			return names[0]
+		}
+		containers := func() map[string]corev1.Container {
+			GinkgoHelper()
+			get(sts, "hg")
+			out := map[string]corev1.Container{}
+			for _, cn := range sts.Spec.Template.Spec.Containers {
+				out[cn.Name] = cn
+			}
+			return out
+		}
+		// staleRoll is the StatefulSet's status just after a template
+		// change, which the fake client doesn't mark by a new generation.
+		staleRoll := func() {
+			GinkgoHelper()
+			get(sts, "hg")
+			sts.Status.UpdatedReplicas, sts.Status.UpdateRevision = 0, "next"
+			Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		}
+		rollPod := func() {
+			GinkgoHelper()
+			get(sts, "hg")
+			sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, UpdatedReplicas: 1,
+				ReadyReplicas: 1, CurrentRevision: "r", UpdateRevision: "r"}
+			Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		}
+
+		By("deciding the shape once, from a spec that sets no counts")
+		reconcileOnce()
+		Expect(h.Status.Topology).To(Equal(topologyPod))
+		Expect(condition(conditionGrowing).Reason).To(Equal("NotAsked"))
+		Expect(gitdbNodes(h)).To(Equal(int32(1)))
+
+		cl := &cnpgv1.Cluster{}
+		get(cl, "hg-db")
+		cl.Status.ReadyInstances = 1
+		Expect(c.Status().Update(ctx, cl)).To(Succeed())
+		for _, name := range []string{"hg-gitdb", "hg-hagane-signals", "hg-hagane"} {
+			db := &cnpgv1.Database{}
+			get(db, name)
+			db.Status.Applied = new(true)
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-db-app", Namespace: DEFAULT},
+			Data: map[string][]byte{USERNAME: []byte(haganeOwnerRole), PASSWORD: []byte("owner-pw")}})).To(Succeed())
+		reconcileOnce()
+		finishJob(jobNamed("hg-gitdb-migrate-"))
+		haganeMigrate := jobNamed("hg-migrate-")
+
+		By("making the node's login as gitdb_operator, and no gitdb-operator, NodeSet or Deployments")
+		reconcileOnce()
+		login := &batchv1.Job{}
+		get(login, "hg-gitdb-node-login")
+		Expect(login.Spec.Template.Spec.Containers[0].Args).To(Equal([]string{"node", "login", "hg-pod-0"}))
+		Expect(envOf(login.Spec.Template.Spec.Containers[0])["GITDB_ADMIN_DSN"]).To(HavePrefix("postgres://gitdb_operator@"))
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg"), sts))).To(BeTrue(), "the node can't start before its login")
+		finishJob("hg-gitdb-node-login")
+		reconcileOnce()
+		ns := &unstructured.Unstructured{}
+		ns.SetGroupVersionKind(nodeSetGVK)
+		Expect(apierrors.IsNotFound(c.Get(ctx, nn("hg-gitdb-node"), ns))).To(BeTrue())
+		for _, name := range []string{"hg-gitdb-operator", "hg-gitdb-router", "hg-gitdb-reconciler", "hg"} {
+			Expect(apierrors.IsNotFound(c.Get(ctx, nn(name), &appsv1.Deployment{}))).To(BeTrue(), name)
+		}
+
+		By("starting the pod with gitdb alone, for the bootstrap")
+		cs := containers()
+		Expect(cs).To(HaveLen(3))
+		Expect(cs).To(HaveKey("node"))
+		Expect(cs).NotTo(HaveKey(haganeApp))
+		Expect(envOf(cs["router"])).NotTo(HaveKey("GITDB_AUTHZ_PROVIDER_ADDR"))
+		Expect(envOf(cs["node"])).To(And(
+			HaveKeyWithValue("GITDB_NODE_ID", "hg-pod-0"),
+			HaveKeyWithValue("GITDB_CONTROL_ADVERTISE", "hg-0.hg-pod.default.svc:7001"),
+			HaveKeyWithValue("GITDB_PROFILE", "single-node"),
+			HaveKeyWithValue("GITDB_DATA_DIR", gitdbDataDir)))
+		Expect(envOf(cs["node"])["GITDB_PG_DSN"]).To(HavePrefix("postgres://node_hg-pod-0@"))
+		Expect(envOf(cs["router"])).To(HaveKeyWithValue("GITDB_PROFILE", "single-node"))
+		Expect(sts.Spec.ServiceName).To(Equal("hg-pod"))
+		Expect(sts.Spec.VolumeClaimTemplates).To(ConsistOf(HaveField("Name", "data")))
+		Expect(sts.Spec.Template.Labels).NotTo(HaveKey(haganeServeLabel))
+		mtls := &certv1.Certificate{}
+		get(mtls, "hg-pod-0-mtls")
+		Expect(mtls.Spec.URIs).To(ConsistOf("spiffe://gitdb/node/hg-pod-0"))
+		Expect(mtls.Spec.DNSNames).To(ContainElement("hg-0.hg-pod.default.svc"))
+		pgCert := &certv1.Certificate{}
+		get(pgCert, "hg-pod-0-pg")
+		Expect(pgCert.Spec.CommonName).To(Equal("node_hg-pod-0"))
+		headless := &corev1.Service{}
+		get(headless, "hg-pod")
+		Expect(headless.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
+		routerSvc := &corev1.Service{}
+		get(routerSvc, "hg-gitdb-router")
+		Expect(routerSvc.Spec.Selector).To(Equal(haganeSelector(h, podComponent)))
+		Expect(condition(conditionGitdbReady).Message).To(ContainSubstring("in the pod hg-0"))
+
+		By("bootstrapping gitdb once the pod's router is up")
+		get(sts, "hg")
+		sts.Status.ReadyReplicas = 1
+		Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		reconcileOnce()
+		finishJob("hg-gitdb-bootstrap")
+		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hg-gitdb-bootstrap-x", Namespace: DEFAULT,
+			Labels: map[string]string{"job-name": "hg-gitdb-bootstrap"}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gitdb-admin", Image: "x"}}}})).To(Succeed())
+		pod := &corev1.Pod{}
+		get(pod, "hg-gitdb-bootstrap-x")
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "gitdb-admin",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "gdb_root\n"}}}}
+		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		reconcileOnce()
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-ca", Namespace: DEFAULT},
+			Data: map[string][]byte{caCertKey: []byte("ca")}})).To(Succeed())
+		reconcileOnce()
+		get(&corev1.Secret{}, "hg-gitdb-forge")
+
+		By("adding Hagane to the pod once it has migrated")
+		reconcileOnce()
+		Expect(containers()).To(HaveLen(3), "not before Hagane's migration")
+		finishJob(haganeMigrate)
+		reconcileOnce()
+		cs = containers()
+		Expect(cs).To(HaveLen(4))
+		Expect(cs[haganeApp].Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+		Expect(envOf(cs["router"])).To(HaveKeyWithValue("GITDB_AUTHZ_PROVIDER_ADDR", "hg-authz.default.svc:9443"))
+		Expect(envOf(cs["router"])).To(HaveKeyWithValue("GITDB_API_LISTEN", ":9446"), "Hagane's authz has 9443")
+		Expect(envOf(cs[haganeApp])).NotTo(HaveKey("HAGANE_VALKEY_URL"))
+		Expect(*cs[haganeApp].SecurityContext.RunAsUser).To(Equal(int64(haganeUID)))
+		Expect(*cs["node"].SecurityContext.RunAsUser).To(Equal(int64(gitdbUID)))
+		Expect(*sts.Spec.Template.Spec.SecurityContext.FSGroup).To(Equal(int64(gitdbUID)))
+		Expect(sts.Spec.Template.Labels).To(HaveKeyWithValue(haganeServeLabel, labelTrue))
+		ports, portNames, vols := map[int32]string{}, map[string]string{}, map[string]bool{}
+		for _, cn := range sts.Spec.Template.Spec.Containers {
+			for _, p := range cn.Ports {
+				Expect(ports).NotTo(HaveKey(p.ContainerPort), fmt.Sprintf("%s and %s both listen on %d", ports[p.ContainerPort], cn.Name, p.ContainerPort))
+				ports[p.ContainerPort] = cn.Name
+				Expect(portNames).NotTo(HaveKey(p.Name), p.Name)
+				portNames[p.Name] = cn.Name
+			}
+			for _, m := range cn.VolumeMounts {
+				vols[m.Name] = true
+			}
+		}
+		declared := map[string]bool{"data": true}
+		for _, v := range sts.Spec.Template.Spec.Volumes {
+			Expect(declared).NotTo(HaveKey(v.Name), v.Name)
+			declared[v.Name] = true
+		}
+		for m := range vols {
+			Expect(declared).To(HaveKey(m), "a mount with no volume")
+		}
+		get(&netv1.NetworkPolicy{}, "hg-pod")
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
+
+		By("being Ready once the pod runs it")
+		rollPod()
+		reconcileOnce()
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(h.Status.GitdbVersion).To(Equal("0.46.0"))
+		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+
+		By("upgrading Hagane and gitdb: migrations first, with the old pod serving")
+		h.Spec.Version, h.Spec.Gitdb.Version = "0.43.0", "0.47.0"
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		check := jobNamed("hg-upgrade-check-")
+		checks.results[check] = fakeCheck{exit: 0, out: checkLog(planOnline)}
+		finishJob(check)
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepGitdb))
+		reconcileOnce()
+		gitdbMigrate := jobNamed("hg-gitdb-migrate-")
+		Expect(containers()[haganeApp].Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+		Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue(gitdbVersionAnnotation, "0.46.0"),
+			"gitdb's containers wait for Hagane's")
+		finishJob(gitdbMigrate)
+		reconcileOnce()
+		reconcileOnce()
+		Expect(h.Status.Upgrade.Step).To(Equal(stepMigrating))
+		Expect(containers()[haganeApp].Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
+		Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue(gitdbVersionAnnotation, "0.46.0"))
+
+		By("restarting the pod once, with both new images")
+		finishJob(jobNamed("hg-migrate-"))
+		staleRoll()
+		reconcileOnce()
+		cs = containers()
+		Expect(cs[haganeApp].Image).To(Equal("ghcr.io/hyperspike/hagane:0.43.0"))
+		for _, name := range []string{"node", "router", "reconciler"} {
+			Expect(cs[name].Image).To(HaveSuffix(":0.47.0"), name)
+		}
+		Expect(h.Status.Upgrade.Step).To(Equal(stepRolling))
+		rollPod()
+		reconcileOnce()
+		Expect(h.Status.Upgrade).To(BeNil())
+		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.43.0"))
+		Expect(h.Status.GitdbVersion).To(Equal("0.47.0"))
+		Expect(condition(conditionUpgrading).Reason).To(Equal("Upgraded"))
+	})
+
+	It("keeps one pod when asked for more, and says growing isn't built", func() {
+		h.Status.Topology = ""
+		Expect(c.Status().Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		Expect(h.Status.Topology).To(Equal(topologyPod))
+		h.Spec.Gitdb.Replicas = 3
+		h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		Expect(h.Status.Topology).To(Equal(topologyPod))
+		Expect(condition(conditionGrowing).Reason).To(Equal("NotSupported"))
+		Expect(gitdbNodes(h)).To(Equal(int32(1)))
+		Expect(haganeSearchOn(h)).To(BeFalse())
+	})
+
+	It("makes a new install that asks for more a cell, and an install from before topology one", func() {
+		h.Status.Topology = ""
+		h.Spec.Replicas = new(int32(2))
+		Expect(r.decideTopology).NotTo(BeNil())
+		r.decideTopology(h)
+		Expect(h.Status.Topology).To(Equal(topologyCell))
+		old := haganeSample("old")
+		old.Status.ObservedGeneration = 4
+		r.decideTopology(old)
+		Expect(old.Status.Topology).To(Equal(topologyCell))
+		Expect(gitdbNodes(old)).To(Equal(int32(3)), "an unset count keeps its old default")
 	})
 
 	It("seals with OpenBao when spec.secrets.bao is set, and makes no key", func() {

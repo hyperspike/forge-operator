@@ -75,7 +75,7 @@ const (
 func haganeRegistry(h *hyperv1.Hagane) string     { return h.Name + "-registry" }
 func haganeDistribution(h *hyperv1.Hagane) string { return h.Name + "-distribution" }
 func haganeRegistryJWKS(h *hyperv1.Hagane) string { return h.Name + "-registry-jwks" }
-func haganeRegistryOn(h *hyperv1.Hagane) bool     { return h.Spec.Registry != nil }
+func haganeRegistryOn(h *hyperv1.Hagane) bool     { return h.Spec.Registry != nil && !haganePod(h) }
 
 func haganeRegistryReplicas(h *hyperv1.Hagane) int32 {
 	if r := h.Spec.Registry; r != nil && r.Replicas != nil {
