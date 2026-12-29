@@ -154,9 +154,11 @@ type HaganeSpec struct {
 
 	// scimProvider is the identity provider, a slug among
 	// identityProviders, through whose SCIM the operator provisions the
-	// people Users declare. Defaults to the first of identityProviders.
-	// Make it one the IdP doesn't itself push SCIM to: the operator never
-	// adopts a person another SCIM client manages.
+	// people Users declare: they sign in through it. Defaults to the first
+	// of identityProviders. The operator holds a SCIM token of its own
+	// (holder forge-operator, in <name>-scim-token), so the IdP's own SCIM
+	// feed keeps working beside it; the operator never takes over a person
+	// it didn't provision.
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	ScimProvider string `json:"scimProvider,omitempty"`

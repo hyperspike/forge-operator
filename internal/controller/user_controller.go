@@ -103,6 +103,9 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 		}
 	}
 
+	if onHagane(user.Spec.Instance) {
+		return r.reconcileUserOnHagane(ctx, user, deleting)
+	}
 	h, _, err := hclient.Build(ctx, r.Client, &user.Spec.Instance, user.Namespace)
 	if err != nil {
 		if apierrors.IsNotFound(err) && giteaGone(ctx, r.Client, user.Spec.Instance, user.Namespace) {

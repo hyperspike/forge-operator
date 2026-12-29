@@ -28,6 +28,9 @@ import (
 	hapi "github.com/hyperspike/hagane/client"
 )
 
+// fieldItems is the items of a Hagane page.
+const fieldItems = "items"
+
 // fakeHaganeAPI is the part of Hagane's API the Org and Repo reconcilers use,
 // in memory, answering with the status codes of Hagane's OpenAPI document.
 type fakeHaganeAPI struct {
@@ -40,6 +43,16 @@ type fakeHaganeAPI struct {
 	teams    map[string]map[string]*fakeTeam
 	orgHooks map[string]*[]hapi.Webhook
 	repos    map[string]*fakeRepo
+
+	bots      map[string]*hapi.Bot
+	botTokens map[string][]hapi.WorkloadToken
+	conns     map[string]hapi.CreateImportConnection
+	imports   map[string]*hapi.Import
+	// importFail is a source whose import fails.
+	importFail string
+	scim       map[string]*scimUser
+	scimToken  string
+	idpGroups  []hapi.IdpGroup
 }
 
 type fakeTeam struct {
@@ -62,7 +75,9 @@ type fakeRepo struct {
 
 func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 	return &fakeHaganeAPI{token: token, orgs: map[string]*hapi.Organization{}, orgEnt: map[string]string{},
-		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{}}
+		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{},
+		bots: map[string]*hapi.Bot{}, botTokens: map[string][]hapi.WorkloadToken{}, conns: map[string]hapi.CreateImportConnection{},
+		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test"}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -100,10 +115,16 @@ func page[T any](items []T) map[string]any {
 	if items == nil {
 		items = []T{}
 	}
-	return map[string]any{"items": items, "next_cursor": nil}
+	return map[string]any{fieldItems: items, "next_cursor": nil}
 }
 
 func (f *fakeHaganeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/scim/v2/") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.serveSCIM(w, r)
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+f.token {
 		problem(w, http.StatusUnauthorized, "bad token")
 		return
@@ -231,6 +252,21 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 		if t := team(w, r); t != nil {
 			t.repos[r.PathValue("repo")] = decode[hapi.SetTeamRepository](r).Role
 			writeJSON(w, http.StatusOK, map[string]string{})
+		}
+	})
+	mux.HandleFunc("GET "+p+"/orgs/{org}/idp-groups", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, page(f.idpGroups))
+	})
+	mux.HandleFunc("PUT "+p+"/orgs/{org}/teams/{team}/idp-group", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			b := decode[hapi.LinkIdpGroup](r)
+			for i := range f.idpGroups {
+				if f.idpGroups[i].Id == b.GroupId {
+					t.team.IdpGroup = &f.idpGroups[i]
+					t.members = nil
+				}
+			}
+			writeJSON(w, http.StatusOK, t.team)
 		}
 	})
 	mux.HandleFunc("GET "+p+"/orgs/{org}/teams/{team}/repos", func(w http.ResponseWriter, r *http.Request) {
@@ -410,7 +446,7 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET "+rp+"/deploy-keys", func(w http.ResponseWriter, r *http.Request) {
 		if x := repo(w, r); x != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(x.keys)})
+			writeJSON(w, http.StatusOK, map[string]any{fieldItems: orNil(x.keys)})
 		}
 	})
 	mux.HandleFunc("POST "+rp+"/deploy-keys", func(w http.ResponseWriter, r *http.Request) {
@@ -500,7 +536,7 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET "+rp+"/mirrors", func(w http.ResponseWriter, r *http.Request) {
 		if x := repo(w, r); x != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(x.mirrors)})
+			writeJSON(w, http.StatusOK, map[string]any{fieldItems: orNil(x.mirrors)})
 		}
 	})
 	mux.HandleFunc("POST "+rp+"/mirrors", func(w http.ResponseWriter, r *http.Request) {
@@ -535,7 +571,7 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 			for n, v := range x.vars {
 				out = append(out, hapi.ActionsVariable{Name: n, Value: v})
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(out)})
+			writeJSON(w, http.StatusOK, map[string]any{fieldItems: orNil(out)})
 		}
 	})
 	mux.HandleFunc("PUT "+rp+"/actions/variables/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -555,6 +591,7 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
+	f.enterpriseRoutes(mux)
 	hooks(rp, func(r *http.Request) *[]hapi.Webhook {
 		x := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		if x == nil {
@@ -569,4 +606,179 @@ func orNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
+	const e = "/api/v1/enterprises/{e}"
+	mux.HandleFunc("GET "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if b := f.bots[r.PathValue("login")]; b != nil {
+			writeJSON(w, http.StatusOK, b)
+		} else {
+			problem(w, http.StatusNotFound, "no bot")
+		}
+	})
+	mux.HandleFunc("POST "+e+"/bots", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateBot](r)
+		bot := &hapi.Bot{Login: b.Login, DisplayName: derefString(b.DisplayName)}
+		f.bots[b.Login] = bot
+		writeJSON(w, http.StatusCreated, bot)
+	})
+	mux.HandleFunc("PATCH "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		b := f.bots[r.PathValue("login")]
+		if u := decode[hapi.UpdateBot](r); u.DisplayName != nil {
+			b.DisplayName = *u.DisplayName
+		}
+		writeJSON(w, http.StatusOK, b)
+	})
+	mux.HandleFunc("DELETE "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		delete(f.bots, r.PathValue("login"))
+		delete(f.botTokens, r.PathValue("login"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET "+e+"/bots/{login}/tokens", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{fieldItems: orNil(f.botTokens[r.PathValue("login")])})
+	})
+	mux.HandleFunc("POST "+e+"/bots/{login}/tokens", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateWorkloadToken](r)
+		t := hapi.WorkloadToken{Id: uuid.New(), Name: derefString(b.Name), CreatedAt: time.Now(),
+			Permissions: b.Scopes, Repositories: b.Repositories}
+		f.botTokens[r.PathValue("login")] = append(f.botTokens[r.PathValue("login")], t)
+		writeJSON(w, http.StatusCreated, hapi.NewWorkloadToken{Id: t.Id, Name: t.Name, Token: "hgbot_" + t.Id.String()})
+	})
+	mux.HandleFunc("DELETE "+e+"/bots/{login}/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		ts := f.botTokens[r.PathValue("login")]
+		for i := range ts {
+			if ts[i].Id.String() == r.PathValue("id") {
+				ts[i].Revoked = true
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST "+e+"/import-connections", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateImportConnection](r)
+		id := uuid.New()
+		f.conns[id.String()] = b
+		writeJSON(w, http.StatusCreated, hapi.ImportConnection{Id: id, Name: b.Name})
+	})
+	mux.HandleFunc("DELETE "+e+"/import-connections/{id}", func(w http.ResponseWriter, r *http.Request) {
+		delete(f.conns, r.PathValue("id"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	const o = "/api/v1/orgs/{org}/imports"
+	mux.HandleFunc("POST "+o, func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateImport](r)
+		if _, ok := f.conns[b.ConnectionId.String()]; !ok {
+			problem(w, http.StatusNotFound, "no connection")
+			return
+		}
+		var repos []hapi.ImportRepo
+		for _, rp := range b.Repos {
+			repos = append(repos, hapi.ImportRepo{Id: uuid.New(), Source: rp.Source, Name: derefString(rp.Name),
+				State: hapi.ImportRepoStatePlanning})
+		}
+		imp := &hapi.Import{Id: uuid.New(), State: hapi.ImportStatePlanning, Repos: &repos}
+		f.imports[imp.Id.String()] = imp
+		writeJSON(w, http.StatusCreated, imp)
+	})
+	mux.HandleFunc("GET "+o+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		imp := f.imports[r.PathValue("id")]
+		if imp == nil {
+			problem(w, http.StatusNotFound, "no import")
+			return
+		}
+		// Planning and importing end by themselves, a read later.
+		switch imp.State {
+		case hapi.ImportStatePlanning:
+			imp.State = hapi.ImportStatePlanned
+		case hapi.ImportStateImporting:
+			imp.State = hapi.ImportStateImported
+			for i := range *imp.Repos {
+				rp := &(*imp.Repos)[i]
+				if rp.Source == f.importFail {
+					rp.State, rp.Problem = hapi.ImportRepoStateFailed, "the source is gone"
+					continue
+				}
+				rp.State = hapi.ImportRepoStateImported
+				org := r.PathValue("org")
+				f.repos[org+"/"+rp.Name] = &fakeRepo{repo: hapi.Repository{Id: uuid.New(), Name: rp.Name, FullName: org + "/" + rp.Name,
+					Visibility: hapi.Private, Topics: &[]string{}}, collabs: map[string]string{}, secrets: map[string]string{},
+					vars: map[string]string{}}
+			}
+		}
+		writeJSON(w, http.StatusOK, imp)
+	})
+	step := func(verb string, from, to hapi.ImportState) {
+		mux.HandleFunc("POST "+o+"/{id}/"+verb, func(w http.ResponseWriter, r *http.Request) {
+			imp := f.imports[r.PathValue("id")]
+			if imp == nil || (from != "" && imp.State != from) {
+				problem(w, http.StatusConflict, "not now")
+				return
+			}
+			imp.State = to
+			writeJSON(w, http.StatusOK, imp)
+		})
+	}
+	step("start", hapi.ImportStatePlanned, hapi.ImportStateImporting)
+	step("finish", hapi.ImportStateImported, hapi.ImportStateFinished)
+	step("cancel", "", hapi.ImportStateCancelled)
+	mux.HandleFunc("POST /api/v1/repos/{owner}/{repo}/mirrors/{id}/sync", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+}
+
+// syncMirrors marks every pull mirror synced, with status.
+func (f *fakeHaganeAPI) syncMirrors(status hapi.RepoMirrorLastStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.repos {
+		for i := range x.mirrors {
+			x.mirrors[i].LastStatus = &status
+		}
+	}
+}
+
+// serveSCIM is the part of Hagane's SCIM service the User reconciler
+// uses, for the operator's SCIM token.
+func (f *fakeHaganeAPI) serveSCIM(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+f.scimToken {
+		problem(w, http.StatusUnauthorized, "bad token")
+		return
+	}
+	if r.Method != http.MethodGet {
+		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/scim/v2/Users/")
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/scim/v2/Users":
+		var out []scimUser
+		for _, u := range f.scim {
+			if r.URL.Query().Get("filter") == `externalId eq "`+u.ExternalID+`"` {
+				out = append(out, *u)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"Resources": orNil(out), "totalResults": len(out)})
+	case r.Method == http.MethodPost && r.URL.Path == "/scim/v2/Users":
+		u := decode[scimUser](r)
+		for _, x := range f.scim {
+			if x.ExternalID == u.ExternalID || strings.EqualFold(x.UserName, u.UserName) {
+				problem(w, http.StatusConflict, "taken")
+				return
+			}
+		}
+		u.ID = uuid.NewString()
+		f.scim[u.ID] = &u
+		writeJSON(w, http.StatusCreated, u)
+	case f.scim[id] == nil:
+		problem(w, http.StatusNotFound, "no user")
+	case r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, f.scim[id])
+	case r.Method == http.MethodPut:
+		u := decode[scimUser](r)
+		u.ID = id
+		f.scim[id] = &u
+		writeJSON(w, http.StatusOK, u)
+	case r.Method == http.MethodDelete:
+		f.scim[id].Active = false
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

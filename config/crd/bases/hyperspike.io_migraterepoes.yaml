@@ -210,6 +210,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              hagane:
+                description: hagane is the migration's progress on a Hagane.
+                properties:
+                  connection:
+                    description: |-
+                      connection is the id of the import connection the operator made for
+                      the source; it is deleted once the import is over.
+                    maxLength: 36
+                    type: string
+                  done:
+                    description: done is true once the repository has arrived.
+                    type: boolean
+                  import:
+                    description: import is the id of the import.
+                    maxLength: 36
+                    type: string
+                  mirror:
+                    description: mirror is the id of the pull mirror.
+                    maxLength: 36
+                    type: string
+                type: object
               observedGeneration:
                 description: |-
                   observedGeneration is the metadata.generation the controller last

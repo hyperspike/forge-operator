@@ -30,6 +30,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -84,6 +85,9 @@ type HaganeRunnerScaleSetReconciler struct {
 	Recorder      events.EventRecorder
 	// Now is the clock pods' ages are measured by; time.Now when nil.
 	Now func() time.Time
+	// cilium overrides whether the cluster serves CiliumNetworkPolicies,
+	// for tests.
+	cilium *bool
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganerunnerscalesets,verbs=get;list;watch;update;patch
@@ -281,6 +285,13 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 	if err := r.upsertHaganeConfig(ctx, s); err != nil {
 		return fail(fmt.Errorf("runner config ConfigMap: %w", err))
 	}
+	// Before any pod starts, so none runs outside its sandbox.
+	if blocked, err := r.syncHaganeSandbox(ctx, s); err != nil {
+		return fail(err)
+	} else if blocked != nil {
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, blocked.reason, blocked.message)
+		return ctrl.Result{RequeueAfter: settings.poll}, nil
+	}
 	states, err := r.haganePods(ctx, s, hc, scope)
 	if err != nil {
 		return fail(err)
@@ -458,7 +469,12 @@ func (r *HaganeRunnerScaleSetReconciler) reapHagane(ctx context.Context, s *hype
 	slices.SortFunc(candidates, func(a, b haganePodState) int {
 		return a.pod.CreationTimestamp.Compare(b.pod.CreationTimestamp.Time)
 	})
-	candidates = candidates[:max(0, min(idle-need, len(candidates)))]
+	if s.Spec.Agent == nil {
+		candidates = candidates[:max(0, min(idle-need, len(candidates)))]
+	}
+	// An agent scale set's pods are recycled past idleTimeout even when
+	// needed: their deadline counts the wait, and leaves the job only
+	// maxDurationMinutes after it.
 	removed := 0
 	var stuckPods []*corev1.Pod
 	for _, st := range slices.Concat(stuck, candidates) {
@@ -522,6 +538,7 @@ type haganeRunnerConfig struct {
 	Runner struct {
 		Capacity int               `json:"capacity"`
 		Envs     map[string]string `json:"envs"`
+		Timeout  string            `json:"timeout,omitempty"`
 	} `json:"runner"`
 	Cache struct {
 		Enabled bool `json:"enabled"`
@@ -533,6 +550,9 @@ func haganeConfigYAML(s *hyperv1.HaganeRunnerScaleSet) (string, error) {
 	c.Log = map[string]string{"level": "info"}
 	c.Runner.Capacity = 1
 	c.Runner.Envs = map[string]string{"ACTIONS_CACHE_URL": strings.TrimSuffix(s.Spec.URL, "/") + "/api/actions/"}
+	if s.Spec.Agent != nil {
+		c.Runner.Timeout = haganeJobTimeout(s)
+	}
 	b, err := yaml.Marshal(c)
 	return string(b), err
 }
@@ -612,6 +632,7 @@ func haganeRunnerPod(s *hyperv1.HaganeRunnerScaleSet, settings haganeSettings, n
 		annotations["hyperspike.io/hagane-ca-hash"] = hex.EncodeToString(sum[:8])
 	}
 	spec.RestartPolicy = corev1.RestartPolicyNever
+	sandboxHaganePod(s, settings, spec)
 	podLabels := map[string]string{}
 	maps.Copy(podLabels, tmpl.Labels)
 	podLabels[appNameLabel] = haganeRunnerApp
@@ -695,6 +716,7 @@ func (r *HaganeRunnerScaleSetReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		// Runner pods carry runnerModeLabel, which the Pod cache selects.
 		Owns(&corev1.Pod{}).
 		Owns(&corev1.ConfigMap{}).
+		Owns(&netv1.NetworkPolicy{}).
 		Owns(&batchv1.CronJob{}).
 		Named("haganerunnerscaleset").
 		Complete(r)

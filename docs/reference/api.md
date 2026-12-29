@@ -51,7 +51,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ | name of the token in the forge, unique for the user. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
-| `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|(read\|write):[a-z_]+)$` <br />Required: \{\} <br /> |
+| `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. On a Hagane, Gitea's scopes are mapped to Hagane's<br />(write:repository is repo:write and pulls:write, ...), and Hagane's<br />own, such as actions:read, are taken as they are. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|[a-z_]+:[a-z_]+)$` <br />Required: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token is written to, under the key<br />"token", with the username under "username". The Secret belongs to<br />the User. Defaults to "<user>-<name>-token". Deleting the Secret<br />replaces the token with a new one. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories limits the token to these repositories, each<br />"owner/name": it can't reach private repositories outside the list,<br />and can only read public ones. Only Forgejo v15 and later can limit<br />a token this way:<br />on Gitea, or older Forgejo, the token isn't created, one created<br />before is revoked, and the User reports TokenRepositoriesUnsupported.<br />A limited token can only have the read:issue, write:issue,<br />read:repository and write:repository scopes. Changing the list<br />replaces the token. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />items:Pattern: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
 | `rotateAfterHours` _integer_ | rotateAfterHours replaces the token with a new one once it is this<br />old. The Secret is updated in place, and the old token stays valid<br />for gracePeriodMinutes more. The token's name in the forge gets the<br />Unix time it was created as a suffix, such as agent-1796572800.<br />Unset never rotates. |  | Maximum: 8760 <br />Minimum: 1 <br />Optional: \{\} <br /> |
@@ -73,6 +73,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | name of the token in the forge. |  | MaxLength: 63 <br />Required: \{\} <br /> |
 | `id` _integer_ | id of the token in the forge. |  | Optional: \{\} <br /> |
+| `haganeID` _string_ | haganeID is the token's id in a Hagane. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token was written to. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `scopes` _string array_ | scopes the token was created with. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories the token is limited to, if any. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />Optional: \{\} <br /> |
@@ -1462,6 +1463,7 @@ _Appears in:_
 | `idleTimeoutMinutes` _integer_ | idleTimeoutMinutes is how long a runner pod may wait without a job<br />before the operator removes it, when the demand no longer needs it,<br />and how long it may take to start before the operator replaces it.<br />Defaults to 5. |  | Maximum: 1440 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `dockerInDocker` _boolean_ | dockerInDocker runs a privileged Docker daemon beside each runner, as<br />a native sidecar, for the jobs' containers. Without it, the pod<br />template must give the runner a Docker host, or its labels must run<br />jobs on the runner's own host (name:host). Defaults to true. |  | Optional: \{\} <br /> |
 | `template` _[PodTemplateSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#podtemplatespec-v1-core)_ | template is the runner pods' template: node selectors, tolerations,<br />resources and the like. A container named runner is the runner (the<br />operator sets its command, and its image when it has none); the<br />operator adds its own volumes, environment and the Docker daemon. |  | Optional: \{\} <br /> |
+| `agent` _[RunnerAgent](#runneragent)_ | agent runs each runner pod, and so its one job, in a sandbox for AI<br />agents: a RuntimeClass, a deadline, no Kubernetes credentials, and<br />egress only to the Hagane, cluster DNS, the model gateway and what<br />it lists. The egress policy is written before any pod starts; a<br />sandbox the cluster can't give (a RuntimeClass that doesn't exist, a<br />host name without Cilium) starts no pods, and Ready says why. Give<br />the scale set class Agent for Hagane's agent tasks. Needs<br />dockerInDocker: false. |  | Optional: \{\} <br /> |
 
 
 #### HaganeRunnerScaleSetStatus
@@ -1560,7 +1562,7 @@ _Appears in:_
 | `graph` _[HaganeGraphSpec](#haganegraphspec)_ | graph turns on the code graph: its database, codeboard, on the same<br />Cluster with the vector and graph extensions, its roles and logins,<br />and the builders that make a graph of each pushed branch. Unset,<br />Hagane serves no graphs. |  | Optional: \{\} <br /> |
 | `smtp` _[SMTPSpec](#smtpspec)_ | smtp is the mail server notifications are sent through. Unset,<br />Hagane mails nothing. Hagane always verifies the server's<br />certificate, so smtp.skipVerify is refused, and notifyMail and the<br />like are Gitea's and not used. |  | Optional: \{\} <br /> |
 | `enterprise` _[HaganeEnterpriseSpec](#haganeenterprisespec)_ | enterprise is the install's enterprise, made with `hagane enterprise<br />create`: the tenancy above orgs, whose people the identity providers<br />sign in. Needed with identityProviders. Its slug can't change; a<br />changed name isn't applied to one that exists. Unset, the operator<br />makes one with the Hagane's name as its slug (status.enterprise), so<br />Orgs, Repos and Users work on it; set later, it must name that one. |  | Optional: \{\} <br /> |
-| `scimProvider` _string_ | scimProvider is the identity provider, a slug among<br />identityProviders, through whose SCIM the operator provisions the<br />people Users declare. Defaults to the first of identityProviders.<br />Make it one the IdP doesn't itself push SCIM to: the operator never<br />adopts a person another SCIM client manages. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `scimProvider` _string_ | scimProvider is the identity provider, a slug among<br />identityProviders, through whose SCIM the operator provisions the<br />people Users declare: they sign in through it. Defaults to the first<br />of identityProviders. The operator holds a SCIM token of its own<br />(holder forge-operator, in <name>-scim-token), so the IdP's own SCIM<br />feed keeps working beside it; the operator never takes over a person<br />it didn't provision. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 | `identityProviders` _[HaganeIdentityProviderSpec](#haganeidentityproviderspec) array_ | identityProviders are spec.enterprise's OIDC identity providers,<br />added with `hagane idp add`, their client id, name and<br />auto-provisioning changed with `hagane idp set`, and their client<br />secrets set with `hagane idp secret` whenever the Secret changes. One<br />removed from the list is disabled, not deleted. Hagane keeps a<br />provider's issuer and subject claim, so a change to those is<br />reported, for a person to make as a new provider. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `trustCA` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | trustCA is a Secret whose key ca.crt holds PEM certificates Hagane<br />trusts for its outbound HTTPS beside the public roots: identity<br />providers, webhooks, mirrors and importers signed by a private CA.<br />It's mounted on Hagane's pods and Jobs and added through<br />SSL_CERT_DIR, so the image's public CAs stay trusted. Changing it<br />rolls Hagane. |  | Optional: \{\} <br /> |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | env adds environment variables to Hagane's pods, such as<br />HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator<br />sets keeps the operator's value. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
@@ -1800,6 +1802,28 @@ User or Org, once or as a pull mirror. Deleting it deletes the repository.
 | `status` _[MigrateRepoStatus](#migraterepostatus)_ | status is the observed state of the MigrateRepo. |  | Optional: \{\} <br /> |
 
 
+#### MigrateRepoHaganeStatus
+
+
+
+MigrateRepoHaganeStatus is a migration on a Hagane: an import, for a
+GitHub, GitLab, Gitea or Forgejo source with an authToken, or else a
+pull mirror, kept for mirror: true and removed after its first sync
+otherwise.
+
+
+
+_Appears in:_
+- [MigrateRepoStatus](#migraterepostatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `connection` _string_ | connection is the id of the import connection the operator made for<br />the source; it is deleted once the import is over. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `import` _string_ | import is the id of the import. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `mirror` _string_ | mirror is the id of the pull mirror. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `done` _boolean_ | done is true once the repository has arrived. |  | Optional: \{\} <br /> |
+
+
 #### MigrateRepoSpec
 
 
@@ -1839,6 +1863,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the migration's state. "Ready" is True once the<br />repository exists in the forge, and False, with a reason such as<br />OwnerNotReady or MigrationFailed, until then. "Synced" is True while<br />the repository matches the spec, and False with reason<br />ImmutableFieldChanged when url or mirror changed after the migration. |  | Optional: \{\} <br /> |
+| `hagane` _[MigrateRepoHaganeStatus](#migraterepohaganestatus)_ | hagane is the migration's progress on a Hagane. |  | Optional: \{\} <br /> |
 
 
 #### MirrorSpec
@@ -2349,6 +2374,7 @@ agents.
 
 
 _Appears in:_
+- [HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)
 - [RunnerSpec](#runnerspec)
 
 | Field | Description | Default | Validation |
@@ -2666,6 +2692,24 @@ _Appears in:_
 | `units` _string array_ | units is not read: use unitsMap. |  | Optional: \{\} <br /> |
 | `unitsMap` _object (keys:string, values:[TeamUnitAccess](#teamunitaccess))_ | unitsMap sets the access to each repository unit, as the web UI's<br />per-unit table does, for example \{"repo.code": "write", "repo.wiki":<br />"read"\}. Units it leaves out get no access. When unset, the team gets<br />its permission on every unit. Units are repo.code, repo.issues,<br />repo.pulls, repo.ext_issues, repo.wiki, repo.ext_wiki, repo.releases,<br />repo.projects, repo.packages and repo.actions. A team with an unknown<br />unit is left unchanged, and TeamsSynced is False with reason<br />UnknownUnit. |  | MaxProperties: 10 <br />Optional: \{\} <br /> |
 | `memberPolicy` _[TeamMemberPolicy](#teammemberpolicy)_ | memberPolicy says how members are managed. Exact makes the team's<br />members match members, removing anyone else. Additive adds the listed<br />members and never removes one, so members added in Gitea or by an<br />identity provider's group sync stay. Ignore leaves membership alone.<br />When unset, it is Ignore for a team that an Auth on the same instance<br />maps a group to (spec.groupTeamMap), since group sync owns that team's<br />members, and Exact otherwise. |  | Enum: [Exact Additive Ignore] <br />Optional: \{\} <br /> |
+| `idpGroup` _[TeamIdpGroup](#teamidpgroup)_ | idpGroup links the team to a group of an identity provider, on a<br />Hagane only: the group's members, as the provider's SCIM sends them,<br />are the team's, so members is left out. Unset, a link someone made<br />is left alone. |  | Optional: \{\} <br /> |
+
+
+#### TeamIdpGroup
+
+
+
+TeamIdpGroup is a group of one of a Hagane's identity providers.
+
+
+
+_Appears in:_
+- [Team](#team)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name is the group's display name, as the provider sends it. |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `provider` _string_ | provider is the identity provider's slug, needed when two providers<br />have a group of the name. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 
 
 #### TeamMemberPolicy
@@ -2757,7 +2801,7 @@ _Appears in:_
 | `fullName` _string_ | fullName is the user's display name. |  | MaxLength: 100 <br />Optional: \{\} <br /> |
 | `sendNotify` _boolean_ | sendNotify emails the user when the account is created. | false | Optional: \{\} <br /> |
 | `sourceId` _integer_ | sourceId is the ID of the login source the user signs in with, when<br />not the forge's own passwords. |  | Minimum: 0 <br />Optional: \{\} <br /> |
-| `loginName` _string_ | loginName is the user's name at the login source. Defaults to<br />metadata.name. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
+| `loginName` _string_ | loginName is the user's name at the login source. Defaults to<br />metadata.name. On a Hagane it is required for a person: the subject<br />the Hagane's SCIM provider puts in its ID tokens (its subjectClaim),<br />which Hagane signs the person in as. Anything else and they can't<br />sign in. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
 | `visibility` _string_ | visibility is not read. |  | Optional: \{\} <br /> |
 | `admin` _boolean_ | admin makes the user a site administrator. |  | Optional: \{\} <br /> |
 | `password` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | password is the Secret key holding the user's password, read when the<br />account is created. If the Secret doesn't exist the operator creates it<br />with a random password. The name defaults to "<user>-password" and the<br />key to "password". |  | Optional: \{\} <br /> |
@@ -2784,6 +2828,7 @@ _Appears in:_
 | `provisioned` _boolean_ | provisioned is true once the user exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessTokenStatus](#accesstokenstatus) array_ | tokens are the access tokens the operator created. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `scimID` _string_ | scimID is the person's id in the Hagane's SCIM service, for a person<br />the operator provisioned there. A person with none was provisioned<br />by someone else, and the operator leaves them alone. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,<br />and False, with a reason, while it waits for its Gitea instance or<br />the last attempt failed. |  | Optional: \{\} <br /> |
 
 

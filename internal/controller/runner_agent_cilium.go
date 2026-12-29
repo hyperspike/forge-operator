@@ -224,12 +224,21 @@ func fqdnSelector(host string) map[string]any {
 // replaces.
 func agentCiliumPolicy(runner *hyperv1.Runner, rules []netv1.NetworkPolicyEgressRule, hosts []forgeHost,
 	clusterDomain string) *unstructured.Unstructured {
+	return sandboxCiliumPolicy(runnerJobsPolicyName(runner), runner.Namespace,
+		map[string]any{runnerNameLabel: runner.Name, runnerJobLabel: labelTrue},
+		runner.Spec.Agent.Egress.FQDNs, rules, hosts, clusterDomain)
+}
+
+// sandboxCiliumPolicy is agentCiliumPolicy for the pods selector selects
+// in ns, which may reach fqdns besides rules and hosts.
+func sandboxCiliumPolicy(name, ns string, selector map[string]any, fqdns []hyperv1.EgressFQDN,
+	rules []netv1.NetworkPolicyEgressRule, hosts []forgeHost, clusterDomain string) *unstructured.Unstructured {
 	tcp := string(corev1.ProtocolTCP)
 	var names []any
 	for depth := 1; depth <= ciliumClusterDepth; depth++ {
 		names = append(names, map[string]any{"matchPattern": strings.Repeat("*.", depth) + clusterDomain})
 	}
-	fqdnRules := make([]any, 0, len(hosts)+len(runner.Spec.Agent.Egress.FQDNs))
+	fqdnRules := make([]any, 0, len(hosts)+len(fqdns))
 	for _, h := range hosts {
 		names = append(names, fqdnSelector(h.host))
 		fqdnRules = append(fqdnRules, map[string]any{
@@ -238,7 +247,7 @@ func agentCiliumPolicy(runner *hyperv1.Runner, rules []netv1.NetworkPolicyEgress
 				map[string]any{"port": strconv.Itoa(int(h.port)), "protocol": tcp}}}},
 		})
 	}
-	for _, f := range runner.Spec.Agent.Egress.FQDNs {
+	for _, f := range fqdns {
 		names = append(names, fqdnSelector(f.Host))
 		ports := f.Ports
 		if len(ports) == 0 {
@@ -269,13 +278,10 @@ func agentCiliumPolicy(runner *hyperv1.Runner, rules []netv1.NetworkPolicyEgress
 	egress = append(egress, peers...)
 	egress = append(egress, fqdnRules...)
 
-	np := newCiliumNetworkPolicy(runnerJobsPolicyName(runner), runner.Namespace)
+	np := newCiliumNetworkPolicy(name, ns)
 	np.Object["spec"] = map[string]any{
-		"endpointSelector": map[string]any{"matchLabels": map[string]any{
-			runnerNameLabel: runner.Name,
-			runnerJobLabel:  labelTrue,
-		}},
-		"egress": egress,
+		"endpointSelector": map[string]any{"matchLabels": selector},
+		"egress":           egress,
 	}
 	return np
 }

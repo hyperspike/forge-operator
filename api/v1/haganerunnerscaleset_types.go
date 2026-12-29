@@ -34,6 +34,7 @@ const (
 )
 
 // HaganeRunnerScaleSetSpec is the desired state of a HaganeRunnerScaleSet.
+// +kubebuilder:validation:XValidation:rule="!has(self.agent) || (has(self.dockerInDocker) && !self.dockerInDocker)",message="agent needs dockerInDocker: false; a sandboxed job can't run a privileged Docker daemon"
 type HaganeRunnerScaleSetSpec struct {
 	// url of the Hagane instance, as both the operator and the runner pods
 	// reach it, such as https://hagane.example.com.
@@ -151,6 +152,17 @@ type HaganeRunnerScaleSetSpec struct {
 	// operator adds its own volumes, environment and the Docker daemon.
 	// +optional
 	Template *corev1.PodTemplateSpec `json:"template,omitempty"`
+
+	// agent runs each runner pod, and so its one job, in a sandbox for AI
+	// agents: a RuntimeClass, a deadline, no Kubernetes credentials, and
+	// egress only to the Hagane, cluster DNS, the model gateway and what
+	// it lists. The egress policy is written before any pod starts; a
+	// sandbox the cluster can't give (a RuntimeClass that doesn't exist, a
+	// host name without Cilium) starts no pods, and Ready says why. Give
+	// the scale set class Agent for Hagane's agent tasks. Needs
+	// dockerInDocker: false.
+	// +optional
+	Agent *RunnerAgent `json:"agent,omitempty"`
 }
 
 // HaganeRunnerScaleSetStatus is the observed state of a HaganeRunnerScaleSet.

@@ -72,7 +72,7 @@ func (r *RepoReconciler) reconcileRepo(ctx context.Context, repo *hyperv1.Repo) 
 	logger := log.FromContext(ctx)
 	deleting := repo.GetDeletionTimestamp() != nil
 
-	hOrg, err := r.repoHaganeOrg(ctx, repo)
+	hOrg, err := haganeOwnerOrg(ctx, r.Client, repo.Spec.User, repo.Spec.Org, repo.Namespace)
 	if err != nil {
 		if errors.Is(err, errUserRepoOnHagane) {
 			// The status is written by Reconcile.

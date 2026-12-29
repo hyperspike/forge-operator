@@ -326,6 +326,28 @@ spec:
                     description:
                       description: description of the team.
                       type: string
+                    idpGroup:
+                      description: |-
+                        idpGroup links the team to a group of an identity provider, on a
+                        Hagane only: the group's members, as the provider's SCIM sends them,
+                        are the team's, so members is left out. Unset, a link someone made
+                        is left alone.
+                      properties:
+                        name:
+                          description: name is the group's display name, as the provider
+                            sends it.
+                          maxLength: 255
+                          minLength: 1
+                          type: string
+                        provider:
+                          description: |-
+                            provider is the identity provider's slug, needed when two providers
+                            have a group of the name.
+                          maxLength: 63
+                          type: string
+                      required:
+                      - name
+                      type: object
                     includeAllRepos:
                       description: |-
                         includeAllRepos gives the team access to every repository in the
@@ -398,6 +420,10 @@ spec:
                       and owner teams get every unit
                     rule: '!has(self.unitsMap) || !has(self.permission) || self.permission
                       in [''none'', ''read'', ''write'']'
+                  - message: 'a team linked to an idpGroup takes the group''s members:
+                      leave members out'
+                    rule: '!has(self.idpGroup) || !has(self.members) || size(self.members)
+                      == 0'
                 type: array
                 x-kubernetes-list-type: atomic
               visibility:

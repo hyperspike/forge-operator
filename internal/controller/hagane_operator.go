@@ -79,63 +79,104 @@ func (r *HaganeReconciler) reconcileOperatorToken(ctx context.Context, h *hyperv
 		r.mark(h, conditionOperatorTokenReady, metav1.ConditionFalse, reasonProgressing, "waiting for the enterprise")
 		return 0, nil
 	}
+	return r.reconcileMintedToken(ctx, h, mintedToken{
+		condition: conditionOperatorTokenReady, secret: haganeOperatorToken(h),
+		component: operatorTokenComponent, container: operatorTokenContainer,
+		keyField: fieldEnterprise, key: slug, prefix: "hgbot_", rotate: operatorTokenRotate,
+		url: haganeAPIURL(h), args: []string{"operator-token", slug, "--out", "/dev/termination-log"},
+		what: "forge-operator's token for the enterprise " + slug,
+	})
+}
+
+// mintedToken is a token a Job of the Hagane's image mints and leaves as
+// its termination message, kept in a Secret with the key it is for and
+// the URL to use it at.
+type mintedToken struct {
+	condition, secret, component, container string
+	// keyField holds key, what the token is for: a new key mints anew.
+	keyField, key string
+	prefix        string
+	// rotate is how long a token is kept before the next is minted; 0 is
+	// for good.
+	rotate time.Duration
+	url    string
+	args   []string
+	what   string
+}
+
+// reconcileMintedToken keeps m's Secret, running m's Job when there is no
+// token for m.key or it is due. It returns when to look again.
+func (r *HaganeReconciler) reconcileMintedToken(ctx context.Context, h *hyperv1.Hagane, m mintedToken) (time.Duration, error) {
 	sec := &corev1.Secret{}
-	err := r.Get(ctx, client.ObjectKey{Name: haganeOperatorToken(h), Namespace: h.Namespace}, sec)
+	err := r.Get(ctx, client.ObjectKey{Name: m.secret, Namespace: h.Namespace}, sec)
 	if client.IgnoreNotFound(err) != nil {
 		return 0, err
 	}
 	now := time.Now()
+	held := err == nil && string(sec.Data[m.keyField]) == m.key && len(sec.Data[fieldToken]) > 0
 	var minted time.Time
-	if err == nil && string(sec.Data[fieldEnterprise]) == slug && len(sec.Data[fieldToken]) > 0 {
+	if held {
 		minted, _ = time.Parse(time.RFC3339, sec.Annotations[operatorTokenMintedAt])
 	}
-	if due := minted.Add(operatorTokenRotate); !minted.IsZero() && now.Before(due) {
-		r.mark(h, conditionOperatorTokenReady, metav1.ConditionTrue, "Minted",
-			"forge-operator's token for the enterprise "+slug+" is in "+haganeOperatorToken(h))
+	ready := m.what + " is in " + m.secret
+	if held && m.rotate == 0 && string(sec.Data[fieldURL]) == m.url {
+		r.mark(h, m.condition, metav1.ConditionTrue, "Minted", ready)
+		return 0, nil
+	}
+	if due := minted.Add(m.rotate); m.rotate > 0 && !minted.IsZero() && now.Before(due) {
+		r.mark(h, m.condition, metav1.ConditionTrue, "Minted", ready)
 		return due.Sub(now), nil
 	}
+	if held && m.rotate == 0 {
+		// Only the URL moved: no new token is needed.
+		sec.Data[fieldURL] = []byte(m.url)
+		if err := r.Update(ctx, sec); err != nil {
+			return 0, err
+		}
+		r.mark(h, m.condition, metav1.ConditionTrue, "Minted", ready)
+		return 0, nil
+	}
 	// One Job a mint: named for the token it replaces.
-	name := haganeOperatorToken(h) + "-" + shortHash([]byte(slug + "/" + sec.Annotations[operatorTokenMintedAt]))[:10]
-	spec := haganeCommandJob(h, haganeImage(h), operatorTokenContainer,
-		"operator-token", slug, "--out", "/dev/termination-log")
-	spec.Template.Labels = haganeSelector(h, operatorTokenComponent)
+	name := m.secret + "-" + shortHash([]byte(m.key + "/" + sec.Annotations[operatorTokenMintedAt]))[:10]
+	spec := haganeCommandJob(h, haganeImage(h), m.container, m.args...)
+	spec.Template.Labels = haganeSelector(h, m.component)
 	spec.Template.Spec.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
-	state, err := r.runJob(ctx, h, name, operatorTokenComponent, spec)
+	state, err := r.runJob(ctx, h, name, m.component, spec)
 	if err != nil {
 		return 0, err
 	}
 	switch state {
 	case jobRunning:
-		r.mark(h, conditionOperatorTokenReady, metav1.ConditionFalse, reasonProgressing, "minting forge-operator's token")
+		r.mark(h, m.condition, metav1.ConditionFalse, reasonProgressing, "minting "+m.what)
 		return 0, nil
 	case jobFailed:
-		msg, err := r.terminationMessage(ctx, h, name, operatorTokenContainer)
+		msg, err := r.terminationMessage(ctx, h, name, m.container)
 		if err != nil {
 			return 0, err
 		}
 		if msg == "" {
 			msg = "the Job failed" + r.jobStuckDetail(ctx, h, name)
 		}
-		r.mark(h, conditionOperatorTokenReady, metav1.ConditionFalse, "Failed",
-			"minting forge-operator's token: "+lastLine(msg)+"; delete the Job "+name+" to run it again")
+		r.mark(h, m.condition, metav1.ConditionFalse, "Failed",
+			"minting "+m.what+": "+lastLine(msg)+"; delete the Job "+name+" to run it again")
 		return 0, nil
 	}
-	tok, err := r.terminationMessage(ctx, h, name, operatorTokenContainer)
+	tok, err := r.terminationMessage(ctx, h, name, m.container)
 	if err != nil {
 		return 0, err
 	}
-	if tok = strings.TrimSpace(tok); !strings.HasPrefix(tok, "hgbot_") {
-		r.mark(h, conditionOperatorTokenReady, metav1.ConditionFalse, "Failed",
+	if tok = strings.TrimSpace(tok); !strings.HasPrefix(tok, m.prefix) {
+		r.mark(h, m.condition, metav1.ConditionFalse, "Failed",
 			"the Job "+name+" printed no token; delete it to run it again")
 		return 0, nil
 	}
-	out := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: haganeOperatorToken(h), Namespace: h.Namespace}}
-	if err := r.upsert(ctx, h, out, operatorTokenComponent, func() error {
+	out := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: m.secret, Namespace: h.Namespace}}
+	if err := r.upsert(ctx, h, out, m.component, func() error {
 		if out.Annotations == nil {
 			out.Annotations = map[string]string{}
 		}
 		out.Annotations[operatorTokenMintedAt] = now.UTC().Format(time.RFC3339)
-		out.Data = map[string][]byte{fieldToken: []byte(tok), fieldEnterprise: []byte(slug), fieldURL: []byte(haganeAPIURL(h))}
+		out.Data = map[string][]byte{fieldToken: []byte(tok), m.keyField: []byte(m.key), fieldURL: []byte(m.url)}
 		return nil
 	}); err != nil {
 		return 0, err
@@ -144,9 +185,8 @@ func (r *HaganeReconciler) reconcileOperatorToken(ctx context.Context, h *hyperv
 	if err := client.IgnoreNotFound(r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
 		return 0, err
 	}
-	r.mark(h, conditionOperatorTokenReady, metav1.ConditionTrue, "Minted",
-		"forge-operator's token for the enterprise "+slug+" is in "+haganeOperatorToken(h))
-	return operatorTokenRotate, nil
+	r.mark(h, m.condition, metav1.ConditionTrue, "Minted", ready)
+	return m.rotate, nil
 }
 
 // terminationMessage is what a Job's container left as its termination

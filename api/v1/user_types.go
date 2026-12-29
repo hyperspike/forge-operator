@@ -64,7 +64,10 @@ type UserSpec struct {
 	SourceId int64 `json:"sourceId,omitempty"`
 
 	// loginName is the user's name at the login source. Defaults to
-	// metadata.name.
+	// metadata.name. On a Hagane it is required for a person: the subject
+	// the Hagane's SCIM provider puts in its ID tokens (its subjectClaim),
+	// which Hagane signs the person in as. Anything else and they can't
+	// sign in.
 	// +kubebuilder:validation:MaxLength=255
 	// +optional
 	LoginName string `json:"loginName,omitempty"`
@@ -127,12 +130,14 @@ type AccessToken struct {
 
 	// scopes of the token, such as write:repository, read:package or all.
 	// A token's scopes can't be edited, so changing them replaces the
-	// token.
+	// token. On a Hagane, Gitea's scopes are mapped to Hagane's
+	// (write:repository is repo:write and pulls:write, ...), and Hagane's
+	// own, such as actions:read, are taken as they are.
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:Pattern=`^(all|(read|write):[a-z_]+)$`
+	// +kubebuilder:validation:items:Pattern=`^(all|[a-z_]+:[a-z_]+)$`
 	// +required
 	Scopes []string `json:"scopes"`
 
@@ -196,6 +201,11 @@ type AccessTokenStatus struct {
 	// +optional
 	ID int64 `json:"id,omitempty"`
 
+	// haganeID is the token's id in a Hagane.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	HaganeID string `json:"haganeID,omitempty"`
+
 	// secretName is the Secret the token was written to.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
@@ -251,6 +261,13 @@ type UserStatus struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	Tokens []AccessTokenStatus `json:"tokens,omitempty"`
+
+	// scimID is the person's id in the Hagane's SCIM service, for a person
+	// the operator provisioned there. A person with none was provisioned
+	// by someone else, and the operator leaves them alone.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	ScimID string `json:"scimID,omitempty"`
 
 	// conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,
 	// and False, with a reason, while it waits for its Gitea instance or

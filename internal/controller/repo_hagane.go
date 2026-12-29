@@ -63,16 +63,16 @@ func repoIgnoredOnHagane(repo *hyperv1.Repo) []string {
 	return out
 }
 
-// repoHaganeOrg is the Hagane org a Repo belongs to, when its owner is an
-// Org on a Hagane.
-func (r *RepoReconciler) repoHaganeOrg(ctx context.Context, repo *hyperv1.Repo) (*hyperv1.Org, error) {
-	if repo.Spec.Org == nil {
-		if repo.Spec.User == nil {
+// haganeOwnerOrg is the Org a repository belongs to, when its owner is an
+// Org on a Hagane; errUserRepoOnHagane when it is a User on one.
+func haganeOwnerOrg(ctx context.Context, c client.Client, user *hyperv1.UserRef, org *hyperv1.OrgRef, ns string) (*hyperv1.Org, error) {
+	if org == nil {
+		if user == nil {
 			return nil, nil
 		}
 		u := &hyperv1.User{}
-		key := types.NamespacedName{Name: repo.Spec.User.Name, Namespace: refNamespace(repo.Spec.User.Namespace, repo.Namespace)}
-		if err := r.Get(ctx, key, u); err != nil {
+		key := types.NamespacedName{Name: user.Name, Namespace: refNamespace(user.Namespace, ns)}
+		if err := c.Get(ctx, key, u); err != nil {
 			return nil, client.IgnoreNotFound(err)
 		}
 		if onHagane(u.Spec.Instance) {
@@ -81,8 +81,8 @@ func (r *RepoReconciler) repoHaganeOrg(ctx context.Context, repo *hyperv1.Repo) 
 		return nil, nil
 	}
 	o := &hyperv1.Org{}
-	key := types.NamespacedName{Name: repo.Spec.Org.Name, Namespace: refNamespace(repo.Spec.Org.Namespace, repo.Namespace)}
-	if err := r.Get(ctx, key, o); err != nil {
+	key := types.NamespacedName{Name: org.Name, Namespace: refNamespace(org.Namespace, ns)}
+	if err := c.Get(ctx, key, o); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	if !onHagane(o.Spec.Instance) {

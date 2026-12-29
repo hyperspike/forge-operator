@@ -316,14 +316,6 @@ func removeTokens(ctx context.Context, h tokenAPI, existing map[string]*g.Access
 	return nil
 }
 
-// clock is the time now, for rotation.
-func (r *userSync) clock() time.Time {
-	if r.Now != nil {
-		return r.Now()
-	}
-	return time.Now()
-}
-
 // wakeAt asks for the User to be synced again at at, for a token to be
 // rotated or a replaced one revoked; zero asks for nothing.
 func (r *userSync) wakeAt(at time.Time) {

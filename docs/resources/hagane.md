@@ -315,11 +315,94 @@ same name. Webhooks are delivered in Gitea's format, so a receiver written
 for Gitea keeps working; Gitea's events are mapped to Hagane's. An Owners
 team isn't made, because on Hagane only a person makes org owners.
 
+A team can take its members from a group of one of the Hagane's identity
+providers instead of listing them:
+
+```yaml
+  teams:
+    - name: Engineering
+      permission: write
+      idpGroup: {name: engineering}
+```
+
+The group must have come in through the provider's SCIM; when two
+providers have a group of that name, set `idpGroup.provider`.
+
 Runner, Auth, OAuthApp, Backup and ForgeAgent resources aren't for a
 Hagane: on one they are Ready False with reason `NotSupported`, which says
 what to use instead (a `HaganeRunnerScaleSet`, `spec.identityProviders`,
-...). Users, a User's repositories and MigrateRepo come in a later
-release.
+...). A Repo or MigrateRepo owned by a User is refused the same way:
+Hagane's repositories belong to orgs.
+
+## Users
+
+A bot User on a Hagane is an enterprise bot, and its `tokens` are Hagane
+tokens, written to Secrets as on Gitea. Gitea's scopes are mapped to
+Hagane's (`write:repository` gives `repo:write` and `pulls:write`), and a
+Hagane scope such as `actions:read` can be given as it is. Hagane tokens
+live 30 days at most, so each is replaced at 20 days, or sooner with
+`rotateAfterHours`; the old one is revoked after `gracePeriodMinutes`.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: ci-bot
+spec:
+  instance: {kind: Hagane, name: hagane}
+  bot: true
+  fullName: CI
+  tokens:
+    - name: ci
+      scopes: [write:repository]
+      repositories: [acme/site]
+```
+
+A person is provisioned through SCIM, as an identity provider would, so
+Orgs and teams can name them before they first sign in. The operator uses
+its own SCIM token for the Hagane's `spec.scimProvider`, or its first
+identity provider, which it mints once that provider is in and keeps in
+`<name>-scim-token` (`ScimTokenReady`). The provider's own token keeps
+working. `loginName` is required: it must be the person's subject at the
+provider, or their sign-in won't find the account.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: ann
+spec:
+  instance: {kind: Hagane, name: hagane}
+  loginName: f3a9c1d2-...   # the subject the IdP sends
+  email: ann@example.com
+  fullName: Ann
+```
+
+Deleting the User deactivates the person; it doesn't erase them. A person
+the identity provider already provisioned is left alone, and the User
+reports `ManagedByIdentityProvider`. A person's `password`, `sshkeys` and
+`tokens` are theirs to set in Hagane, and are ignored.
+
+## Migrating repositories
+
+A MigrateRepo into an Org on a Hagane uses Hagane's imports when it names
+a `service` (github, gitlab, gitea or forgejo) and an `authToken`, which
+bring issues and pull requests too; the operator deletes the import's
+connection once it is finished. Anything else is cloned through a pull
+mirror, which a one-time migration removes after its first sync, and
+`mirror: true` keeps. A failed import reports `MigrationFailed`, and isn't
+retried; delete the MigrateRepo to try again.
+
+## Agent runners
+
+A `HaganeRunnerScaleSet` with `spec.agent` runs each job in a sandbox for
+AI agents, as an agent Runner does on Gitea: the RuntimeClass, a deadline,
+no Kubernetes credentials, and egress only to the Hagane, cluster DNS, the
+model gateway and what `agent.egress` lists. It needs
+`dockerInDocker: false`, and the Hagane at `spec.url` must be its Service
+in the cluster or an address, unless the cluster runs Cilium, which can
+allow host names. The pod's deadline counts the time it waits for a job,
+so idle pods are replaced after `idleTimeoutMinutes`.
 
 ## Upgrading
 

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -224,7 +225,11 @@ func (r *OrgReconciler) syncHaganeTeam(ctx context.Context, conn *haganeConn, or
 			return err
 		}
 	}
-	if t.MemberPolicy == hyperv1.TeamMembersIgnore {
+	if t.IdpGroup != nil {
+		return r.linkHaganeTeam(ctx, conn, org, slug, t, cur.IdpGroup)
+	}
+	if t.MemberPolicy == hyperv1.TeamMembersIgnore || (ok && cur.IdpGroup != nil) {
+		// A linked team's members are its group's.
 		return nil
 	}
 	var members []string
@@ -261,4 +266,38 @@ func (r *OrgReconciler) syncHaganeTeam(ctx context.Context, conn *haganeConn, or
 			http.StatusNotFound))
 	}
 	return errors.Join(errs...)
+}
+
+// linkHaganeTeam links the team to the spec's IdP group, unless it already
+// is.
+func (r *OrgReconciler) linkHaganeTeam(ctx context.Context, conn *haganeConn, org, slug string, t hyperv1.Team,
+	cur *hapi.IdpGroup) error {
+	want := t.IdpGroup
+	if cur != nil && cur.DisplayName == want.Name && (want.Provider == "" || cur.Idp == want.Provider) {
+		return nil
+	}
+	var found []hapi.IdpGroup
+	for cursor := (*string)(nil); ; {
+		resp, err := conn.api.ListOrgIdpGroupsWithResponse(ctx, org, &hapi.ListOrgIdpGroupsParams{Cursor: cursor})
+		if err := haganeErr("listing "+org+"'s IdP groups", resp, err, http.StatusOK); err != nil {
+			return err
+		}
+		for _, g := range resp.JSON200.Items {
+			if g.DisplayName == want.Name && (want.Provider == "" || g.Idp == want.Provider) {
+				found = append(found, g)
+			}
+		}
+		if cursor = resp.JSON200.NextCursor; cursor == nil || *cursor == "" {
+			break
+		}
+	}
+	switch len(found) {
+	case 0:
+		return fmt.Errorf("team %s: no identity provider has sent a group %q yet", t.Name, want.Name)
+	case 1:
+	default:
+		return fmt.Errorf("team %s: more than one identity provider has a group %q; set idpGroup.provider", t.Name, want.Name)
+	}
+	resp, err := conn.api.LinkTeamIdpGroupWithResponse(ctx, org, slug, hapi.LinkIdpGroup{GroupId: found[0].Id})
+	return haganeErr("linking the team "+t.Name+" to "+want.Name, resp, err, http.StatusOK)
 }

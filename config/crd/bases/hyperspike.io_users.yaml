@@ -322,7 +322,10 @@ spec:
               loginName:
                 description: |-
                   loginName is the user's name at the login source. Defaults to
-                  metadata.name.
+                  metadata.name. On a Hagane it is required for a person: the subject
+                  the Hagane's SCIM provider puts in its ID tokens (its subjectClaim),
+                  which Hagane signs the person in as. Anything else and they can't
+                  sign in.
                 maxLength: 255
                 type: string
               password:
@@ -437,10 +440,12 @@ spec:
                       description: |-
                         scopes of the token, such as write:repository, read:package or all.
                         A token's scopes can't be edited, so changing them replaces the
-                        token.
+                        token. On a Hagane, Gitea's scopes are mapped to Hagane's
+                        (write:repository is repo:write and pulls:write, ...), and Hagane's
+                        own, such as actions:read, are taken as they are.
                       items:
                         maxLength: 64
-                        pattern: ^(all|(read|write):[a-z_]+)$
+                        pattern: ^(all|[a-z_]+:[a-z_]+)$
                         type: string
                       maxItems: 32
                       minItems: 1
@@ -616,6 +621,13 @@ spec:
                   It is deprecated in favour of the Ready condition: it is still set,
                   and will be removed in a later release.
                 type: boolean
+              scimID:
+                description: |-
+                  scimID is the person's id in the Hagane's SCIM service, for a person
+                  the operator provisioned there. A person with none was provisioned
+                  by someone else, and the operator leaves them alone.
+                maxLength: 64
+                type: string
               tokens:
                 description: tokens are the access tokens the operator created.
                 items:
@@ -626,6 +638,10 @@ spec:
                         createdAt is when the token in the Secret was created, where the
                         operator knows it.
                       format: date-time
+                      type: string
+                    haganeID:
+                      description: haganeID is the token's id in a Hagane.
+                      maxLength: 36
                       type: string
                     id:
                       description: id of the token in the forge.

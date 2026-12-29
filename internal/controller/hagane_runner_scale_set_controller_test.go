@@ -34,7 +34,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -270,7 +273,7 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 
 	reconciler := func() *HaganeRunnerScaleSetReconciler {
 		return &HaganeRunnerScaleSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
-			Recorder: rec, Now: func() time.Time { return clock }, RotationImage: testOperatorImage}
+			Recorder: rec, Now: func() time.Time { return clock }, RotationImage: testOperatorImage, cilium: new(false)}
 	}
 	newScaleSet := func(mutate func(*hyperspikeiov1.HaganeRunnerScaleSetSpec)) *hyperspikeiov1.HaganeRunnerScaleSet {
 		spec := hyperspikeiov1.HaganeRunnerScaleSetSpec{
@@ -402,6 +405,115 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		// A second poll with the same demand starts no more.
 		reconcileOnce()
 		Expect(pods()).To(HaveLen(3))
+	})
+
+	Describe("with an agent sandbox", func() {
+		const gvisor = "gvisor"
+		sandboxKey := types.NamespacedName{Name: key.Name + "-sandbox", Namespace: DEFAULT}
+		agentSet := func(agent hyperspikeiov1.RunnerAgent) *hyperspikeiov1.HaganeRunnerScaleSet {
+			return newScaleSet(func(s *hyperspikeiov1.HaganeRunnerScaleSetSpec) {
+				s.Agent = &agent
+				s.DockerInDocker = new(false)
+				s.Class = hyperspikeiov1.HaganeRunnerAgent
+				s.Labels = []string{"agent:host"}
+			})
+		}
+		AfterEach(func() {
+			cleanup(ctx, &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: sandboxKey.Name, Namespace: DEFAULT}})
+			_ = k8sClient.Delete(ctx, newCiliumNetworkPolicy(sandboxKey.Name, DEFAULT))
+			cleanup(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: gvisor}})
+		})
+
+		It("refuses a sandbox beside a Docker daemon", func() {
+			s := agentSet(hyperspikeiov1.RunnerAgent{})
+			s.Spec.DockerInDocker = nil
+			Expect(k8sClient.Create(ctx, s)).To(MatchError(ContainSubstring("agent needs dockerInDocker: false")))
+		})
+
+		It("starts no pod until the sandbox is in place, then runs each in it", func() {
+			hg.set(func(h *fakeHagane) { h.queued = 1 })
+			Expect(k8sClient.Create(ctx, agentSet(hyperspikeiov1.RunnerAgent{RuntimeClassName: gvisor,
+				MaxDurationMinutes: 30, Egress: hyperspikeiov1.RunnerAgentEgress{CIDRs: []string{"10.9.0.0/16"}}}))).To(Succeed())
+			reconcileOnce()
+			_, s := reconcileOnce()
+			ready := meta.FindStatusCondition(s.Status.Conditions, conditionReady)
+			Expect(ready.Reason).To(Equal(reasonRuntimeClassNotFound))
+			Expect(pods()).To(BeEmpty())
+
+			Expect(k8sClient.Create(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: gvisor},
+				Handler: "runsc"})).To(Succeed())
+			_, s = reconcileOnce()
+			Expect(meta.IsStatusConditionTrue(s.Status.Conditions, conditionReady)).To(BeTrue(), "%+v", s.Status.Conditions)
+
+			np := &netv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, sandboxKey, np)).To(Succeed())
+			Expect(metav1.IsControlledBy(np, s)).To(BeTrue())
+			Expect(np.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{appNameLabel: haganeRunnerApp,
+				haganeScaleSetLabel: key.Name}))
+			Expect(np.Spec.PolicyTypes).To(Equal([]netv1.PolicyType{netv1.PolicyTypeEgress}))
+			u, _ := url.Parse(hg.URL)
+			port, _ := strconv.Atoi(u.Port())
+			Expect(np.Spec.Egress).To(ConsistOf(dnsEgressRule(),
+				netv1.NetworkPolicyEgressRule{To: []netv1.NetworkPolicyPeer{{IPBlock: &netv1.IPBlock{CIDR: "127.0.0.1/32"}}},
+					Ports: numberedPort(port)},
+				netv1.NetworkPolicyEgressRule{To: []netv1.NetworkPolicyPeer{{IPBlock: &netv1.IPBlock{CIDR: "10.9.0.0/16"}}}}))
+
+			ps := pods()
+			Expect(ps).To(HaveLen(1))
+			p := ps[0].Spec
+			Expect(*p.RuntimeClassName).To(Equal(gvisor))
+			Expect(*p.ActiveDeadlineSeconds).To(Equal(int64((30+5)*60 + 15)))
+			Expect(*p.AutomountServiceAccountToken).To(BeFalse())
+			Expect(*p.EnableServiceLinks).To(BeFalse())
+			Expect(p.InitContainers).To(BeEmpty())
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: key.Name + "-hagane-runner-config", Namespace: DEFAULT}, cm)).To(Succeed())
+			Expect(cm.Data[runnerConfigKey]).To(ContainSubstring("timeout: 29m"))
+
+			By("asking for Cilium for a host name")
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Agent.Egress.FQDNs = []hyperspikeiov1.EgressFQDN{{Host: "proxy.golang.org"}}
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			_, s = reconcileOnce()
+			Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Reason).To(Equal(reasonCiliumRequired))
+
+			By("writing a CiliumNetworkPolicy in its place on Cilium")
+			r := reconciler()
+			r.cilium = new(true)
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			cnp := newCiliumNetworkPolicy(sandboxKey.Name, DEFAULT)
+			Expect(k8sClient.Get(ctx, sandboxKey, cnp)).To(Succeed())
+			Expect(cnp.Object["spec"]).To(HaveKeyWithValue("egress", ContainElement(HaveKeyWithValue("toFQDNs",
+				ConsistOf(fqdnSelector("proxy.golang.org"))))))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, sandboxKey, &netv1.NetworkPolicy{}))).To(BeTrue())
+
+			By("removing it with the agent")
+			Expect(k8sClient.Get(ctx, key, s)).To(Succeed())
+			s.Spec.Agent = nil
+			s.Spec.Class = ""
+			Expect(k8sClient.Update(ctx, s)).To(Succeed())
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, sandboxKey, newCiliumNetworkPolicy(sandboxKey.Name, DEFAULT)))).To(BeTrue())
+		})
+
+		It("recycles an idle pod past idleTimeout, even one minRunners needs", func() {
+			Expect(k8sClient.Create(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: gvisor},
+				Handler: "runsc"})).To(Succeed())
+			set := agentSet(hyperspikeiov1.RunnerAgent{RuntimeClassName: gvisor})
+			set.Spec.MinRunners = new(int32(1))
+			Expect(k8sClient.Create(ctx, set)).To(Succeed())
+			reconcileOnce()
+			reconcileOnce()
+			ps := pods()
+			Expect(ps).To(HaveLen(1))
+			setPhase(ps[0], corev1.PodRunning)
+			hg.set(func(h *fakeHagane) { h.status[runnerID(ps[0])] = hagane.RunnerIdle })
+			clock = clock.Add(6 * time.Minute)
+			reconcileOnce()
+			Expect(pods()).NotTo(ContainElement(HaveField("Name", ps[0].Name)))
+		})
 	})
 
 	It("removes ended pods with their runners, and idle ones the demand doesn't need unless busy", func() {

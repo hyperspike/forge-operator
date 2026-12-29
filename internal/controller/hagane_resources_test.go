@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	hapi "github.com/hyperspike/hagane/client"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -36,6 +37,9 @@ import (
 
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
+
+// secretValueKey is the key of a test Secret's one value.
+const secretValueKey = "value"
 
 var _ = Describe("Resources on a Hagane", func() {
 	ctx := context.Background()
@@ -57,7 +61,7 @@ var _ = Describe("Resources on a Hagane", func() {
 				fieldURL: []byte(srv.URL + "/api/v1")},
 		}
 		c = fake.NewClientBuilder().WithScheme(haganeScheme()).WithObjects(h, token).
-			WithStatusSubresource(&hyperv1.Org{}, &hyperv1.Repo{}, &hyperv1.Runner{}, &hyperv1.OAuthApp{},
+			WithStatusSubresource(&hyperv1.Org{}, &hyperv1.Repo{}, &hyperv1.Runner{}, &hyperv1.OAuthApp{}, &hyperv1.User{}, &hyperv1.MigrateRepo{},
 				&hyperv1.Backup{}).Build()
 	})
 
@@ -90,7 +94,7 @@ var _ = Describe("Resources on a Hagane", func() {
 			Spec: hyperv1.OrgSpec{Instance: onH, FullName: "Acme Corp", Description: "widgets",
 				Teams: []hyperv1.Team{
 					{Name: "Owners", Members: []string{"ann"}},
-					{Name: "Platform Eng", Description: "the platform", Permission: roleAdmin, Members: []string{"bob", "carol"}},
+					{Name: "Platform Eng", Description: "the platform", Permission: roleAdmin, Members: []string{testBob, "carol"}},
 				},
 				Webhooks: []hyperv1.Webhook{{URL: "https://ci.example.com/hook", Events: []string{"push", "pull_request"}}},
 			},
@@ -119,7 +123,7 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(api.teams[testOrgName]).To(HaveLen(1))
 		t := api.teams[testOrgName]["platform-eng"]
 		Expect(t.team.Name).To(Equal("Platform Eng"))
-		Expect(t.members).To(ConsistOf("bob", "carol"))
+		Expect(t.members).To(ConsistOf(testBob, "carol"))
 		Expect(org.Status.Teams).To(ConsistOf("Platform Eng"))
 
 		hooks := *api.orgHooks[testOrgName]
@@ -136,12 +140,12 @@ var _ = Describe("Resources on a Hagane", func() {
 
 		By("following the spec's changes")
 		org.Spec.FullName = "Acme"
-		org.Spec.Teams[1].Members = []string{"bob", "dave"}
+		org.Spec.Teams[1].Members = []string{testBob, "dave"}
 		org.Spec.Webhooks[0].Events = []string{"push", "repository"}
 		Expect(c.Update(ctx, org)).To(Succeed())
 		reconcileOrg(testOrgName)
 		Expect(api.orgs[testOrgName].Name).To(Equal("Acme"))
-		Expect(api.teams[testOrgName]["platform-eng"].members).To(ConsistOf("bob", "dave"))
+		Expect(api.teams[testOrgName]["platform-eng"].members).To(ConsistOf(testBob, "dave"))
 		Expect((*api.orgHooks[testOrgName])[0].Events).To(ConsistOf("push.*", "repository.*"))
 
 		By("deleting a team and a webhook that leave the spec")
@@ -162,6 +166,30 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(api.orgs).NotTo(HaveKey(testOrgName))
 	})
 
+	It("links a team to an identity provider's group", func() {
+		org := sampleOrg()
+		org.Spec.Teams = []hyperv1.Team{{Name: "Eng", IdpGroup: &hyperv1.TeamIdpGroup{Name: "engineering"}}}
+		Expect(c.Create(ctx, org)).To(Succeed())
+		r := &OrgReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(org)})
+		Expect(err).To(MatchError(ContainSubstring(`no identity provider has sent a group "engineering"`)))
+
+		api.idpGroups = []hapi.IdpGroup{{Id: uuid.New(), DisplayName: "engineering", Idp: "keycloak"},
+			{Id: uuid.New(), DisplayName: "engineering", Idp: "okta"}}
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(org)})
+		Expect(err).To(MatchError(ContainSubstring("set idpGroup.provider")))
+
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(org), org)).To(Succeed())
+		org.Spec.Teams[0].IdpGroup.Provider = "okta"
+		Expect(c.Update(ctx, org)).To(Succeed())
+		org = reconcileOrg(testOrgName)
+		Expect(ready(org.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+		Expect(api.teams[testOrgName]["eng"].team.IdpGroup.Id).To(Equal(api.idpGroups[1].Id))
+		api.resetCalls()
+		reconcileOrg(testOrgName)
+		Expect(api.called()).To(BeEmpty())
+	})
+
 	It("refuses a webhook Hagane can't deliver", func() {
 		org := sampleOrg()
 		org.Spec.Webhooks[0].Events = []string{"wiki"}
@@ -175,7 +203,7 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(c.Create(ctx, sampleOrg())).To(Succeed())
 		reconcileOrg(testOrgName)
 		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ci", Namespace: DEFAULT},
-			Data: map[string][]byte{"value": []byte("s3cret")}})).To(Succeed())
+			Data: map[string][]byte{secretValueKey: []byte("s3cret")}})).To(Succeed())
 		repo := &hyperv1.Repo{
 			ObjectMeta: metav1.ObjectMeta{Name: "site", Namespace: DEFAULT},
 			Spec: hyperv1.RepoSpec{
@@ -189,7 +217,7 @@ var _ = Describe("Resources on a Hagane", func() {
 					EnableStatusCheck: true, StatusCheckContexts: []string{"ci/build"}, BlockOnOutdatedBranch: true}},
 				Webhooks: []hyperv1.Webhook{{URL: "https://ci.example.com/repo", Events: []string{"push"}}},
 				Actions: &hyperv1.ActionsSpec{
-					Secrets:   []hyperv1.ActionsSecret{{Name: "TOKEN", SecretKeyRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "ci"}, Key: "value"}}},
+					Secrets:   []hyperv1.ActionsSecret{{Name: "TOKEN", SecretKeyRef: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "ci"}, Key: secretValueKey}}},
 					Variables: []hyperv1.ActionsVariable{{Name: "REGION", Value: "eu"}},
 				},
 			},
@@ -295,6 +323,230 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(b.Status.Message).To(HavePrefix("NotSupported"))
 	})
 
+	reconcileUser := func(r *UserReconciler, name string) (*hyperv1.User, ctrl.Result) {
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: name, Namespace: DEFAULT}})
+		Expect(err).NotTo(HaveOccurred())
+		u := &hyperv1.User{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: DEFAULT}, u); err != nil {
+			return nil, res
+		}
+		return u, res
+	}
+
+	It("makes a bot an enterprise bot, and keeps its tokens", func() {
+		now := time.Now()
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100), Now: func() time.Time { return now }}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: "ci-bot", Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH, Bot: true, FullName: "CI", Email: "ci@example.com",
+				Tokens: []hyperv1.AccessToken{{Name: "ci", Scopes: []string{writeRepository, "actions:read"},
+					Repositories: []string{testOrgName + "/site"}}}}})).To(Succeed())
+		u, res := reconcileUser(r, "ci-bot")
+		cond := ready(u.Status.Conditions)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue), cond.Message)
+		Expect(cond.Message).To(ContainSubstring("no email"))
+		Expect(res.RequeueAfter).To(BeNumerically("~", haganeTokenRotate, time.Minute))
+		Expect(api.bots["ci-bot"].DisplayName).To(Equal("CI"))
+		toks := api.botTokens["ci-bot"]
+		Expect(toks).To(HaveLen(1))
+		Expect(*toks[0].Permissions).To(Equal([]string{"repo:read", "repo:write", "pulls:read", "pulls:write", "actions:read"}))
+		Expect(*toks[0].Repositories).To(Equal([]string{testOrgName + "/site"}))
+		Expect(u.Status.Tokens).To(HaveLen(1))
+		Expect(u.Status.Tokens[0].HaganeID).To(Equal(toks[0].Id.String()))
+		sec := &corev1.Secret{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: "ci-bot-ci-token", Namespace: DEFAULT}, sec)).To(Succeed())
+		Expect(string(sec.Data["token"])).To(Equal("hgbot_" + toks[0].Id.String()))
+		Expect(string(sec.Data["username"])).To(Equal("ci-bot"))
+
+		By("changing nothing the second time")
+		api.resetCalls()
+		reconcileUser(r, "ci-bot")
+		Expect(api.called()).To(BeEmpty())
+
+		By("replacing the token at 20 days, and revoking the old one after an hour")
+		now = now.Add(haganeTokenRotate + time.Minute)
+		api.botTokens["ci-bot"][0].CreatedAt = time.Now()
+		_, res = reconcileUser(r, "ci-bot")
+		toks = api.botTokens["ci-bot"]
+		Expect(toks).To(HaveLen(2))
+		Expect(toks[0].Revoked).To(BeFalse())
+		Expect(res.RequeueAfter).To(BeNumerically("<=", defaultTokenGracePeriod))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+		Expect(string(sec.Data["token"])).To(Equal("hgbot_" + toks[1].Id.String()))
+		now = now.Add(2 * time.Hour)
+		api.botTokens["ci-bot"][1].CreatedAt = now.Add(-2 * time.Hour)
+		reconcileUser(r, "ci-bot")
+		Expect(api.botTokens["ci-bot"][0].Revoked).To(BeTrue())
+		Expect(api.botTokens["ci-bot"][1].Revoked).To(BeFalse())
+
+		By("revoking a token that leaves the spec")
+		u, _ = reconcileUser(r, "ci-bot")
+		u.Spec.Tokens = nil
+		Expect(c.Update(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "ci-bot")
+		Expect(api.botTokens["ci-bot"][1].Revoked).To(BeTrue())
+		Expect(u.Status.Tokens).To(BeEmpty())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).NotTo(Succeed())
+
+		By("deleting the bot with the User")
+		Expect(c.Delete(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "ci-bot")
+		Expect(u).To(BeNil())
+		Expect(api.bots).NotTo(HaveKey("ci-bot"))
+	})
+
+	It("refuses a scope Hagane has nothing like", func() {
+		_, err := haganeScopes([]string{"read:organization"})
+		Expect(err).To(MatchError(ContainSubstring("read:organization")))
+		s, err := haganeScopes([]string{"read:issue", "all"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s).To(BeNil())
+	})
+
+	It("provisions a person through SCIM, and only one it made", func() {
+		h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{{Slug: "keycloak"}}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: "ann", Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH, Email: "ann@example.com", FullName: "Ann"}})).To(Succeed())
+		u, _ := reconcileUser(r, "ann")
+		Expect(ready(u.Status.Conditions).Reason).To(Equal(reasonHaganeNotReady))
+		Expect(ready(u.Status.Conditions).Message).To(ContainSubstring("SCIM token"))
+
+		var srvURL string
+		sec := &corev1.Secret{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: haganeOperatorToken(h), Namespace: DEFAULT}, sec)).To(Succeed())
+		srvURL = strings.TrimSuffix(string(sec.Data[fieldURL]), "/api/v1")
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: haganeScimToken(h), Namespace: DEFAULT},
+			Data: map[string][]byte{fieldToken: []byte("hgscim_test"), fieldProvider: []byte("keycloak"),
+				fieldURL: []byte(srvURL + "/scim/v2")}})).To(Succeed())
+		u, _ = reconcileUser(r, "ann")
+		Expect(ready(u.Status.Conditions).Reason).To(Equal(reasonLoginNameRequired))
+
+		u.Spec.LoginName = "f3a9-ann"
+		Expect(c.Update(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "ann")
+		cond := ready(u.Status.Conditions)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue), cond.Message)
+		Expect(u.Status.ScimID).NotTo(BeEmpty())
+		p := api.scim[u.Status.ScimID]
+		Expect(p.ExternalID).To(Equal("f3a9-ann"))
+		Expect(p.UserName).To(Equal("ann"))
+		Expect(p.Emails).To(Equal([]scimEmail{{Value: "ann@example.com", Primary: true}}))
+		Expect(p.Active).To(BeTrue())
+
+		By("changing nothing the second time, then following the spec")
+		api.resetCalls()
+		u, _ = reconcileUser(r, "ann")
+		Expect(api.called()).To(BeEmpty())
+		u.Spec.FullName = "Ann B."
+		Expect(c.Update(ctx, u)).To(Succeed())
+		reconcileUser(r, "ann")
+		Expect(api.scim[p.ID].DisplayName).To(Equal("Ann B."))
+
+		By("leaving alone a person someone else provisioned")
+		api.scim["idp-1"] = &scimUser{ID: "idp-1", ExternalID: "b77-bob", UserName: testBob, Active: true}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: testBob, Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH, Email: "bob@example.com", LoginName: "b77-bob"}})).To(Succeed())
+		bob, _ := reconcileUser(r, testBob)
+		Expect(ready(bob.Status.Conditions).Reason).To(Equal(reasonManagedByIdentityProvider))
+		Expect(c.Delete(ctx, bob)).To(Succeed())
+		bob, _ = reconcileUser(r, testBob)
+		Expect(bob).To(BeNil())
+		Expect(api.scim["idp-1"].Active).To(BeTrue())
+
+		By("deactivating the person with the User")
+		u, _ = reconcileUser(r, "ann")
+		Expect(c.Delete(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "ann")
+		Expect(u).To(BeNil())
+		Expect(api.scim[p.ID].Active).To(BeFalse())
+	})
+
+	reconcileMigrate := func(name string) *hyperv1.MigrateRepo {
+		r := &MigrateRepoReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: name, Namespace: DEFAULT}})
+		Expect(err).NotTo(HaveOccurred())
+		m := &hyperv1.MigrateRepo{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: DEFAULT}, m); err != nil {
+			return nil
+		}
+		return m
+	}
+
+	It("imports a repository from GitHub, and drops the connection", func() {
+		Expect(c.Create(ctx, sampleOrg())).To(Succeed())
+		reconcileOrg(testOrgName)
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gh", Namespace: DEFAULT},
+			Data: map[string][]byte{secretValueKey: []byte("ghp_x")}})).To(Succeed())
+		Expect(c.Create(ctx, &hyperv1.MigrateRepo{ObjectMeta: metav1.ObjectMeta{Name: "site", Namespace: DEFAULT},
+			Spec: hyperv1.MigrateRepoSpec{Org: &hyperv1.OrgRef{Name: testOrgName}, URL: "https://github.com/octo/site.git",
+				Service: "github", Private: true, Description: "the site",
+				AuthToken: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gh"}, Key: secretValueKey}}})).To(Succeed())
+		m := reconcileMigrate("site")
+		Expect(ready(m.Status.Conditions).Reason).To(Equal("Migrating"))
+		Expect(api.conns).To(HaveLen(1))
+		for _, conn := range api.conns {
+			Expect(*conn.Token).To(Equal("ghp_x"))
+			Expect(*conn.Host).To(Equal("https://github.com"))
+			Expect(*conn.Orgs).To(Equal([]string{testOrgName}))
+		}
+		imp := api.imports[m.Status.Hagane.Import]
+		Expect((*imp.Repos)[0].Source).To(Equal("octo/site"))
+		for range 3 {
+			m = reconcileMigrate("site")
+		}
+		cond := ready(m.Status.Conditions)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue), cond.Message)
+		Expect(imp.State).To(Equal(hapi.ImportStateFinished))
+		Expect(api.conns).To(BeEmpty())
+		Expect(m.Status.Hagane.Done).To(BeTrue())
+		Expect(*api.repos[testOrgName+"/site"].repo.Description).To(Equal("the site"))
+
+		By("deleting the repository with the MigrateRepo")
+		Expect(c.Delete(ctx, m)).To(Succeed())
+		Expect(reconcileMigrate("site")).To(BeNil())
+		Expect(api.repos).NotTo(HaveKey(testOrgName + "/site"))
+	})
+
+	It("says when an import fails", func() {
+		Expect(c.Create(ctx, sampleOrg())).To(Succeed())
+		reconcileOrg(testOrgName)
+		api.importFail = "octo/gone"
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gh", Namespace: DEFAULT},
+			Data: map[string][]byte{secretValueKey: []byte("ghp_x")}})).To(Succeed())
+		Expect(c.Create(ctx, &hyperv1.MigrateRepo{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: DEFAULT},
+			Spec: hyperv1.MigrateRepoSpec{Org: &hyperv1.OrgRef{Name: testOrgName}, URL: "https://github.com/octo/gone",
+				Service:   "github",
+				AuthToken: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gh"}, Key: secretValueKey}}})).To(Succeed())
+		var m *hyperv1.MigrateRepo
+		for range 3 {
+			m = reconcileMigrate("gone")
+		}
+		Expect(ready(m.Status.Conditions).Reason).To(Equal("MigrationFailed"))
+		Expect(ready(m.Status.Conditions).Message).To(ContainSubstring("the source is gone"))
+	})
+
+	It("clones a plain Git source through a pull mirror, or keeps the mirror", func() {
+		Expect(c.Create(ctx, sampleOrg())).To(Succeed())
+		reconcileOrg(testOrgName)
+		Expect(c.Create(ctx, &hyperv1.MigrateRepo{ObjectMeta: metav1.ObjectMeta{Name: "once", Namespace: DEFAULT},
+			Spec: hyperv1.MigrateRepoSpec{Org: &hyperv1.OrgRef{Name: testOrgName}, URL: "https://git.example.com/once.git"}})).To(Succeed())
+		Expect(c.Create(ctx, &hyperv1.MigrateRepo{ObjectMeta: metav1.ObjectMeta{Name: "kept", Namespace: DEFAULT},
+			Spec: hyperv1.MigrateRepoSpec{Org: &hyperv1.OrgRef{Name: testOrgName}, URL: "https://git.example.com/kept.git", Mirror: true}})).To(Succeed())
+		once := reconcileMigrate("once")
+		Expect(ready(once.Status.Conditions).Reason).To(Equal("Migrating"))
+		Expect(api.repos[testOrgName+"/once"].mirrors).To(HaveLen(1))
+		kept := reconcileMigrate("kept")
+		Expect(ready(kept.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+
+		api.syncMirrors(hapi.MirrorOk)
+		once = reconcileMigrate("once")
+		Expect(ready(once.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+		Expect(api.repos[testOrgName+"/once"].mirrors).To(BeEmpty())
+		reconcileMigrate("kept")
+		Expect(api.repos[testOrgName+"/kept"].mirrors).To(HaveLen(1))
+	})
+
 	It("maps names and events", func() {
 		Expect(haganeTeamSlug("Platform Eng!")).To(Equal("platform-eng"))
 		Expect(haganeTeamSlug("  a__b  ")).To(Equal("a-b"))
@@ -331,7 +583,6 @@ var _ = Describe("The operator's token", func() {
 		js := jobs()
 		Expect(js).To(HaveLen(1))
 		job := js[0]
-		Expect(job.Spec.Template.Spec.Containers[0].Args).To(ContainElements("operator-token", "hg", "--out", "/dev/termination-log"))
 		t := batchv1.JobComplete
 		if !ok {
 			t = batchv1.JobFailed
@@ -341,7 +592,7 @@ var _ = Describe("The operator's token", func() {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-x", Namespace: DEFAULT,
 			Labels: map[string]string{batchv1.JobNameLabel: job.Name}}}
 		Expect(c.Create(ctx, pod)).To(Succeed())
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: operatorTokenContainer,
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: job.Spec.Template.Spec.Containers[0].Name,
 			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: msg}}}}
 		Expect(c.Status().Update(ctx, pod)).To(Succeed())
 	}
@@ -384,6 +635,42 @@ var _ = Describe("The operator's token", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
 		Expect(string(sec.Data[fieldToken])).To(Equal("hgbot_second"))
+	})
+
+	It("mints the operator's own SCIM token once the provider is in", func() {
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		Expect(apimeta.FindStatusCondition(h.Status.Conditions, conditionScimTokenReady)).To(BeNil())
+
+		h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{{Slug: "keycloak"}}
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		scim := func() *metav1.Condition {
+			return apimeta.FindStatusCondition(h.Status.Conditions, conditionScimTokenReady)
+		}
+		Expect(scim().Message).To(Equal("waiting for the identity provider keycloak"))
+		Expect(jobs()).To(BeEmpty())
+
+		h.Status.IdentityProviders = []hyperv1.HaganeIdentityProviderStatus{{Slug: "keycloak", Added: "x"}}
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		Expect(jobs()).To(HaveLen(1))
+		Expect(jobs()[0].Spec.Template.Spec.Containers[0].Args).To(ContainElements(
+			"scim-token", "keycloak", "--holder", "forge-operator", "--out", "/dev/termination-log"))
+		finish("hgscim_abc\n", true)
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		Expect(scim().Status).To(Equal(metav1.ConditionTrue), scim().Message)
+		sec := &corev1.Secret{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: "hg-scim-token", Namespace: DEFAULT}, sec)).To(Succeed())
+		Expect(string(sec.Data[fieldToken])).To(Equal("hgscim_abc"))
+		Expect(string(sec.Data[fieldProvider])).To(Equal("keycloak"))
+		Expect(string(sec.Data[fieldURL])).To(Equal("http://hg.default.svc/scim/v2"))
+
+		By("keeping it, with no rotation")
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		Expect(jobs()).To(BeEmpty())
+
+		By("refusing a provider that isn't one of the Hagane's")
+		h.Spec.ScimProvider = "okta"
+		Expect(r.reconcileScimToken(ctx, h)).To(Succeed())
+		Expect(scim().Reason).To(Equal("UnknownProvider"))
 	})
 
 	It("says when the Job printed no token, or failed", func() {
