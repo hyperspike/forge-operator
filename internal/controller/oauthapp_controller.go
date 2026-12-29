@@ -86,6 +86,10 @@ func (r *OAuthAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if onHagane(app.Spec.Instance) {
+		return refusedOnHagane(ctx, r.Client, app, &app.Status.Conditions, oauthAppFinalizer,
+			"An OAuth application for other services", "a service signs in to Hagane through its identity providers")
+	}
 	before := app.DeepCopy()
 	res, err := r.reconcileApp(ctx, app)
 	app.Status.ObservedGeneration = app.Generation

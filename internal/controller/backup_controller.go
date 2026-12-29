@@ -72,6 +72,20 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	if err := r.Get(ctx, req.NamespacedName, backup); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
+	if onHagane(backup.Spec.Instance) {
+		// Hagane's backups are its own (hagane backup); no Job runs.
+		if controllerutil.RemoveFinalizer(backup, backupFinalizer) {
+			if err := r.Update(ctx, backup); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+		if !backup.DeletionTimestamp.IsZero() || backup.Status.Phase == hyperv1.BackupFailed {
+			return reconcile.Result{}, nil
+		}
+		backup.Status.Phase = hyperv1.BackupFailed
+		backup.Status.Message = "NotSupported: a Backup isn't something Hagane takes this way; Hagane's own backups are hagane backup's"
+		return reconcile.Result{}, r.Status().Update(ctx, backup)
+	}
 	if !backup.DeletionTimestamp.IsZero() {
 		return r.finalize(ctx, backup)
 	}

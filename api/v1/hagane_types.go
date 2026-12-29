@@ -146,9 +146,20 @@ type HaganeSpec struct {
 	// enterprise is the install's enterprise, made with `hagane enterprise
 	// create`: the tenancy above orgs, whose people the identity providers
 	// sign in. Needed with identityProviders. Its slug can't change; a
-	// changed name isn't applied to one that exists.
+	// changed name isn't applied to one that exists. Unset, the operator
+	// makes one with the Hagane's name as its slug (status.enterprise), so
+	// Orgs, Repos and Users work on it; set later, it must name that one.
 	// +optional
 	Enterprise *HaganeEnterpriseSpec `json:"enterprise,omitempty"`
+
+	// scimProvider is the identity provider, a slug among
+	// identityProviders, through whose SCIM the operator provisions the
+	// people Users declare. Defaults to the first of identityProviders.
+	// Make it one the IdP doesn't itself push SCIM to: the operator never
+	// adopts a person another SCIM client manages.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	ScimProvider string `json:"scimProvider,omitempty"`
 
 	// identityProviders are spec.enterprise's OIDC identity providers,
 	// added with `hagane idp add`, their client id, name and

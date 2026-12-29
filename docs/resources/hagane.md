@@ -247,7 +247,10 @@ and every hour, so the Secret can be rotated in place.
 
 `spec.enterprise` is the install's enterprise, which a
 `hagane enterprise create` Job makes (one that exists is left as it is).
-Its slug can't change, and it can't be removed. Each of
+Without it, the enterprise is named after the Hagane: its name, lowered
+and cut to 40 characters. Its slug can't change, and it can't be removed:
+a `spec.enterprise` added later must name the same slug, or
+`IdentityProvidersReady` is False with `EnterpriseChanged`. Each of
 `spec.identityProviders` is one of its OIDC providers: an `issuer`, or for
 Entra ID an `entraTenant`, and a `clientID`, with an optional
 `clientSecret` Secret key, `name`, `subjectClaim` and `autoProvision`.
@@ -274,6 +277,49 @@ again if it comes back. `status.identityProviders` records what was
 applied. Hagane keeps a provider's issuer, Entra tenant and subject claim:
 if those change, `IdentityProvidersReady` is False with `ChangedInSpec`,
 and the provider needs adding again under a new slug.
+
+## Orgs and repos
+
+Org and Repo resources can live on a Hagane: give the Org
+`instance: {kind: Hagane, name: <the Hagane>}`, and Repos name the Org as
+they do on Gitea.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Org
+metadata:
+  name: acme
+spec:
+  instance: {kind: Hagane, name: hagane}
+  fullname: Acme
+  teams:
+    - name: Platform
+      permission: write
+      members: [alice, bob]
+  webhooks:
+    - url: https://ci.example.com/hook
+      events: [push, pull_request]
+```
+
+The operator acts as the bot `forge-operator`, an owner of the
+enterprise. A Job runs `hagane operator-token <enterprise>` to make the
+bot and a 30-day token, which the operator keeps in the Secret
+`<name>-operator-token` and mints again every 20 days
+(`OperatorTokenReady`). The bot owns the orgs it makes.
+
+On a Hagane, what Hagane has no place for is ignored, and the Ready
+condition's message lists it: an org's description, website, location and
+visibility, a repo's readme, licence and gitignores, and a branch
+protection's allowlists. A branch protection becomes a ruleset of the
+same name. Webhooks are delivered in Gitea's format, so a receiver written
+for Gitea keeps working; Gitea's events are mapped to Hagane's. An Owners
+team isn't made, because on Hagane only a person makes org owners.
+
+Runner, Auth, OAuthApp, Backup and ForgeAgent resources aren't for a
+Hagane: on one they are Ready False with reason `NotSupported`, which says
+what to use instead (a `HaganeRunnerScaleSet`, `spec.identityProviders`,
+...). Users, a User's repositories and MigrateRepo come in a later
+release.
 
 ## Upgrading
 

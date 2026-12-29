@@ -391,6 +391,11 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 	if err := r.reconcileIdentityProviders(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
+	tokenWake, err := r.reconcileOperatorToken(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	res = soonest(res, ctrl.Result{RequeueAfter: tokenWake})
 	hash, err := r.haganeSecretsHash(ctx, h)
 	if err != nil {
 		return ctrl.Result{}, err

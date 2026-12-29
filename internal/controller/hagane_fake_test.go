@@ -1,0 +1,572 @@
+/*
+Copyright 2026 Dan Molik.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	hapi "github.com/hyperspike/hagane/client"
+)
+
+// fakeHaganeAPI is the part of Hagane's API the Org and Repo reconcilers use,
+// in memory, answering with the status codes of Hagane's OpenAPI document.
+type fakeHaganeAPI struct {
+	token string
+
+	mu       sync.Mutex
+	calls    []string
+	orgs     map[string]*hapi.Organization
+	orgEnt   map[string]string
+	teams    map[string]map[string]*fakeTeam
+	orgHooks map[string]*[]hapi.Webhook
+	repos    map[string]*fakeRepo
+}
+
+type fakeTeam struct {
+	team    hapi.Team
+	members []string
+	repos   map[string]string
+}
+
+type fakeRepo struct {
+	repo     hapi.Repository
+	collabs  map[string]string
+	keys     []hapi.DeployKey
+	labels   []hapi.Label
+	rulesets []hapi.Ruleset
+	mirrors  []hapi.RepoMirror
+	hooks    []hapi.Webhook
+	secrets  map[string]string
+	vars     map[string]string
+}
+
+func newFakeHaganeAPI(token string) *fakeHaganeAPI {
+	return &fakeHaganeAPI{token: token, orgs: map[string]*hapi.Organization{}, orgEnt: map[string]string{},
+		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{}}
+}
+
+// called lists the calls that changed something, as "METHOD path".
+func (f *fakeHaganeAPI) called() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func (f *fakeHaganeAPI) resetCalls() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func problem(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail})
+}
+
+func decode[T any](r *http.Request) T {
+	var v T
+	_ = json.NewDecoder(r.Body).Decode(&v)
+	return v
+}
+
+func page[T any](items []T) map[string]any {
+	if items == nil {
+		items = []T{}
+	}
+	return map[string]any{"items": items, "next_cursor": nil}
+}
+
+func (f *fakeHaganeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+f.token {
+		problem(w, http.StatusUnauthorized, "bad token")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Method != http.MethodGet {
+		f.calls = append(f.calls, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/api/v1"))
+	}
+	mux := http.NewServeMux()
+	f.routes(mux)
+	mux.ServeHTTP(w, r)
+}
+
+//nolint:gocyclo // one handler per route
+func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
+	const p = "/api/v1"
+	mux.HandleFunc("POST "+p+"/enterprises/{e}/orgs", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateOrganization](r)
+		if _, ok := f.orgs[b.Login]; ok {
+			problem(w, http.StatusConflict, "taken")
+			return
+		}
+		o := &hapi.Organization{Id: uuid.New(), Login: b.Login, Name: derefString(b.Name), CreatedAt: time.Now()}
+		f.orgs[b.Login], f.orgEnt[b.Login] = o, r.PathValue("e")
+		f.teams[b.Login] = map[string]*fakeTeam{}
+		writeJSON(w, http.StatusCreated, o)
+	})
+	org := func(w http.ResponseWriter, r *http.Request) *hapi.Organization {
+		o := f.orgs[r.PathValue("org")]
+		if o == nil {
+			problem(w, http.StatusNotFound, "no org")
+		}
+		return o
+	}
+	mux.HandleFunc("GET "+p+"/orgs/{org}", func(w http.ResponseWriter, r *http.Request) {
+		if o := org(w, r); o != nil {
+			writeJSON(w, http.StatusOK, o)
+		}
+	})
+	mux.HandleFunc("PATCH "+p+"/orgs/{org}", func(w http.ResponseWriter, r *http.Request) {
+		if o := org(w, r); o != nil {
+			if b := decode[hapi.UpdateOrganization](r); b.Name != nil {
+				o.Name = *b.Name
+			}
+			writeJSON(w, http.StatusOK, o)
+		}
+	})
+	mux.HandleFunc("DELETE "+p+"/orgs/{org}", func(w http.ResponseWriter, r *http.Request) {
+		if o := org(w, r); o != nil {
+			delete(f.orgs, o.Login)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	mux.HandleFunc("GET "+p+"/orgs/{org}/teams", func(w http.ResponseWriter, r *http.Request) {
+		if org(w, r) == nil {
+			return
+		}
+		var out []hapi.Team
+		for _, t := range f.teams[r.PathValue("org")] {
+			out = append(out, t.team)
+		}
+		writeJSON(w, http.StatusOK, page(out))
+	})
+	mux.HandleFunc("POST "+p+"/orgs/{org}/teams", func(w http.ResponseWriter, r *http.Request) {
+		if org(w, r) == nil {
+			return
+		}
+		b := decode[hapi.CreateTeam](r)
+		t := &fakeTeam{team: hapi.Team{Id: uuid.New(), Name: b.Name, Slug: derefString(b.Slug),
+			Description: derefString(b.Description), Org: r.PathValue("org")}, repos: map[string]string{}}
+		f.teams[r.PathValue("org")][t.team.Slug] = t
+		writeJSON(w, http.StatusCreated, t.team)
+	})
+	team := func(w http.ResponseWriter, r *http.Request) *fakeTeam {
+		t := f.teams[r.PathValue("org")][r.PathValue("team")]
+		if t == nil {
+			problem(w, http.StatusNotFound, "no team")
+		}
+		return t
+	}
+	mux.HandleFunc("PATCH "+p+"/orgs/{org}/teams/{team}", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			b := decode[hapi.UpdateTeam](r)
+			if b.Name != nil {
+				t.team.Name = *b.Name
+			}
+			if b.Description != nil {
+				t.team.Description = *b.Description
+			}
+			writeJSON(w, http.StatusOK, t.team)
+		}
+	})
+	mux.HandleFunc("DELETE "+p+"/orgs/{org}/teams/{team}", func(w http.ResponseWriter, r *http.Request) {
+		if team(w, r) != nil {
+			delete(f.teams[r.PathValue("org")], r.PathValue("team"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+p+"/orgs/{org}/teams/{team}/members", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			out := make([]hapi.TeamMember, 0, len(t.members))
+			for _, m := range t.members {
+				out = append(out, hapi.TeamMember{Login: m, Kind: hapi.TeamMemberKindUser, Role: "member"})
+			}
+			writeJSON(w, http.StatusOK, page(out))
+		}
+	})
+	mux.HandleFunc("PUT "+p+"/orgs/{org}/teams/{team}/members/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			if !slices.Contains(t.members, r.PathValue("login")) {
+				t.members = append(t.members, r.PathValue("login"))
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("DELETE "+p+"/orgs/{org}/teams/{team}/members/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			t.members = slices.DeleteFunc(t.members, func(m string) bool { return m == r.PathValue("login") })
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("PUT "+p+"/orgs/{org}/teams/{team}/repos/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			t.repos[r.PathValue("repo")] = decode[hapi.SetTeamRepository](r).Role
+			writeJSON(w, http.StatusOK, map[string]string{})
+		}
+	})
+	mux.HandleFunc("GET "+p+"/orgs/{org}/teams/{team}/repos", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			out := make([]hapi.TeamRepository, 0, len(t.repos))
+			for repo, role := range t.repos {
+				out = append(out, hapi.TeamRepository{Repository: repo, Role: role})
+			}
+			writeJSON(w, http.StatusOK, page(out))
+		}
+	})
+	mux.HandleFunc("DELETE "+p+"/orgs/{org}/teams/{team}/repos/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		if t := team(w, r); t != nil {
+			delete(t.repos, r.PathValue("repo"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	hooks := func(prefix string, list func(r *http.Request) *[]hapi.Webhook) {
+		mux.HandleFunc("GET "+prefix+"/hooks", func(w http.ResponseWriter, r *http.Request) {
+			if l := list(r); l != nil {
+				writeJSON(w, http.StatusOK, page(*l))
+			} else {
+				problem(w, http.StatusNotFound, "none")
+			}
+		})
+		mux.HandleFunc("POST "+prefix+"/hooks", func(w http.ResponseWriter, r *http.Request) {
+			l := list(r)
+			if l == nil {
+				problem(w, http.StatusNotFound, "none")
+				return
+			}
+			b := decode[hapi.CreateWebhook](r)
+			h := hapi.Webhook{Id: uuid.New(), Url: b.Url, Events: b.Events, Active: b.Active == nil || *b.Active,
+				Format: hapi.WebhookHagane}
+			if b.Format != nil {
+				h.Format = *b.Format
+			}
+			*l = append(*l, h)
+			writeJSON(w, http.StatusCreated, h)
+		})
+		mux.HandleFunc("PATCH "+prefix+"/hooks/{id}", func(w http.ResponseWriter, r *http.Request) {
+			l := list(r)
+			i := slices.IndexFunc(*l, func(h hapi.Webhook) bool { return h.Id.String() == r.PathValue("id") })
+			if i < 0 {
+				problem(w, http.StatusNotFound, "no hook")
+				return
+			}
+			b := decode[hapi.UpdateWebhook](r)
+			h := &(*l)[i]
+			if b.Url != nil {
+				h.Url = *b.Url
+			}
+			if b.Events != nil {
+				h.Events = *b.Events
+			}
+			if b.Active != nil {
+				h.Active = *b.Active
+			}
+			if b.Format != nil {
+				h.Format = *b.Format
+			}
+			writeJSON(w, http.StatusOK, h)
+		})
+		mux.HandleFunc("DELETE "+prefix+"/hooks/{id}", func(w http.ResponseWriter, r *http.Request) {
+			l := list(r)
+			n := len(*l)
+			*l = slices.DeleteFunc(*l, func(h hapi.Webhook) bool { return h.Id.String() == r.PathValue("id") })
+			if len(*l) == n {
+				problem(w, http.StatusNotFound, "no hook")
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
+	hooks(p+"/orgs/{org}", func(r *http.Request) *[]hapi.Webhook {
+		if f.orgs[r.PathValue("org")] == nil {
+			return nil
+		}
+		if f.orgHooks[r.PathValue("org")] == nil {
+			f.orgHooks[r.PathValue("org")] = &[]hapi.Webhook{}
+		}
+		return f.orgHooks[r.PathValue("org")]
+	})
+
+	mux.HandleFunc("POST "+p+"/orgs/{org}/repos", func(w http.ResponseWriter, r *http.Request) {
+		o := org(w, r)
+		if o == nil {
+			return
+		}
+		b := decode[hapi.CreateRepository](r)
+		full := o.Login + "/" + b.Name
+		if f.repos[full] != nil {
+			problem(w, http.StatusConflict, "taken")
+			return
+		}
+		rp := hapi.Repository{Id: uuid.New(), Name: b.Name, FullName: full, Description: b.Description,
+			DefaultBranch: "main", Visibility: hapi.Public, Owner: hapi.OwnerRef{Login: o.Login, Kind: "org"}, Topics: &[]string{}}
+		if b.DefaultBranch != nil {
+			rp.DefaultBranch = *b.DefaultBranch
+		}
+		if b.Visibility != nil {
+			rp.Visibility = *b.Visibility
+		}
+		f.repos[full] = &fakeRepo{repo: rp, collabs: map[string]string{}, secrets: map[string]string{}, vars: map[string]string{}}
+		writeJSON(w, http.StatusCreated, rp)
+	})
+	const rp = p + "/repos/{owner}/{repo}"
+	repo := func(w http.ResponseWriter, r *http.Request) *fakeRepo {
+		x := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
+		if x == nil {
+			problem(w, http.StatusNotFound, "no repo")
+		}
+		return x
+	}
+	mux.HandleFunc("GET "+rp, func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			writeJSON(w, http.StatusOK, x.repo)
+		}
+	})
+	mux.HandleFunc("PATCH "+rp, func(w http.ResponseWriter, r *http.Request) {
+		x := repo(w, r)
+		if x == nil {
+			return
+		}
+		b := decode[hapi.UpdateRepository](r)
+		if b.Description != nil {
+			x.repo.Description = b.Description
+		}
+		if b.Visibility != nil {
+			x.repo.Visibility = *b.Visibility
+		}
+		if b.DefaultBranch != nil {
+			x.repo.DefaultBranch = *b.DefaultBranch
+		}
+		if b.IsTemplate != nil {
+			x.repo.IsTemplate = *b.IsTemplate
+		}
+		if b.Archived != nil {
+			x.repo.Archived = *b.Archived
+		}
+		writeJSON(w, http.StatusOK, x.repo)
+	})
+	mux.HandleFunc("DELETE "+rp, func(w http.ResponseWriter, r *http.Request) {
+		if repo(w, r) != nil {
+			delete(f.repos, r.PathValue("owner")+"/"+r.PathValue("repo"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("PUT "+rp+"/topics", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			t := decode[hapi.Topics](r).Topics
+			x.repo.Topics = &t
+			writeJSON(w, http.StatusOK, hapi.Topics{Topics: t})
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/collaborators", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			out := make([]hapi.Collaborator, 0, len(x.collabs))
+			for l, role := range x.collabs {
+				out = append(out, hapi.Collaborator{Login: l, Role: role, Kind: hapi.CollaboratorKindUser, Active: true})
+			}
+			writeJSON(w, http.StatusOK, page(out))
+		}
+	})
+	mux.HandleFunc("PUT "+rp+"/collaborators/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.collabs[r.PathValue("login")] = decode[hapi.SetCollaborator](r).Role
+			writeJSON(w, http.StatusOK, map[string]string{})
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/collaborators/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			delete(x.collabs, r.PathValue("login"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/deploy-keys", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(x.keys)})
+		}
+	})
+	mux.HandleFunc("POST "+rp+"/deploy-keys", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			b := decode[hapi.AddDeployKey](r)
+			k := hapi.DeployKey{Id: uuid.New(), Title: b.Title, PublicKey: b.Key, Write: b.Write != nil && *b.Write}
+			x.keys = append(x.keys, k)
+			writeJSON(w, http.StatusCreated, k)
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/deploy-keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.keys = slices.DeleteFunc(x.keys, func(k hapi.DeployKey) bool { return k.Id.String() == r.PathValue("id") })
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/labels", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			writeJSON(w, http.StatusOK, page(x.labels))
+		}
+	})
+	mux.HandleFunc("POST "+rp+"/labels", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			b := decode[hapi.CreateLabel](r)
+			l := hapi.Label{Id: uuid.New(), Name: b.Name, Color: b.Color, Description: derefString(b.Description),
+				Exclusive: b.Exclusive != nil && *b.Exclusive}
+			x.labels = append(x.labels, l)
+			writeJSON(w, http.StatusCreated, l)
+		}
+	})
+	mux.HandleFunc("PATCH "+rp+"/labels/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			i := slices.IndexFunc(x.labels, func(l hapi.Label) bool { return l.Id.String() == r.PathValue("id") })
+			b := decode[hapi.UpdateLabel](r)
+			if b.Color != nil {
+				x.labels[i].Color = *b.Color
+			}
+			if b.Description != nil {
+				x.labels[i].Description = *b.Description
+			}
+			writeJSON(w, http.StatusOK, x.labels[i])
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/labels/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.labels = slices.DeleteFunc(x.labels, func(l hapi.Label) bool { return l.Id.String() == r.PathValue("id") })
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/rulesets", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			writeJSON(w, http.StatusOK, page(x.rulesets))
+		}
+	})
+	mux.HandleFunc("POST "+rp+"/rulesets", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			b := decode[hapi.CreateRuleset](r)
+			rs := hapi.Ruleset{Id: uuid.New(), Name: b.Name, Level: hapi.RulesetLevelRepo, Conditions: b.Conditions, Rules: b.Rules,
+				Enforcement: hapi.RulesetEnforcementActive, Target: hapi.RulesetTargetBranch}
+			if b.Enforcement != nil {
+				rs.Enforcement = *b.Enforcement
+			}
+			if b.Target != nil {
+				rs.Target = *b.Target
+			}
+			if b.BypassActors != nil {
+				rs.BypassActors = *b.BypassActors
+			}
+			x.rulesets = append(x.rulesets, rs)
+			writeJSON(w, http.StatusCreated, rs)
+		}
+	})
+	mux.HandleFunc("PATCH "+rp+"/rulesets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			i := slices.IndexFunc(x.rulesets, func(rs hapi.Ruleset) bool { return rs.Id.String() == r.PathValue("id") })
+			if b := decode[hapi.UpdateRuleset](r); b.Rules != nil {
+				x.rulesets[i].Rules = *b.Rules
+			}
+			writeJSON(w, http.StatusOK, x.rulesets[i])
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/rulesets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.rulesets = slices.DeleteFunc(x.rulesets, func(rs hapi.Ruleset) bool { return rs.Id.String() == r.PathValue("id") })
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/mirrors", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(x.mirrors)})
+		}
+	})
+	mux.HandleFunc("POST "+rp+"/mirrors", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			b := decode[hapi.CreateRepoMirror](r)
+			m := hapi.RepoMirror{Id: uuid.New(), Url: b.Url, Direction: hapi.RepoMirrorDirection(b.Direction), Enabled: true}
+			x.mirrors = append(x.mirrors, m)
+			writeJSON(w, http.StatusCreated, m)
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/mirrors/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.mirrors = slices.DeleteFunc(x.mirrors, func(m hapi.RepoMirror) bool { return m.Id.String() == r.PathValue("id") })
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("PUT "+rp+"/actions/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			x.secrets[r.PathValue("name")] = decode[hapi.PutActionsSecret](r).Value
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/actions/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			delete(x.secrets, r.PathValue("name"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("GET "+rp+"/actions/variables", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			out := make([]hapi.ActionsVariable, 0, len(x.vars))
+			for n, v := range x.vars {
+				out = append(out, hapi.ActionsVariable{Name: n, Value: v})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": orNil(out)})
+		}
+	})
+	mux.HandleFunc("PUT "+rp+"/actions/variables/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			_, had := x.vars[r.PathValue("name")]
+			x.vars[r.PathValue("name")] = decode[hapi.PutActionsVariable](r).Value
+			if had {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+		}
+	})
+	mux.HandleFunc("DELETE "+rp+"/actions/variables/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if x := repo(w, r); x != nil {
+			delete(x.vars, r.PathValue("name"))
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	hooks(rp, func(r *http.Request) *[]hapi.Webhook {
+		x := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
+		if x == nil {
+			return nil
+		}
+		return &x.hooks
+	})
+}
+
+func orNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}

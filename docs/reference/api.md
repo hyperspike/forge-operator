@@ -1559,7 +1559,8 @@ _Appears in:_
 | `licence` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | licence is a Secret with Hagane's licence in its key "licence".<br />Hagane installs it at start and checks it hourly. Unset, Hagane runs<br />its trial. |  | Optional: \{\} <br /> |
 | `graph` _[HaganeGraphSpec](#haganegraphspec)_ | graph turns on the code graph: its database, codeboard, on the same<br />Cluster with the vector and graph extensions, its roles and logins,<br />and the builders that make a graph of each pushed branch. Unset,<br />Hagane serves no graphs. |  | Optional: \{\} <br /> |
 | `smtp` _[SMTPSpec](#smtpspec)_ | smtp is the mail server notifications are sent through. Unset,<br />Hagane mails nothing. Hagane always verifies the server's<br />certificate, so smtp.skipVerify is refused, and notifyMail and the<br />like are Gitea's and not used. |  | Optional: \{\} <br /> |
-| `enterprise` _[HaganeEnterpriseSpec](#haganeenterprisespec)_ | enterprise is the install's enterprise, made with `hagane enterprise<br />create`: the tenancy above orgs, whose people the identity providers<br />sign in. Needed with identityProviders. Its slug can't change; a<br />changed name isn't applied to one that exists. |  | Optional: \{\} <br /> |
+| `enterprise` _[HaganeEnterpriseSpec](#haganeenterprisespec)_ | enterprise is the install's enterprise, made with `hagane enterprise<br />create`: the tenancy above orgs, whose people the identity providers<br />sign in. Needed with identityProviders. Its slug can't change; a<br />changed name isn't applied to one that exists. Unset, the operator<br />makes one with the Hagane's name as its slug (status.enterprise), so<br />Orgs, Repos and Users work on it; set later, it must name that one. |  | Optional: \{\} <br /> |
+| `scimProvider` _string_ | scimProvider is the identity provider, a slug among<br />identityProviders, through whose SCIM the operator provisions the<br />people Users declare. Defaults to the first of identityProviders.<br />Make it one the IdP doesn't itself push SCIM to: the operator never<br />adopts a person another SCIM client manages. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 | `identityProviders` _[HaganeIdentityProviderSpec](#haganeidentityproviderspec) array_ | identityProviders are spec.enterprise's OIDC identity providers,<br />added with `hagane idp add`, their client id, name and<br />auto-provisioning changed with `hagane idp set`, and their client<br />secrets set with `hagane idp secret` whenever the Secret changes. One<br />removed from the list is disabled, not deleted. Hagane keeps a<br />provider's issuer and subject claim, so a change to those is<br />reported, for a person to make as a new provider. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `trustCA` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | trustCA is a Secret whose key ca.crt holds PEM certificates Hagane<br />trusts for its outbound HTTPS beside the public roots: identity<br />providers, webhooks, mirrors and importers signed by a private CA.<br />It's mounted on Hagane's pods and Jobs and added through<br />SSL_CERT_DIR, so the image's public CAs stay trusted. Changing it<br />rolls Hagane. |  | Optional: \{\} <br /> |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | env adds environment variables to Hagane's pods, such as<br />HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator<br />sets keeps the operator's value. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
@@ -1721,8 +1722,8 @@ _Appears in:_
 
 
 
-InstanceType refers to a Gitea: a Gitea resource by name, or a forge the
-operator doesn't manage through connection.
+InstanceType refers to a forge: a Gitea or a Hagane resource by name, or
+a Gitea or Forgejo the operator doesn't manage through connection.
 
 
 
@@ -1737,8 +1738,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ | name of the Gitea. Required unless connection is set. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
-| `namespace` _string_ | namespace of the Gitea. Defaults to the referring object's namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `kind` _string_ | kind is the forge's kind: Gitea (the default), a Gitea resource or a<br />connection; or Hagane, a Hagane resource, which the operator reaches<br />as its enterprise's owner bot forge-operator. |  | Enum: [Gitea Hagane] <br />Optional: \{\} <br /> |
+| `name` _string_ | name of the Gitea or Hagane. Required unless connection is set. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `namespace` _string_ | namespace of the Gitea or Hagane. Defaults to the referring object's<br />namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 | `connection` _[GiteaConnection](#giteaconnection)_ | connection reaches a Gitea or Forgejo the operator doesn't deploy,<br />such as one outside the cluster, through its API with an admin<br />token. The operator manages users, orgs, repositories and runners in<br />it as in its own; features that run inside the forge's pod, such as<br />Auth login sources and backups, aren't available. |  | Optional: \{\} <br /> |
 | `labels` _object (keys:string, values:string)_ | labels is not read. |  | Optional: \{\} <br /> |
 
@@ -2991,7 +2993,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `url` _string_ | url of the webhook, as in the spec. |  | MaxLength: 2048 <br />Required: \{\} <br /> |
-| `id` _integer_ | id of the hook in the forge. |  | Required: \{\} <br /> |
+| `id` _integer_ | id of the hook in a Gitea; 0 on a Hagane, whose ids are haganeID. |  | Required: \{\} <br /> |
+| `haganeID` _string_ | haganeID is the hook's id in a Hagane. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
 | `applied` _string_ | applied identifies the spec and secret version last written to the<br />hook. It holds nothing derived from the secret. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
 
 

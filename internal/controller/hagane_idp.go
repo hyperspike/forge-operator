@@ -156,16 +156,32 @@ func (r *HaganeReconciler) idpStep(ctx context.Context, h *hyperv1.Hagane, name 
 // reconcileEnterprise makes spec.enterprise once. It says whether it is
 // there.
 func (r *HaganeReconciler) reconcileEnterprise(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
-	e := h.Spec.Enterprise
-	if e == nil {
-		return false, nil
-	}
-	if h.Status.Enterprise == e.Slug {
+	slug := haganeEnterpriseSlug(h)
+	if h.Status.Enterprise == slug {
 		return true, nil
 	}
-	name := h.Name + "-enterprise-" + shortHash([]byte(e.Slug))[:10]
-	args := []string{"enterprise", "create", e.Slug}
-	if e.Name != "" {
+	if h.Status.Enterprise != "" {
+		// Made before, under another slug: spec.enterprise set later must
+		// name it, since its orgs live there.
+		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionFalse, "EnterpriseChanged",
+			"the install's enterprise is "+h.Status.Enterprise+"; spec.enterprise.slug must be "+h.Status.Enterprise)
+		return false, nil
+	}
+	name := h.Name + "-enterprise-" + shortHash([]byte(slug))[:10]
+	// spec.enterprise set while the default one's Job ran: that one goes.
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs, client.InNamespace(h.Namespace), client.MatchingLabels(haganeSelector(h, idpComponent))); err != nil {
+		return false, err
+	}
+	for i := range jobs.Items {
+		if j := &jobs.Items[i]; strings.HasPrefix(j.Name, h.Name+"-enterprise-") && j.Name != name {
+			if err := client.IgnoreNotFound(r.Delete(ctx, j, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+				return false, err
+			}
+		}
+	}
+	args := []string{"enterprise", "create", slug}
+	if e := h.Spec.Enterprise; e != nil && e.Name != "" {
 		args = append(args, "--name", e.Name)
 	}
 	done, msg, err := r.idpStep(ctx, h, name, haganeIdPJob(h, hyperv1.HaganeIdentityProviderSpec{}, args...))
@@ -173,14 +189,14 @@ func (r *HaganeReconciler) reconcileEnterprise(ctx context.Context, h *hyperv1.H
 	case err != nil:
 		return false, err
 	case done:
-		h.Status.Enterprise = e.Slug
+		h.Status.Enterprise = slug
 		return true, nil
 	case msg != "":
 		r.mark(h, conditionIdentityProvidersReady, metav1.ConditionFalse, "Failed",
-			"making the enterprise "+e.Slug+": "+lastLine(msg)+"; delete the Job "+name+" to run it again")
+			"making the enterprise "+slug+": "+lastLine(msg)+"; delete the Job "+name+" to run it again")
 		return false, nil
 	}
-	r.wait(h, conditionIdentityProvidersReady, reasonProgressing, "making the enterprise "+e.Slug)
+	r.wait(h, conditionIdentityProvidersReady, reasonProgressing, "making the enterprise "+slug)
 	return false, nil
 }
 
@@ -204,10 +220,8 @@ func (r *HaganeReconciler) reconcileIdentityProviders(ctx context.Context, h *hy
 	want := h.Spec.IdentityProviders
 	if len(want) == 0 && len(h.Status.IdentityProviders) == 0 {
 		// An enterprise needs no providers.
-		if h.Spec.Enterprise != nil {
-			if ok, err := r.reconcileEnterprise(ctx, h); err != nil || !ok {
-				return err
-			}
+		if ok, err := r.reconcileEnterprise(ctx, h); err != nil || !ok {
+			return err
 		}
 		meta.RemoveStatusCondition(&h.Status.Conditions, conditionIdentityProvidersReady)
 		return nil
@@ -215,7 +229,7 @@ func (r *HaganeReconciler) reconcileIdentityProviders(ctx context.Context, h *hy
 	if ok, err := r.reconcileEnterprise(ctx, h); err != nil || !ok {
 		return err
 	}
-	enterprise := h.Spec.Enterprise.Slug
+	enterprise := haganeEnterpriseSlug(h)
 	var o idpOutcome
 	for _, p := range want {
 		if err := r.applyIdentityProvider(ctx, h, enterprise, p, &o); err != nil {
