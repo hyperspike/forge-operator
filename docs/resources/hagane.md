@@ -383,6 +383,48 @@ the identity provider already provisioned is left alone, and the User
 reports `ManagedByIdentityProvider`. A person's `password`, `sshkeys` and
 `tokens` are theirs to set in Hagane, and are ignored.
 
+On a Hagane with no identity provider (no `spec.identityProviders`), a
+person is a local account, which signs in to Hagane itself with a
+passkey. The operator invites them, and writes the one-time link to the
+Secret `<user>-invite` (`url`), which the User owns; pass it on to them.
+Hagane mails it as well when it has mail and the User has an `email`.
+`loginName` isn't needed.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: ann
+spec:
+  instance: {kind: Hagane, name: hagane}
+  email: ann@example.com
+  fullName: Ann
+```
+
+```sh
+kubectl get secret ann-invite -o jsonpath='{.data.url}' | base64 -d
+```
+
+Until Ann enrolls, the User is `Ready=False` with reason
+`AwaitingEnrolment`, and `status.localAccount` says when the link
+expires. A link lasts 7 days; the operator makes a new one when it
+expires unused, or when the Secret is deleted. Once she has enrolled,
+the Secret is deleted and the User is `Ready`; the operator never invites
+her again, and a lost passkey is a reset an owner makes in Hagane.
+
+Hagane can refuse: `LocalAccountsOff` or `LocalAccountsOwnersOnly` (the
+enterprise's local-account policy), `LoginTaken` (a bot, org or person of
+that name exists already, which the operator leaves alone), and
+`PasskeyRequired`, when the enterprise's passkey policy is `required`:
+then an invitation needs an owner's passkey, which the operator's token
+can't give, so an owner invites the person in Hagane. The operator tries
+again every 30 minutes.
+
+Deleting the User doesn't remove the local account, since Hagane can't
+yet disable one through its API: an owner disables it in Hagane. A User
+invited this way stays a local account if an identity provider is added
+later.
+
 ## Migrating repositories
 
 A MigrateRepo into an Org on a Hagane uses Hagane's imports when it names

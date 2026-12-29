@@ -53,6 +53,15 @@ type fakeHaganeAPI struct {
 	scim       map[string]*scimUser
 	scimToken  string
 	idpGroups  []hapi.IdpGroup
+
+	// people are the enrolled local accounts; invites, the open
+	// invitations, by login. localPolicy is the enterprise's
+	// local_accounts ("" is on), passkeyRequired its passkey policy.
+	people          map[string]bool
+	invites         map[string]*hapi.LocalInvitation
+	localPolicy     string
+	passkeyRequired bool
+	now             func() time.Time
 }
 
 type fakeTeam struct {
@@ -77,7 +86,8 @@ func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 	return &fakeHaganeAPI{token: token, orgs: map[string]*hapi.Organization{}, orgEnt: map[string]string{},
 		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{},
 		bots: map[string]*hapi.Bot{}, botTokens: map[string][]hapi.WorkloadToken{}, conns: map[string]hapi.CreateImportConnection{},
-		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test"}
+		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test",
+		people: map[string]bool{}, invites: map[string]*hapi.LocalInvitation{}, now: time.Now}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -103,6 +113,21 @@ func problem(w http.ResponseWriter, status int, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail})
+}
+
+// problemCoded is a problem with Hagane's machine-readable code.
+func problemCoded(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "code": code, "detail": detail})
+}
+
+// enrol is the person enrolling with their open invitation.
+func (f *fakeHaganeAPI) enrol(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.invites, login)
+	f.people[login] = true
 }
 
 func decode[T any](r *http.Request) T {
@@ -610,6 +635,36 @@ func orNil[T any](s []T) []T {
 
 func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 	const e = "/api/v1/enterprises/{e}"
+	mux.HandleFunc("GET /api/v1/users/{login}", func(w http.ResponseWriter, r *http.Request) {
+		login := r.PathValue("login")
+		switch {
+		case f.people[login]:
+			writeJSON(w, http.StatusOK, hapi.UserProfile{Login: login, Kind: "user"})
+		case f.bots[login] != nil:
+			writeJSON(w, http.StatusOK, hapi.UserProfile{Login: login, Kind: "bot"})
+		default:
+			problem(w, http.StatusNotFound, "no user")
+		}
+	})
+	mux.HandleFunc("POST "+e+"/local-accounts", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.InviteLocalAccount](r)
+		switch {
+		case f.passkeyRequired:
+			problemCoded(w, http.StatusForbidden, "passkey_required",
+				"The enterprise requires a passkey for this, so it can't be done with a token: do it in the browser.")
+		case f.localPolicy == string(hapi.LocalAccountsOff):
+			problemCoded(w, http.StatusConflict, "local_accounts_off", "Local accounts are off in this enterprise: turn them on first.")
+		case f.localPolicy == string(hapi.LocalAccountsOwners):
+			problemCoded(w, http.StatusConflict, "owners_only", "Local accounts are for the enterprise's owners only.")
+		case f.people[b.Login] || f.bots[b.Login] != nil || f.orgs[b.Login] != nil:
+			problemCoded(w, http.StatusConflict, "taken", "The name "+b.Login+" is taken by a user, bot, agent or org.")
+		default:
+			inv := &hapi.LocalInvitation{Login: b.Login, Url: "https://hg.example.com/login?provider=local#invitation=" + uuid.NewString(),
+				ExpiresAt: f.now().Add(7 * 24 * time.Hour), Mailed: derefString(b.Email) != ""}
+			f.invites[b.Login] = inv
+			writeJSON(w, http.StatusCreated, inv)
+		}
+	})
 	mux.HandleFunc("GET "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
 		if b := f.bots[r.PathValue("login")]; b != nil {
 			writeJSON(w, http.StatusOK, b)

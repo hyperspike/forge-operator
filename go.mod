@@ -267,4 +267,4 @@ require (
 // the rules package from waf/, a module of its own in this repository.
 replace hyperspike.io/forge-operator/waf => ./waf
 
-replace github.com/hyperspike/hagane/client => ../hagane/.claude/worktrees/operator-token/client
+replace github.com/hyperspike/hagane/client => ../hagane/.claude/worktrees/la4-client/client

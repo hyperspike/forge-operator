@@ -72,7 +72,7 @@ that is an owner of `spec.enterprise`**, `forge-operator`.
 | --- | --- | --- |
 | **Org** | Yes | `createOrganization` in the enterprise; `fullname` → its name, the only other field a Hagane org has. `description`, `website`, `location`, non-public `visibility` and `actions` (Hagane has secrets per repo only) are ignored, and the Ready message lists them. `teams` → teams by slug (the name lowered, other runs a hyphen), with their description and members under `memberPolicy`; units are ignored. A team's `idpGroup` (Hagane only) links it to a group an identity provider sent (`linkTeamIdpGroup`), whose members are then the team's; `members` must be left out, and a name two providers share needs `idpGroup.provider`. An `Owners` team isn't made: on Hagane only a person makes owners, with a passkey. `webhooks` → org webhooks in Gitea's format, Gitea's events mapped to Hagane's (`push` → `push.*`, `pull_request*` → `pull_request.*`, ...), matched through `status.webhooks[].haganeID`; a branch filter, a content type other than JSON, or an event Hagane lacks is an error. |
 | **Repo** | Yes, an Org's | `createOrgRepository` (`auto_init`); `description`, `private`, `archived`, `default_branch`, `template`; `topics` → `replaceTopics`, keeping topics people added; `collaborators` → `setCollaborator` (Gitea's permissions are Hagane's roles); `teams` → `setTeamRepository` with the role of the Org team's permission (`owner` → `admin`); `deployKeys`, matched by title; `labels`; `webhooks` as the Org's; `push_mirror` → a push mirror; `actions` → repo secrets and variables. `branchProtections` → one repo ruleset each, named for the rule: deletion always, `non_fast_forward` unless force pushes are on, `pull_request` with the approval count unless pushes are on, `required_status_checks`, `required_signatures`, and the bypass lists as bypass actors; allowlists, the `blockOn...` flags and file patterns have no ruleset rule and are listed in the Ready message. `issue_labels`, `gitignores`, `license`, `readme`, `trust_model`, `settings` and `agents` are ignored, and listed. A User's Repo is `NotSupported`: Hagane's repositories belong to orgs. |
-| **User** | Yes | `bot: true` → an enterprise bot (`createEnterpriseBot`), and `tokens` → its tokens, in Secrets as today. Gitea's scopes map to Hagane's (`write:repository` → `repo:read`, `repo:write`, `pulls:read`, `pulls:write`; `all` → every scope the bot has); one Hagane lacks is an error, and a Hagane scope (`actions:read`) passes as it is. A token lives at most 30 days, so it is replaced at 20 days at the latest, or `rotateAfterHours`, and the old one revoked after `gracePeriodMinutes`. A person (`bot: false`) is provisioned through SCIM (below). `admin`, `password`, `sourceId`, `sshkeys` and a person's `tokens` are ignored (owners are set with `hagane enterprise-owner`; a person's keys and tokens are their own). |
+| **User** | Yes | `bot: true` → an enterprise bot (`createEnterpriseBot`), and `tokens` → its tokens, in Secrets as today. Gitea's scopes map to Hagane's (`write:repository` → `repo:read`, `repo:write`, `pulls:read`, `pulls:write`; `all` → every scope the bot has); one Hagane lacks is an error, and a Hagane scope (`actions:read`) passes as it is. A token lives at most 30 days, so it is replaced at 20 days at the latest, or `rotateAfterHours`, and the old one revoked after `gracePeriodMinutes`. A person (`bot: false`) is provisioned through SCIM (below), or, on a Hagane with no identity provider, invited to a local account (below). `admin`, `password`, `sourceId`, `sshkeys` and a person's `tokens` are ignored (owners are set with `hagane enterprise-owner`; a person's keys and tokens are their own). |
 | **MigrateRepo** | Yes, into an Org | Hagane's org imports from GitHub, GitLab or Gitea/Forgejo when `service` names one and `authToken` is set: an import connection named for the MigrateRepo, `createImport` for the one repository, `startImport` and `finishImport` as its state moves, then the connection is deleted. Without a token, or for plain Git: a pull mirror, which a one-time migration deletes once its first sync is `ok`, and `mirror: true` keeps. A failed import is `MigrationFailed` and isn't retried. Deleting the MigrateRepo cancels an import and deletes the repository. Into a User: `NotSupported`. |
 | **Runner** | No | `HaganeRunnerScaleSet` is Hagane's. A Runner on a Hagane is `NotSupported`, naming it. Its `agent` sandbox moved to the scale set: `spec.agent` (a RuntimeClass, `maxDurationMinutes`, egress to the Hagane, cluster DNS, the model gateway, `cidrs` and, on Cilium, `fqdns`), with `dockerInDocker: false`. The pod's deadline counts its idle wait, so an agent scale set recycles idle pods past `idleTimeout` even when `minRunners` needs them. |
 | **Auth** | No | Login sources are the Hagane's `spec.identityProviders`, and a group sync is a team's `idpGroup`. `NotSupported`, naming them. |
@@ -86,13 +86,13 @@ is removed, so deleting it doesn't wait on a Gitea.
 
 ## People, through SCIM
 
-Hagane's people come from the enterprise's identity providers; there are
-no local accounts. The operator provisions a person as an identity
-provider would, through `/scim/v2/Users`, with that provider's SCIM token:
+With an identity provider, Hagane's people come from it. The operator
+provisions a person as an identity provider would, through
+`/scim/v2/Users`, with that provider's SCIM token:
 
 - The provider is the Hagane's `spec.scimProvider` (a slug among
   `spec.identityProviders`), defaulting to the first of them. Without
-  one, a person reports `Ready=False/NoIdentityProvider`.
+  one, a person is a local account (below).
 - The operator mints its own token with a Job, `hagane scim-token <slug>
   --holder forge-operator`, once the provider is in, and keeps it in
   `<name>-scim-token` (`ScimTokenReady`). A SCIM token has a holder
@@ -113,6 +113,78 @@ provider would, through `/scim/v2/Users`, with that provider's SCIM token:
   account exist first, so Orgs and teams can name them before their first
   sign-in.
 
+## People as local accounts (LA4)
+
+A Hagane with no identity provider (neither `spec.identityProviders` nor
+`spec.scimProvider`) has local accounts (Hagane's
+`docs/design/local-accounts.md`), which sign in to Hagane itself with a
+passkey. A person's User there is one:
+
+- The operator invites them, `inviteLocalAccount` (`{login, name,
+  email}` from the User's name, `fullName` and `email`), and writes the
+  one-time link to the Secret `<user>-invite` (`url`, `login`,
+  `expiresAt`), which the User owns. Hagane mails it too when it has mail
+  and the User has an `email`. `loginName` isn't needed, and is ignored.
+- The User records it in `status.localAccount`: `secretName`,
+  `invitedAt`, `expiresAt`, `mailed`, `invitations` (how many were made)
+  and `enrolledAt`. Until the person enrols it is
+  `Ready=False/AwaitingEnrolment`, looked at every 10 minutes.
+- An invitation lasts 7 days. One that expires unused is made again (a
+  newer invitation replaces the old one in Hagane), and so is one whose
+  Secret is deleted, since its link is then lost.
+- **Enrolment**, until Hagane lists local accounts and their state (LA5),
+  is seen as the login existing (`getUser` answers 200): an invitation
+  makes no account, enrolling does. Then `enrolledAt` is set, the used
+  link's Secret is deleted, and the User is `Ready`. An enrolled account
+  is never invited again, whatever happens after: a lost passkey is a
+  reset (`resetLocalAccount`, two-person), which an owner makes in Hagane.
+  When LA5 brings a state per account, the operator reads it instead.
+- A login that exists before the operator invited it (a bot, a person
+  someone else invited) is `LoginTaken`, and left alone, as SCIM leaves a
+  person it didn't make.
+- Refusals that only Hagane's owners can lift are reasons, tried again
+  every 30 minutes: `LocalAccountsOff` (`local_accounts: off`),
+  `LocalAccountsOwnersOnly` (`owners`), `LoginTaken` (409 `taken`, an org
+  of the name) and `PasskeyRequired` (below).
+- A User the operator invited stays a local account if an identity
+  provider is added to the Hagane later: switching it to SCIM would make a
+  second person of the same login.
+- **Deleting the User** leaves the account: Hagane's API can't yet
+  disable a local account or withdraw an invitation (LA5). The Secret goes
+  with the User, and an event says an owner disables the account in
+  Hagane. An invitation not yet used stays valid until it expires.
+
+### The operator's token and `x-passkey`
+
+`inviteLocalAccount` is `x-passkey: required`, `x-agent: deny` and
+`enterprise.idps.write`. The operator's bot is an enterprise owner, holds
+`enterprise.idps.write`, and isn't an agent, so the permission and
+`x-agent` let it through (`hagane_idp_admin` refuses only agents). The
+passkey gate (`passkeyGate`, `internal/server/passkeys.go`) treats a token
+by the enterprise's passkey policy: while it is `off`, the default, a
+token passes; while it is `required`, a token is refused with 403
+`passkey_required` ("it can't be done with a token: do it in the
+browser"). So the operator invites by default, and can't on an
+enterprise that requires passkeys: the User reports `PasskeyRequired`,
+and an owner invites the person in Hagane, or the policy is turned off.
+
+**Needed in Hagane for `required`** (not built): an exemption for the
+operator's own token, on the operations that may need it. A sketch:
+
+- `hagane operator-token` marks the token it mints (`workload_tokens`
+  gains `operator boolean`, set only by the schema owner's CLI, never
+  through the API), as the install's own root made it.
+- An operation opts in with `x-passkey-operator: allow` (specmeta), and
+  `passkeyGate` passes an operator token on one that does; every other
+  token is refused as today. The audit record says the operator did it.
+- `inviteLocalAccount` opts in: an invitation makes an account that
+  doesn't exist yet, never an owner's (the API never invites owners).
+  `resetLocalAccount` doesn't: a reset takes over an account that
+  exists, and stays two-person, with people.
+- The other way, running `hagane local-account invite --out` as a Job
+  per person (as the schema owner, as `operator-token` is), needs no
+  Hagane change but bypasses every API policy, so it isn't used.
+
 ## Adoption and deletion
 
 As on Gitea: a resource adopts an org, repo or bot of its name that exists,
@@ -128,6 +200,7 @@ policy says to keep it. The enterprise and its owners are never deleted.
 | **R3** | forge-operator | Org, with teams and webhooks. Built. |
 | **R4** | forge-operator | Repo. Built. |
 | **R5** | forge-operator, Hagane | Users: bots and their tokens, people through SCIM (Hagane 00731, holder tokens, `scim-token --holder --out`); MigrateRepo; teams' `idpGroup`; the agent sandbox on `HaganeRunnerScaleSet`. Built. |
+| **LA4** | forge-operator | People as local accounts on a Hagane with no identity provider: invitations, the `<user>-invite` Secret, `status.localAccount`, invited again when expired unused. Built against Hagane's local accounts (LA1, 00810). Waits on LA5 for a per-account state and for disabling on delete, and on Hagane for an operator exemption from `x-passkey: required`. |
 
 ## Decided (Dan, 2026-12-29)
 

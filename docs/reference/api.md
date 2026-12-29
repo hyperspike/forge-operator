@@ -1766,6 +1766,29 @@ _Appears in:_
 | `exclusive` _boolean_ | exclusive makes the label exclusive within its scope: an issue can<br />have one label named scope/*. |  | Optional: \{\} <br /> |
 
 
+#### LocalAccountStatus
+
+
+
+LocalAccountStatus is a person's local account on a Hagane with no
+identity provider: the invitation the operator made, and whether the
+person has enrolled with it.
+
+
+
+_Appears in:_
+- [UserStatus](#userstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `secretName` _string_ | secretName is the Secret, owned by the User, that holds the open<br />invitation's link (url) until the person enrols. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `invitedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | invitedAt is when the open invitation was made. |  | Optional: \{\} <br /> |
+| `expiresAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | expiresAt is when the open invitation expires. An account not<br />enrolled by then is invited again. |  | Optional: \{\} <br /> |
+| `mailed` _boolean_ | mailed is whether Hagane mailed the invitation to the User's email. |  | Optional: \{\} <br /> |
+| `invitations` _integer_ | invitations counts the invitations the operator made for the<br />account, the first and each one made after another expired. |  | Optional: \{\} <br /> |
+| `enrolledAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | enrolledAt is when the operator saw the account enrolled. It never<br />invites an enrolled account again: losing a passkey is a reset,<br />which an enterprise owner makes in Hagane. |  | Optional: \{\} <br /> |
+
+
 #### LocalRef
 
 
@@ -2829,6 +2852,7 @@ _Appears in:_
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessTokenStatus](#accesstokenstatus) array_ | tokens are the access tokens the operator created. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `scimID` _string_ | scimID is the person's id in the Hagane's SCIM service, for a person<br />the operator provisioned there. A person with none was provisioned<br />by someone else, and the operator leaves them alone. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `localAccount` _[LocalAccountStatus](#localaccountstatus)_ | localAccount is the person's local account, on a Hagane with no<br />identity provider. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,<br />and False, with a reason, while it waits for its Gitea instance or<br />the last attempt failed. |  | Optional: \{\} <br /> |
 
 

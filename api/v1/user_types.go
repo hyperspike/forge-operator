@@ -236,6 +236,41 @@ type AccessTokenStatus struct {
 	RotatesAt *metav1.Time `json:"rotatesAt,omitempty"`
 }
 
+// LocalAccountStatus is a person's local account on a Hagane with no
+// identity provider: the invitation the operator made, and whether the
+// person has enrolled with it.
+type LocalAccountStatus struct {
+	// secretName is the Secret, owned by the User, that holds the open
+	// invitation's link (url) until the person enrols.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
+
+	// invitedAt is when the open invitation was made.
+	// +optional
+	InvitedAt *metav1.Time `json:"invitedAt,omitempty"`
+
+	// expiresAt is when the open invitation expires. An account not
+	// enrolled by then is invited again.
+	// +optional
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+
+	// mailed is whether Hagane mailed the invitation to the User's email.
+	// +optional
+	Mailed bool `json:"mailed,omitempty"`
+
+	// invitations counts the invitations the operator made for the
+	// account, the first and each one made after another expired.
+	// +optional
+	Invitations int32 `json:"invitations,omitempty"`
+
+	// enrolledAt is when the operator saw the account enrolled. It never
+	// invites an enrolled account again: losing a passkey is a reset,
+	// which an enterprise owner makes in Hagane.
+	// +optional
+	EnrolledAt *metav1.Time `json:"enrolledAt,omitempty"`
+}
+
 // UserStatus is the observed state of a User.
 type UserStatus struct {
 	// observedGeneration is the metadata.generation the controller last
@@ -268,6 +303,11 @@ type UserStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	ScimID string `json:"scimID,omitempty"`
+
+	// localAccount is the person's local account, on a Hagane with no
+	// identity provider.
+	// +optional
+	LocalAccount *LocalAccountStatus `json:"localAccount,omitempty"`
 
 	// conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,
 	// and False, with a reason, while it waits for its Gitea instance or

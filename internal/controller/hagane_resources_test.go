@@ -462,6 +462,117 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(api.scim[p.ID].Active).To(BeFalse())
 	})
 
+	It("invites a person to a local account on a Hagane with no identity provider", func() {
+		now := time.Now()
+		api.now = func() time.Time { return now }
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100), Now: func() time.Time { return now }}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: "ann", Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH, Email: "ann@example.com", FullName: "Ann", LoginName: "f3a9-ann"}})).To(Succeed())
+		u, res := reconcileUser(r, "ann")
+		cond := ready(u.Status.Conditions)
+		Expect(cond.Reason).To(Equal(reasonAwaitingEnrolment), cond.Message)
+		Expect(cond.Message).To(ContainSubstring("ann-invite"))
+		Expect(res.RequeueAfter).To(Equal(haganeEnrolPoll))
+		Expect(api.called()).To(Equal([]string{"POST /enterprises/hg/local-accounts"}))
+		Expect(api.scim).To(BeEmpty())
+		st := u.Status.LocalAccount
+		Expect(st).NotTo(BeNil())
+		Expect(st.Invitations).To(Equal(int32(1)))
+		Expect(st.Mailed).To(BeTrue())
+		Expect(st.SecretName).To(Equal("ann-invite"))
+		Expect(st.ExpiresAt.Time).To(BeTemporally("~", now.Add(7*24*time.Hour), time.Second))
+		sec := &corev1.Secret{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: "ann-invite", Namespace: DEFAULT}, sec)).To(Succeed())
+		Expect(metav1.IsControlledBy(sec, u)).To(BeTrue())
+		Expect(string(sec.Data[fieldURL])).To(Equal(api.invites["ann"].Url))
+		Expect(string(sec.Data[fieldLogin])).To(Equal("ann"))
+		first := string(sec.Data[fieldURL])
+
+		By("changing nothing while the invitation is open")
+		api.resetCalls()
+		reconcileUser(r, "ann")
+		Expect(api.called()).To(BeEmpty())
+
+		By("inviting again once it expires unused")
+		now = now.Add(7*24*time.Hour + time.Minute)
+		u, _ = reconcileUser(r, "ann")
+		Expect(api.called()).To(Equal([]string{"POST /enterprises/hg/local-accounts"}))
+		Expect(u.Status.LocalAccount.Invitations).To(Equal(int32(2)))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+		Expect(string(sec.Data[fieldURL])).NotTo(Equal(first))
+		Expect(string(sec.Data[fieldURL])).To(Equal(api.invites["ann"].Url))
+
+		By("inviting again when the link's Secret is deleted")
+		Expect(c.Delete(ctx, sec)).To(Succeed())
+		u, _ = reconcileUser(r, "ann")
+		Expect(u.Status.LocalAccount.Invitations).To(Equal(int32(3)))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+
+		By("seeing the person enrolled, and dropping the used link")
+		api.enrol("ann")
+		u, res = reconcileUser(r, "ann")
+		cond = ready(u.Status.Conditions)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue), cond.Message)
+		Expect(cond.Message).To(ContainSubstring("no loginName"))
+		Expect(res.RequeueAfter).To(BeZero())
+		Expect(u.Status.LocalAccount.EnrolledAt).NotTo(BeNil())
+		Expect(u.Status.LocalAccount.SecretName).To(BeEmpty())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).NotTo(Succeed())
+
+		By("never inviting an enrolled account again, even once an IdP is added")
+		h.Spec.IdentityProviders = []hyperv1.HaganeIdentityProviderSpec{{Slug: "dex"}}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		api.resetCalls()
+		now = now.Add(30 * 24 * time.Hour)
+		u, _ = reconcileUser(r, "ann")
+		Expect(api.called()).To(BeEmpty())
+		Expect(ready(u.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+
+		By("leaving the account in Hagane when the User goes")
+		Expect(c.Delete(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "ann")
+		Expect(u).To(BeNil())
+		Expect(api.called()).To(BeEmpty())
+		Expect(api.people).To(HaveKey("ann"))
+	})
+
+	It("says why Hagane refused a local account's invitation", func() {
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100)}
+		api.bots[testBob] = &hapi.Bot{Login: testBob}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: testBob, Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH}})).To(Succeed())
+		u, _ := reconcileUser(r, testBob)
+		Expect(ready(u.Status.Conditions).Reason).To(Equal(reasonLoginTaken))
+		Expect(ready(u.Status.Conditions).Message).To(ContainSubstring("a bot named " + testBob))
+		Expect(api.called()).To(BeEmpty())
+		Expect(u.Status.LocalAccount).To(BeNil())
+
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: "carol", Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH}})).To(Succeed())
+		for _, tc := range []struct {
+			set    func()
+			reason string
+		}{
+			{func() { api.passkeyRequired = true }, reasonPasskeyRequired},
+			{func() { api.passkeyRequired, api.localPolicy = false, string(hapi.LocalAccountsOff) }, reasonLocalAccountsOff},
+			{func() { api.localPolicy = string(hapi.LocalAccountsOwners) }, reasonLocalAccountsOwnersOnly},
+		} {
+			tc.set()
+			u, res := reconcileUser(r, "carol")
+			cond := ready(u.Status.Conditions)
+			Expect(cond.Reason).To(Equal(tc.reason), cond.Message)
+			Expect(res.RequeueAfter).To(Equal(haganeLocalRetry))
+			Expect(u.Status.LocalAccount).To(BeNil())
+		}
+		Expect(c.Get(ctx, client.ObjectKey{Name: "carol-invite", Namespace: DEFAULT}, &corev1.Secret{})).NotTo(Succeed())
+
+		By("inviting once Hagane allows it")
+		api.localPolicy = ""
+		u, _ = reconcileUser(r, "carol")
+		Expect(ready(u.Status.Conditions).Reason).To(Equal(reasonAwaitingEnrolment))
+		Expect(u.Status.LocalAccount.Mailed).To(BeFalse())
+	})
+
 	reconcileMigrate := func(name string) *hyperv1.MigrateRepo {
 		r := &MigrateRepoReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100)}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: name, Namespace: DEFAULT}})

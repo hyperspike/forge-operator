@@ -41,7 +41,8 @@ import (
 // operator's bot, with its tokens in Secrets as on Gitea; a bot's token
 // lives at most 30 days, so each is replaced every 20 at the latest. A
 // person is provisioned through the Hagane's SCIM provider, as
-// loginName, the subject they sign in as.
+// loginName, the subject they sign in as, or, on a Hagane with no
+// identity provider, is invited to a local account.
 
 const (
 	// haganeTokenLife is how long a bot's token is minted for, Hagane's
@@ -138,6 +139,7 @@ func userIgnoredOnHagane(u *hyperv1.User) []string {
 		{"actions", u.Spec.Actions != nil},
 		{"tokens", person && len(u.Spec.Tokens) > 0},
 		{"email", !person && u.Spec.Email != ""},
+		{"loginName", person && u.Status.LocalAccount != nil && u.Spec.LoginName != ""},
 	} {
 		if f.set {
 			out = append(out, f.name)
@@ -406,8 +408,17 @@ func (r *UserReconciler) clock() time.Time {
 	return time.Now()
 }
 
-// reconcileHaganePerson provisions a person through the Hagane's SCIM.
+// reconcileHaganePerson provisions a person through the Hagane's SCIM,
+// or, on a Hagane with no identity provider, invites them to a local
+// account (user_hagane_local.go).
 func (r *UserReconciler) reconcileHaganePerson(ctx context.Context, user *hyperv1.User, deleting bool) (ctrl.Result, error) {
+	local, err := r.haganePersonIsLocal(ctx, user)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if local {
+		return r.reconcileHaganeLocal(ctx, user, deleting)
+	}
 	sc, reason, msg, err := scimFor(ctx, r.Client, user.Spec.Instance, user.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
