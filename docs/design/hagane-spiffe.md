@@ -217,6 +217,24 @@ Tests: Hagane runs its real server, with SVIDs signed by test keys (`internal/se
 - **Token files:** written by the operator's own image instead of spiffe-helper. spiffe-helper's README doesn't say whether X.509 fetching can be turned off, when JWT files are renewed, or which image is published. The operator already links go-spiffe and already runs as the rotation CronJob.
 - **`agent.identity`** is refused on a Gitea `Runner`.
 
+## S6: the trial (minikube, 2026-12-30)
+
+On minikube profile `hagane`, with SPIRE 1.16.1 from the `spiffe/spire` chart 0.31.2 (server, agent, CSI driver, controller manager with class `spire`, OIDC discovery provider with a cert-manager certificate), Hagane main (0.3.2, then 0.3.3 with 00861), and the operator built from this branch:
+
+- **S2:** the operator moved onto its SVID, revoked its token and deleted the Secret. Hagane went from 0.3.2 to 0.3.3 online with the operator on its SVID throughout.
+- **S3:** a scale set with `spiffe: {}` got its bot `scaler-git-linux` (`{org.runners.write}`), its ClusterSPIFFEID, and its registration. Deleting it removed both.
+- **S4:** a bot User with `serviceAccount` was bound to `spiffe://hagane.test/ns/agents/sa/triage`. A pod under that ServiceAccount called Hagane as the bot with its SVID alone.
+- **S5:** an Agent scale set's pod ran the sidecar. The runner read `ANTHROPIC_IDENTITY_TOKEN_FILE` from a read-only directory, with no ServiceAccount token. The SVID's subject was `.../forge-operator/sandbox/git/agents` and its audience `https://api.anthropic.com` only, with a 5-minute life. The same subject for Hagane's audience got 401, and binding a bot under the sandbox prefix was refused by the database.
+
+Found and fixed:
+
+1. **No SVID for the operator.** Its ClusterSPIFFEID selected `app.kubernetes.io/name`, which the pod template doesn't set. It now selects the pod's own labels, read at startup.
+2. **A leaked token.** Deleting the token Secret woke the reconciler before the cache had the SPIFFE status. A mint Job ran, and its token stayed live and unrevoked in the Job pod's termination message. The operator now re-reads the Hagane past the cache before minting, and while on its SVID it collects any mint Job or Secret left.
+3. **A scaler locked out of its own scale set.** Hagane tied a registration to one credential, and each JWT-SVID is a credential of its own. At the first renewal the scaler was "another scaler" until the lease ran out. Hagane 00861: a bot's SVIDs manage what any of them registered.
+4. **429s retried in milliseconds.** The scale set controller returned Hagane's 429 as an error. It now waits as long as `Retry-After` says, with `Ready` reason `RateLimited`.
+
+Not SPIFFE, seen on the way: the trial database had 00580, a number main later renumbered to 00621, so 0.3.2's migrations refused to run until it was dropped. Runners can't reach `https://hagane.test` from inside the cluster without a host alias. Under load, Hagane's readiness probe timed out, and runners exited on `Declare` timeouts.
+
 ## Decided (Dan, 2026-12-30)
 
 1. **The guide recommends the discovery provider's endpoint.** The BundlePublisher ConfigMap is built too.
