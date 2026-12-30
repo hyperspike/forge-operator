@@ -1,6 +1,6 @@
 # SPIFFE on Hagane: identities in place of token Secrets, and agents' sandboxes
 
-Status: proposed 2026-12-30, for Dan's review. Stacked on the Hagane PR (`feat/hagane`).
+Status: decided 2026-12-30 (Dan). Stacked on the Hagane PR (`feat/hagane`).
 
 Roadmap row 3 of Hagane still lists two items: agents' sandboxes, and SPIFFE in place of the bot token's Secret. Half of the first is built. R5 moved the agent sandbox to `HaganeRunnerScaleSet.spec.agent`: a RuntimeClass, a deadline, no Kubernetes token, and an egress policy. Nothing in the sandbox has an identity yet, though. Agents reach model providers with a key held as an Actions secret (Hagane 00600's `agent_secrets`) or by going through agentgateway.
 
@@ -199,9 +199,9 @@ Small, on a Hagane branch `spiffe-operator`, migration claimed 00860–00869:
 
 Tests: envtest with the `ClusterSPIFFEID` CRD vendored from spire-controller-manager. A fake Workload API comes from go-spiffe's `workloadapi` test server, and SVIDs are signed by a test key whose bundle Hagane's fake trusts.
 
-## Open questions
+## Decided (Dan, 2026-12-30)
 
-1. **The bundle source to recommend in the guide:** the discovery provider's endpoint (Hagane refetches on an unknown `kid`, but needs `HAGANE_SPIFFE_PRIVATE_HOSTS`), or the BundlePublisher ConfigMap mirrored by the operator (no network path, but a forced rotation leaves a gap). Both are built either way. Proposed: the endpoint.
-2. **The passkey-service policy change** in §7.4.
-3. **Scaler identity:** one SPIFFE ID and one bot per scale set (proposed), or the operator's own owner bot running every scale set it manages (simpler, but each scale set could then reach every org).
-4. **Dropping a scale set's rotation CronJob** when it uses `spiffe` (proposed), or keeping token rotation available beside it.
+1. **The guide recommends the discovery provider's endpoint.** The BundlePublisher ConfigMap is built too.
+2. **The passkey-service policy change** in §7.4 is approved.
+3. **Each scale set gets its own SPIFFE ID and its own org bot.**
+4. **A scale set with `spiffe` has no token rotation.** `credentialsSecretRef` and `spiffe` are mutually exclusive.
