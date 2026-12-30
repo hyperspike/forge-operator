@@ -109,6 +109,35 @@ The runner pods never see this token.
 If Hagane's certificate isn't publicly trusted, `caSecretRef` names a key
 holding its PEM CA. Both the operator and the runner pods trust it.
 
+## SPIFFE
+
+In place of `credentialsSecretRef`, a scale set can authenticate with a
+JWT-SVID from the operator's own Workload API. Then there is no Secret, no
+rotation and no CronJob:
+
+```yaml
+spec:
+  url: https://hg.forge.svc:8443
+  haganeRef: {name: hg}     # a Hagane with spec.spiffe, in this namespace
+  spiffe: {}
+```
+
+With `haganeRef`, the operator makes the scale set's bot,
+`scaler-<namespace>-<name>`. The bot is an owner of the org, but Hagane
+lets its SVIDs do only what `org:runners` gives (`repo:runners` with
+`repository`). The operator binds the bot to
+`spiffe://<td>/forge-operator/scaleset/<namespace>/<name>`, registers that
+ID for its own pod, and deletes the bot with the scale set. Without a
+`haganeRef`, set `spiffe.id` to an ID your issuer gives the operator's
+pod, and make and bind the bot yourself. `spiffe.audience` defaults to
+the Hagane's audience, or to `url`'s origin.
+
+The operator refuses an ID that isn't the scale set's own: one under
+`/forge-operator/` outside `/forge-operator/scaleset/<namespace>/`, any
+Hagane's operator ID, or an ID its Workload API doesn't give it.
+`status.credential` says `SPIFFE` or `Token`. Moving a scale set from a
+token to `spiffe` deletes its CronJob. Moving it back deletes its bot.
+
 ## How it scales
 
 On each poll, the operator:

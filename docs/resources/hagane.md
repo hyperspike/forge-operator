@@ -485,6 +485,65 @@ Setting the version back calls the upgrade off, and ends a window it
 turned on. An upgrade can only go from the release before it, which the
 check enforces.
 
+## SPIFFE
+
+`spec.spiffe` gives the operator, scale sets, bot Users and agents'
+sandboxes SPIFFE identities in place of token Secrets. The operator doesn't
+install SPIRE. It works with SPIRE run in the cluster with
+spire-controller-manager, where the operator writes the `ClusterSPIFFEID`s,
+or with any other issuer, where it writes nothing:
+
+```yaml
+spec:
+  spiffe:
+    trustDomain: prod.example.com
+    spireControllerManager: {className: spire-system-spire}   # or external: {}
+    bundle:
+      endpoint: https://spire-spiffe-oidc-discovery-provider.spire-server.svc/keys
+      # configMapRef: {name: spire-bundle, namespace: spire-server}
+```
+
+- **The bundle.** Hagane trusts the trust domain with the keys of SPIRE's
+  OIDC discovery provider (`/keys`). It may reach that one host at a
+  private address. A private CA for it is `spec.trustCA`. In place of an
+  endpoint, `configMapRef` names the ConfigMap SPIRE Server's
+  `k8s_configmap` BundlePublisher writes (`format = "jwks"`), which the
+  operator uploads on every change. IDs under
+  `spiffe://<td>/forge-operator/sandbox/` are made unbindable: no bot may
+  be bound there.
+- **The operator.** Deploy it with the `config/spiffe` component, which
+  mounts the Workload API (the `csi.spiffe.io` driver). The operator binds
+  its bot to `spiffe://<td>/forge-operator/hagane/<namespace>/<name>`, or
+  to `spec.spiffe.operatorID` with `external`. Once Hagane takes that
+  SVID, it revokes the bot's tokens and deletes `<name>-operator-token`.
+  If the SVID stops working, the operator mints a token again.
+  `SPIFFEReady` and `status.spiffe` report what it did.
+- **Bot Users.** `spec.spiffe.serviceAccount` binds the bot to
+  `spiffe://<td>/ns/<namespace>/sa/<name>`, a ServiceAccount in the User's
+  namespace, and registers it. `spec.spiffe.id` names an external
+  issuer's ID instead. `scopes` narrow what its SVIDs may do. Its pods send
+  the SVID as their bearer token, or as git's password over HTTPS.
+- **Scale sets** take `spiffe` in place of `credentialsSecretRef`: see
+  [Runners for Hagane](hagane-runner-scale-set.md#spiffe).
+- **Agents' sandboxes.** `agent.identity` registers a scale set's pods as
+  `spiffe://<td>/forge-operator/sandbox/<namespace>/<name>`, mounts the
+  Workload API read-only, and keeps `tokenFiles` fresh for providers that
+  read a token from a file:
+
+```yaml
+  agent:
+    identity:
+      tokenFiles:
+      - audience: https://api.anthropic.com
+        path: /var/run/secrets/anthropic.com/token
+        env: ANTHROPIC_IDENTITY_TOKEN_FILE
+```
+
+  A sidecar of the operator's image writes them and rewrites each one
+  halfway through its life. Hagane never lets a bot be bound to a
+  sandbox's ID, so code in the sandbox gets nothing from Hagane with its
+  SVID, whatever audience it asks for.
+
 ## Not yet
 
 Git over SSH from outside the cluster comes in a later release of the
