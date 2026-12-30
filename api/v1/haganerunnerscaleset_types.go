@@ -35,6 +35,8 @@ const (
 
 // HaganeRunnerScaleSetSpec is the desired state of a HaganeRunnerScaleSet.
 // +kubebuilder:validation:XValidation:rule="!has(self.agent) || (has(self.dockerInDocker) && !self.dockerInDocker)",message="agent needs dockerInDocker: false; a sandboxed job can't run a privileged Docker daemon"
+// +kubebuilder:validation:XValidation:rule="has(self.credentialsSecretRef) != has(self.spiffe)",message="exactly one of credentialsSecretRef and spiffe"
+// +kubebuilder:validation:XValidation:rule="!has(self.spiffe) || has(self.haganeRef) || has(self.spiffe.id)",message="spiffe needs haganeRef, or spiffe.id for a Hagane this operator doesn't run"
 type HaganeRunnerScaleSetSpec struct {
 	// url of the Hagane instance, as both the operator and the runner pods
 	// reach it, such as https://hagane.example.com.
@@ -55,8 +57,25 @@ type HaganeRunnerScaleSetSpec struct {
 	// the Secret must be one the operator may update, not one a GitOps tool
 	// or an external secret store keeps resetting. The runner pods never
 	// see it.
-	// +required
-	CredentialsSecretRef corev1.SecretKeySelector `json:"credentialsSecretRef"`
+	// Exactly one of credentialsSecretRef and spiffe.
+	// +optional
+	CredentialsSecretRef *corev1.SecretKeySelector `json:"credentialsSecretRef,omitempty"`
+
+	// spiffe authenticates the scale set to Hagane with a JWT-SVID, from
+	// the operator's own Workload API, in place of a token: there is then
+	// no Secret, no rotation and no CronJob. With haganeRef, the operator
+	// makes the scale set's bot (scaler-<namespace>-<name>, an owner of the
+	// org whose SVIDs hold only org:runners, or repo:runners), and in
+	// spireControllerManager mode registers its ID for the operator's pod.
+	// Without one, the bot, its binding and the registration are yours.
+	// +optional
+	Spiffe *HaganeScaleSetSpiffe `json:"spiffe,omitempty"`
+
+	// haganeRef names a Hagane in the scale set's namespace that this
+	// operator runs: spiffe then takes its trust domain, mode and
+	// audience from it.
+	// +optional
+	HaganeRef *corev1.LocalObjectReference `json:"haganeRef,omitempty"`
 
 	// caSecretRef is the key of a Secret, in the scale set's namespace,
 	// holding the PEM CA certificates that signed Hagane's certificate,
@@ -165,6 +184,23 @@ type HaganeRunnerScaleSetSpec struct {
 	Agent *RunnerAgent `json:"agent,omitempty"`
 }
 
+// HaganeScaleSetSpiffe is how a scale set gets its SVID.
+type HaganeScaleSetSpiffe struct {
+	// id is the scale set's SPIFFE ID. Defaults, with haganeRef, to
+	// spiffe://<trust domain>/forge-operator/scaleset/<namespace>/<name>.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^spiffe://[a-z0-9._-]+/.+`
+	// +optional
+	ID string `json:"id,omitempty"`
+
+	// audience the SVID is for: Hagane's HAGANE_SPIFFE_AUDIENCE.
+	// Defaults to the haganeRef's, or else url's scheme and host.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Audience string `json:"audience,omitempty"`
+}
+
 // HaganeRunnerScaleSetStatus is the observed state of a HaganeRunnerScaleSet.
 type HaganeRunnerScaleSetStatus struct {
 	// observedGeneration is the generation the status was computed for.
@@ -215,6 +251,25 @@ type HaganeRunnerScaleSetStatus struct {
 	// credentialRotatedAt is when the operator last rotated the token.
 	// +optional
 	CredentialRotatedAt *metav1.Time `json:"credentialRotatedAt,omitempty"`
+
+	// credential is what the scale set authenticates to Hagane with:
+	// Token, or SPIFFE.
+	// +optional
+	Credential HaganeCredential `json:"credential,omitempty"`
+
+	// spiffeID is the SPIFFE ID it authenticates as, with spiffe.
+	// +optional
+	SpiffeID string `json:"spiffeID,omitempty"`
+
+	// scalerBot is the bot the operator made for it, with spiffe and
+	// haganeRef.
+	// +optional
+	ScalerBot string `json:"scalerBot,omitempty"`
+
+	// scalerBotHagane is the Hagane, in the scale set's namespace, that
+	// holds scalerBot: haganeRef may be gone by the time it is removed.
+	// +optional
+	ScalerBotHagane string `json:"scalerBotHagane,omitempty"`
 
 	// activeRunners is the number of the scale set's runner pods running a
 	// job.

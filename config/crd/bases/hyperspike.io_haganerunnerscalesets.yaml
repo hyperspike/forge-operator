@@ -251,6 +251,7 @@ spec:
                   the Secret must be one the operator may update, not one a GitOps tool
                   or an external secret store keeps resetting. The runner pods never
                   see it.
+                  Exactly one of credentialsSecretRef and spiffe.
                 properties:
                   key:
                     description: The key of the secret to select from.  Must be a
@@ -279,6 +280,23 @@ spec:
                   template must give the runner a Docker host, or its labels must run
                   jobs on the runner's own host (name:host). Defaults to true.
                 type: boolean
+              haganeRef:
+                description: |-
+                  haganeRef names a Hagane in the scale set's namespace that this
+                  operator runs: spiffe then takes its trust domain, mode and
+                  audience from it.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               idleTimeoutMinutes:
                 description: |-
                   idleTimeoutMinutes is how long a runner pod may wait without a job
@@ -353,6 +371,31 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              spiffe:
+                description: |-
+                  spiffe authenticates the scale set to Hagane with a JWT-SVID, from
+                  the operator's own Workload API, in place of a token: there is then
+                  no Secret, no rotation and no CronJob. With haganeRef, the operator
+                  makes the scale set's bot (scaler-<namespace>-<name>, an owner of the
+                  org whose SVIDs hold only org:runners, or repo:runners), and in
+                  spireControllerManager mode registers its ID for the operator's pod.
+                  Without one, the bot, its binding and the registration are yours.
+                properties:
+                  audience:
+                    description: |-
+                      audience the SVID is for: Hagane's HAGANE_SPIFFE_AUDIENCE.
+                      Defaults to the haganeRef's, or else url's scheme and host.
+                    maxLength: 2048
+                    minLength: 1
+                    type: string
+                  id:
+                    description: |-
+                      id is the scale set's SPIFFE ID. Defaults, with haganeRef, to
+                      spiffe://<trust domain>/forge-operator/scaleset/<namespace>/<name>.
+                    maxLength: 2048
+                    pattern: ^spiffe://[a-z0-9._-]+/.+
+                    type: string
+                type: object
               template:
                 description: |-
                   template is the runner pods' template: node selectors, tolerations,
@@ -9175,7 +9218,6 @@ spec:
                 pattern: ^https?://
                 type: string
             required:
-            - credentialsSecretRef
             - labels
             - org
             - url
@@ -9184,6 +9226,11 @@ spec:
             - message: 'agent needs dockerInDocker: false; a sandboxed job can''t
                 run a privileged Docker daemon'
               rule: '!has(self.agent) || (has(self.dockerInDocker) && !self.dockerInDocker)'
+            - message: exactly one of credentialsSecretRef and spiffe
+              rule: has(self.credentialsSecretRef) != has(self.spiffe)
+            - message: spiffe needs haganeRef, or spiffe.id for a Hagane this operator
+                doesn't run
+              rule: '!has(self.spiffe) || has(self.haganeRef) || has(self.spiffe.id)'
           status:
             description: status is the observed state of the HaganeRunnerScaleSet.
             properties:
@@ -9271,6 +9318,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              credential:
+                description: |-
+                  credential is what the scale set authenticates to Hagane with:
+                  Token, or SPIFFE.
+                enum:
+                - Token
+                - SPIFFE
+                type: string
               credentialExpiresAt:
                 description: |-
                   credentialExpiresAt is when the token in credentialsSecretRef
@@ -9324,6 +9379,19 @@ spec:
                 type: integer
               scaleSetName:
                 description: scaleSetName is the name it is registered with.
+                type: string
+              scalerBot:
+                description: |-
+                  scalerBot is the bot the operator made for it, with spiffe and
+                  haganeRef.
+                type: string
+              scalerBotHagane:
+                description: |-
+                  scalerBotHagane is the Hagane, in the scale set's namespace, that
+                  holds scalerBot: haganeRef may be gone by the time it is removed.
+                type: string
+              spiffeID:
+                description: spiffeID is the SPIFFE ID it authenticates as, with spiffe.
                 type: string
             type: object
         required:

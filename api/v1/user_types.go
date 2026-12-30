@@ -25,6 +25,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.tokens) || size(self.tokens) == 0 || !has(self.sourceId) || self.sourceId == 0",message="tokens need the forge's own password, which a user with a sourceId doesn't sign in with"
 // +kubebuilder:validation:XValidation:rule="!has(self.bot) || !self.bot || ((!has(self.password) || ((!has(self.password.name) || size(self.password.name) == 0) && size(self.password.key) == 0)) && (!has(self.sourceId) || self.sourceId == 0) && (!has(self.loginName) || size(self.loginName) == 0) && (!has(self.admin) || !self.admin))",message="a bot has no password, login source or admin rights"
 // +kubebuilder:validation:XValidation:rule="(has(self.bot) && self.bot) == (has(oldSelf.bot) && oldSelf.bot)",message="bot can't be changed on an existing User"
+// +kubebuilder:validation:XValidation:rule="!has(self.spiffe) || (has(self.bot) && self.bot)",message="spiffe is for a bot"
 type UserSpec struct {
 	// bot makes an account for a program, such as an agent, rather than a
 	// person. Nobody can sign in to it: the operator gives it a random
@@ -111,10 +112,73 @@ type UserSpec struct {
 	// +optional
 	Tokens []AccessToken `json:"tokens,omitempty"`
 
+	// spiffe binds a bot on a Hagane to a SPIFFE ID, so workloads holding
+	// that ID's JWT-SVID act as the bot with no token: they send the SVID
+	// as their bearer token, or as git's password over HTTPS. tokens may
+	// stay, for clients that can't fetch an SVID.
+	// +optional
+	Spiffe *UserSpiffe `json:"spiffe,omitempty"`
+
 	// instance is the Gitea to create the user in.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="has(self.connection) || has(self.name)",message="set name or connection"
 	Instance InstanceType `json:"instance"`
+}
+
+// UserSpiffe is the SPIFFE ID a bot is bound to.
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) || has(self.id)",message="set serviceAccount or id"
+type UserSpiffe struct {
+	// serviceAccount registers its pods with spire-controller-manager, on
+	// a Hagane in spireControllerManager mode, as
+	// spiffe://<trust domain>/ns/<namespace>/sa/<name> unless id is set.
+	// Its pods mount the Workload API (the csi.spiffe.io driver) themselves.
+	// +optional
+	ServiceAccount *UserSpiffeServiceAccount `json:"serviceAccount,omitempty"`
+
+	// id is the SPIFFE ID, for an issuer the operator doesn't register
+	// with, or in place of serviceAccount's. IDs under /forge-operator/
+	// are the operator's own and its sandboxes', and are refused.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^spiffe://[a-z0-9._-]+/.+`
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^spiffe://[^/]+/forge-operator(/|$)')",message="IDs under /forge-operator/ are the operator's own"
+	// +optional
+	ID string `json:"id,omitempty"`
+
+	// scopes are Hagane's OAuth scopes the bot's SVIDs are narrowed to, as
+	// a token's are, such as repo:read. Without them its SVIDs do all the
+	// bot's roles give.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=30
+	// +kubebuilder:validation:items:MaxLength=50
+	// +kubebuilder:validation:items:Pattern=`^[a-z_]+:[a-z_]+$`
+	// +optional
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+// UserSpiffeServiceAccount is a ServiceAccount whose pods are a bot.
+type UserSpiffeServiceAccount struct {
+	// namespace of the ServiceAccount; defaults to the User's.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// name of the ServiceAccount.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+}
+
+// UserSpiffeStatus is the SPIFFE ID a bot is bound to.
+type UserSpiffeStatus struct {
+	// id the bot is bound to.
+	// +optional
+	ID string `json:"id,omitempty"`
+
+	// scopes its SVIDs are narrowed to.
+	// +listType=atomic
+	// +optional
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // AccessToken is a forge access token for a user, written to a Secret.
@@ -308,6 +372,10 @@ type UserStatus struct {
 	// identity provider.
 	// +optional
 	LocalAccount *LocalAccountStatus `json:"localAccount,omitempty"`
+
+	// spiffe is the SPIFFE ID the bot is bound to, on a Hagane.
+	// +optional
+	Spiffe *UserSpiffeStatus `json:"spiffe,omitempty"`
 
 	// conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,
 	// and False, with a reason, while it waits for its Gitea instance or

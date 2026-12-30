@@ -181,6 +181,9 @@ func (r *UserReconciler) reconcileHaganeBot(ctx context.Context, user *hyperv1.U
 	}
 	login := user.Name
 	if deleting {
+		if err := deleteClusterSPIFFEIDs(ctx, r.Client, user, r.spireServed(), spiffeRoleUser); err != nil {
+			return ctrl.Result{}, err
+		}
 		if controllerutil.ContainsFinalizer(user, userFinalizer) && user.Status.Provisioned {
 			resp, err := conn.api.DeleteEnterpriseBotWithResponse(ctx, conn.enterprise, login)
 			if err := haganeErr("deleting the bot "+login, resp, err, http.StatusNoContent, http.StatusNotFound); err != nil {
@@ -215,6 +218,12 @@ func (r *UserReconciler) reconcileHaganeBot(ctx context.Context, user *hyperv1.U
 		}
 	}
 	user.Status.Provisioned = true
+	if reason, msg, err := r.syncHaganeBotSpiffe(ctx, conn, user); err != nil || reason != "" {
+		if reason != "" {
+			r.userNotReady(user, reason, msg)
+		}
+		return ctrl.Result{RequeueAfter: spiffeRecheck}, err
+	}
 
 	wake, err := r.syncHaganeTokens(ctx, conn, user)
 	if err != nil {

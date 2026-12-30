@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -332,6 +333,59 @@ var _ = Describe("Resources on a Hagane", func() {
 		}
 		return u, res
 	}
+
+	It("binds a bot to its ServiceAccount's SPIFFE ID, and unbinds it", func() {
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(h), h)).To(Succeed())
+		h.Spec.Spiffe = &hyperv1.HaganeSpiffeSpec{TrustDomain: "prod.example.com",
+			SpireControllerManager: &hyperv1.HaganeSpireControllerManager{ClassName: "spire"},
+			Bundle:                 hyperv1.HaganeSpiffeBundle{Endpoint: "https://oidc.example.com/keys"}}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		served := true
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100), SpireServed: &served}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: "triage", Namespace: DEFAULT},
+			Spec: hyperv1.UserSpec{Instance: onH, Bot: true, Spiffe: &hyperv1.UserSpiffe{
+				ServiceAccount: &hyperv1.UserSpiffeServiceAccount{Name: "triage-bot"}, Scopes: []string{"issues:write"}}}})).To(Succeed())
+		u, _ := reconcileUser(r, "triage")
+		Expect(ready(u.Status.Conditions).Status).To(Equal(metav1.ConditionTrue), ready(u.Status.Conditions).Message)
+		id := "spiffe://prod.example.com/ns/" + DEFAULT + "/sa/triage-bot"
+		Expect(*api.bots["triage"].SpiffeId).To(Equal(id))
+		Expect(api.botSpiffeScopes["triage"]).To(ConsistOf("issues:write"))
+		Expect(u.Status.Spiffe.ID).To(Equal(id))
+
+		entries := func() []unstructured.Unstructured {
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(clusterSPIFFEIDGVK.GroupVersion().WithKind("ClusterSPIFFEIDList"))
+			Expect(c.List(ctx, list, client.MatchingLabels{labelSpiffeFor: spiffeRoleUser})).To(Succeed())
+			return list.Items
+		}
+		Expect(entries()).To(HaveLen(1))
+		spec := entries()[0].Object["spec"].(map[string]any)
+		Expect(spec["spiffeIDTemplate"]).To(Equal(id))
+		Expect(spec["workloadSelectorTemplates"]).To(ConsistOf("k8s:ns:"+DEFAULT, "k8s:sa:triage-bot"))
+		Expect(spec["className"]).To(Equal("spire"))
+
+		By("changing nothing the second time")
+		api.resetCalls()
+		reconcileUser(r, "triage")
+		Expect(api.called()).NotTo(ContainElement(HavePrefix("PATCH")))
+
+		By("refusing an ID another bot has")
+		taken := "spiffe://prod.example.com/ci"
+		api.bots["ci-other"] = &hapi.Bot{Login: "ci-other", SpiffeId: &taken}
+		u.Spec.Spiffe = &hyperv1.UserSpiffe{ID: taken}
+		Expect(c.Update(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "triage")
+		Expect(ready(u.Status.Conditions).Reason).To(Equal(reasonSPIFFEIDTaken))
+		Expect(entries()).To(BeEmpty(), "an id alone registers nothing")
+
+		By("unbinding it when spiffe goes")
+		u.Spec.Spiffe = nil
+		Expect(c.Update(ctx, u)).To(Succeed())
+		u, _ = reconcileUser(r, "triage")
+		Expect(ready(u.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+		Expect(api.bots["triage"].SpiffeId).To(BeNil())
+		Expect(u.Status.Spiffe).To(BeNil())
+	})
 
 	It("makes a bot an enterprise bot, and keeps its tokens", func() {
 		now := time.Now()

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -73,7 +74,13 @@ type fakeHaganeAPI struct {
 	// audience an SVID must have. An SVID is "svid:<id>|<audience>"
 	// (fakeSVIDs), and acts as the bot bound to id.
 	trustDomains map[string]map[string]any
-	svidAudience string
+	// orgBots are org bots, by org/login, as the bodies that made or last
+	// changed them; orgRoles the org roles setOrgMember gave, by org/login.
+	orgBots  map[string]map[string]any
+	orgRoles map[string]string
+	// botSpiffeScopes are the spiffe_scopes enterprise bots were given.
+	botSpiffeScopes map[string][]string
+	svidAudience    string
 	// svidRefused refuses every SVID.
 	svidRefused bool
 }
@@ -108,7 +115,8 @@ func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 		bots: map[string]*hapi.Bot{}, botTokens: map[string][]hapi.WorkloadToken{}, conns: map[string]hapi.CreateImportConnection{},
 		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test",
 		people: map[string]bool{}, disabled: map[string]bool{}, invites: map[string]*fakeInvite{}, now: time.Now,
-		trustDomains: map[string]map[string]any{}}
+		trustDomains: map[string]map[string]any{}, orgBots: map[string]map[string]any{}, orgRoles: map[string]string{},
+		botSpiffeScopes: map[string][]string{}}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -682,6 +690,7 @@ func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 		}
 	})
 	f.enterpriseRoutes(mux)
+	f.orgBotRoutes(mux)
 	hooks(rp, func(r *http.Request) *[]hapi.Webhook {
 		x := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		if x == nil {
@@ -797,7 +806,21 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 			problem(w, http.StatusNotFound, "no bot")
 			return
 		}
-		u := decode[hapi.UpdateBot](r)
+		raw, _ := io.ReadAll(r.Body)
+		var u hapi.UpdateBot
+		_ = json.Unmarshal(raw, &u)
+		var scopes struct {
+			Scopes *[]string `json:"spiffe_scopes"`
+		}
+		_ = json.Unmarshal(raw, &scopes)
+		if u.SpiffeId != nil && *u.SpiffeId != "" {
+			for login, o := range f.bots {
+				if login != r.PathValue("login") && o.SpiffeId != nil && *o.SpiffeId == *u.SpiffeId {
+					problemCoded(w, http.StatusConflict, "spiffe_id_taken", "Another bot is bound to that SPIFFE ID.")
+					return
+				}
+			}
+		}
 		if u.DisplayName != nil {
 			b.DisplayName = *u.DisplayName
 		}
@@ -808,6 +831,9 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 				id := *u.SpiffeId
 				b.SpiffeId = &id
 			}
+		}
+		if scopes.Scopes != nil {
+			f.botSpiffeScopes[r.PathValue("login")] = *scopes.Scopes
 		}
 		writeJSON(w, http.StatusOK, b)
 	})
@@ -998,5 +1024,68 @@ func (f *fakeHaganeAPI) trustDomainRoutes(mux *http.ServeMux, e string) {
 	mux.HandleFunc("DELETE "+e+"/trust-domains/{td}", func(w http.ResponseWriter, r *http.Request) {
 		delete(f.trustDomains, r.PathValue("td"))
 		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// orgBotRoutes are an org's bots, and giving one an org role.
+func (f *fakeHaganeAPI) orgBotRoutes(mux *http.ServeMux) {
+	const o = "/api/v1/orgs/{org}"
+	key := func(r *http.Request) string { return r.PathValue("org") + "/" + r.PathValue("login") }
+	bot := func(b map[string]any) map[string]any {
+		out := map[string]any{fieldLogin: b[fieldLogin], "display_name": b["display_name"], "description": b["description"],
+			"spiffe_id": b["spiffe_id"], "created_at": time.Now()}
+		if sc, ok := b["spiffe_scopes"].([]any); ok && len(sc) > 0 {
+			perms := make([]string, 0, len(sc))
+			for _, s := range sc {
+				perms = append(perms, strings.ReplaceAll(s.(string), ":", ".")+".write")
+			}
+			out["spiffe_permissions"] = perms
+		}
+		return out
+	}
+	mux.HandleFunc("GET "+o+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		b := f.orgBots[key(r)]
+		if b == nil {
+			problem(w, http.StatusNotFound, "no bot")
+			return
+		}
+		writeJSON(w, http.StatusOK, bot(b))
+	})
+	mux.HandleFunc("POST "+o+"/bots", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[map[string]any](r)
+		k := r.PathValue("org") + "/" + b[fieldLogin].(string)
+		if f.orgBots[k] != nil {
+			problem(w, http.StatusConflict, "taken")
+			return
+		}
+		f.orgBots[k] = b
+		writeJSON(w, http.StatusCreated, bot(b))
+	})
+	mux.HandleFunc("PATCH "+o+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		b := f.orgBots[key(r)]
+		if b == nil {
+			problem(w, http.StatusNotFound, "no bot")
+			return
+		}
+		maps.Copy(b, decode[map[string]any](r))
+		writeJSON(w, http.StatusOK, bot(b))
+	})
+	mux.HandleFunc("DELETE "+o+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
+		if f.orgBots[key(r)] == nil {
+			problem(w, http.StatusNotFound, "no bot")
+			return
+		}
+		delete(f.orgBots, key(r))
+		delete(f.orgRoles, key(r))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("PUT "+o+"/members/{login}", func(w http.ResponseWriter, r *http.Request) {
+		m := decode[hapi.SetOrgMember](r)
+		role := "member"
+		if m.Role != nil {
+			role = *m.Role
+		}
+		f.orgRoles[key(r)] = role
+		writeJSON(w, http.StatusOK, map[string]any{fieldLogin: r.PathValue(fieldLogin), "role": role})
 	})
 }

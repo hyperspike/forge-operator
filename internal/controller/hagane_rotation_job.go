@@ -74,7 +74,7 @@ func haganeRotationSchedule(s *hyperv1.HaganeRunnerScaleSet) string {
 // RBAC, all owned by the scale set. Without the operator's image it makes
 // none, and the controller alone rotates.
 func (r *HaganeRunnerScaleSetReconciler) upsertHaganeRotationJob(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) error {
-	if r.RotationImage == "" {
+	if r.RotationImage == "" || s.Spec.CredentialsSecretRef == nil {
 		return nil
 	}
 	name := haganeRotationName(s)
@@ -124,7 +124,7 @@ func (r *HaganeRunnerScaleSetReconciler) upsertHaganeRotationJob(ctx context.Con
 }
 
 func haganeRotationJobSpec(s *hyperv1.HaganeRunnerScaleSet, image, sa string, labels map[string]string) batchv1.JobSpec {
-	ref := s.Spec.CredentialsSecretRef
+	ref := *s.Spec.CredentialsSecretRef
 	args := []string{RotateHaganeTokenCommand, "--namespace=" + s.Namespace, "--secret=" + ref.Name, "--key=" + ref.Key,
 		"--url=" + s.Spec.URL, "--org=" + s.Spec.Org}
 	if s.Spec.Repository != "" {

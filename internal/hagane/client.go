@@ -41,7 +41,10 @@ import (
 type Client struct {
 	base  string
 	token string
-	http  *http.Client
+	// auth, when set, gives the bearer for each request in place of
+	// token, such as a JWT-SVID, which lives minutes.
+	auth func(context.Context) (string, error)
+	http *http.Client
 }
 
 // New is a client of the Hagane at baseURL, authenticating with token. ca,
@@ -60,6 +63,17 @@ func New(baseURL, token string, ca []byte) (*Client, error) {
 	}
 	return &Client{base: strings.TrimSuffix(baseURL, "/") + "/api/v1", token: token,
 		http: &http.Client{Transport: tr, Timeout: 30 * time.Second}}, nil
+}
+
+// NewWithAuth is a client of the Hagane at baseURL that authenticates
+// with the bearer auth gives for each request, such as a JWT-SVID.
+func NewWithAuth(baseURL string, auth func(context.Context) (string, error), ca []byte) (*Client, error) {
+	c, err := New(baseURL, "", ca)
+	if err != nil {
+		return nil, err
+	}
+	c.auth = auth
+	return c, nil
 }
 
 // Scope is where runners belong: an org, or one of its repositories.
@@ -116,7 +130,13 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, wan
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	bearer := c.token
+	if c.auth != nil {
+		if bearer, err = c.auth(ctx); err != nil {
+			return err
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -405,5 +425,6 @@ func (c *Client) RevokePreviousToken(ctx context.Context, s Scope) error {
 func (c *Client) WithToken(token string) *Client {
 	cp := *c
 	cp.token = token
+	cp.auth = nil
 	return &cp
 }

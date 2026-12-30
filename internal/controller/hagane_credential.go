@@ -152,7 +152,7 @@ func (st haganeTokenState) renewAt() time.Time {
 // it is retried every haganeRotationRetry.
 func (r *HaganeRunnerScaleSetReconciler) rotateHaganeCredential(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet,
 	hc *hagane.Client) *hagane.Client {
-	ref := s.Spec.CredentialsSecretRef
+	ref := *s.Spec.CredentialsSecretRef
 	key := types.NamespacedName{Namespace: s.Namespace, Name: ref.Name}
 	lock := haganeRotationLock(key)
 	lock.Lock()

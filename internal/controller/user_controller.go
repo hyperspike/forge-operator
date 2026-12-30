@@ -49,6 +49,9 @@ type UserReconciler struct {
 	Recorder events.EventRecorder
 	// Now, when set, replaces time.Now for token rotation, for tests.
 	Now func() time.Time
+	// SpireServed overrides whether the cluster serves ClusterSPIFFEIDs,
+	// for tests.
+	SpireServed *bool
 }
 
 // userSync is one reconcile of a User, with the API client for its Gitea

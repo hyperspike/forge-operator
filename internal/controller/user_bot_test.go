@@ -97,6 +97,19 @@ var _ = Describe("User bots", func() {
 	Describe("validation", func() {
 		AfterEach(func() { cleanup(ctx, bot()) })
 
+		It("takes spiffe only on a bot, and never an ID under /forge-operator/", func() {
+			u := bot()
+			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{ID: "spiffe://prod.example.com/forge-operator/hagane/x/y"}
+			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("the operator's own")))
+			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{}
+			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("set serviceAccount or id")))
+			u.Spec.Bot = false
+			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{ID: "spiffe://prod.example.com/ci"}
+			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("spiffe is for a bot")))
+			u.Spec.Bot = true
+			Expect(k8sClient.Create(ctx, u)).To(Succeed())
+		})
+
 		It("accepts a bot, including the empty password a Go client sends", func() {
 			Expect(k8sClient.Create(ctx, bot())).To(Succeed())
 		})

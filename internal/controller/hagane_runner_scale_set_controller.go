@@ -88,6 +88,9 @@ type HaganeRunnerScaleSetReconciler struct {
 	// cilium overrides whether the cluster serves CiliumNetworkPolicies,
 	// for tests.
 	cilium *bool
+	// SpireServed overrides whether the cluster serves ClusterSPIFFEIDs,
+	// for tests.
+	SpireServed *bool
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganerunnerscalesets,verbs=get;list;watch;update;patch
@@ -200,20 +203,62 @@ func (r *HaganeRunnerScaleSetReconciler) Reconcile(ctx context.Context, req ctrl
 // which are read from the API server each time, so a rotated token is
 // used at once. It also returns the CA, for the runner pods.
 func (r *HaganeRunnerScaleSetReconciler) haganeClient(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) (*hagane.Client, []byte, error) {
-	token, _, err := secretValue(ctx, r.Client, s.Namespace, s.Spec.CredentialsSecretRef)
+	if s.Spec.CredentialsSecretRef == nil {
+		return nil, nil, errors.New("the scale set has no credentialsSecretRef")
+	}
+	token, _, err := secretValue(ctx, r.Client, s.Namespace, *s.Spec.CredentialsSecretRef)
 	if err != nil {
 		return nil, nil, err
 	}
+	ca, err := r.haganeCA(ctx, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := hagane.New(s.Spec.URL, strings.TrimSpace(token), ca)
+	return c, ca, err
+}
+
+// haganeCA is the PEM CAs caSecretRef names, if any.
+func (r *HaganeRunnerScaleSetReconciler) haganeCA(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) ([]byte, error) {
 	var ca []byte
 	if ref := s.Spec.CASecretRef; ref != nil {
 		v, _, err := secretValue(ctx, r.Client, s.Namespace, *ref)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		ca = []byte(v)
 	}
-	c, err := hagane.New(s.Spec.URL, strings.TrimSpace(token), ca)
-	return c, ca, err
+	return ca, nil
+}
+
+// scaleSetClient is the scale set's Hagane client, on its token (kept
+// rotated, by the controller and its CronJob) or its SVID, and the CA
+// for its runner pods; or why there is none.
+func (r *HaganeRunnerScaleSetReconciler) scaleSetClient(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet) (
+	*hagane.Client, []byte, *agentBlocked, error) {
+	if s.Spec.Spiffe != nil {
+		ca, err := r.haganeCA(ctx, s)
+		if err != nil {
+			return nil, nil, &agentBlocked{"CredentialsUnavailable", err.Error()}, nil
+		}
+		hc, blocked, err := r.reconcileScaleSetSpiffe(ctx, s, ca)
+		return hc, ca, blocked, err
+	}
+	if s.Status.Credential == hyperv1.HaganeCredentialSPIFFE {
+		if err := r.removeScalerBot(ctx, s); err != nil {
+			return nil, nil, nil, fmt.Errorf("undoing spiffe: %w", err)
+		}
+	}
+	// First, so the token rotates on schedule whatever else is wrong.
+	if err := r.upsertHaganeRotationJob(ctx, s); err != nil {
+		return nil, nil, nil, fmt.Errorf("token rotation CronJob: %w", err)
+	}
+	hc, ca, err := r.haganeClient(ctx, s)
+	if err != nil {
+		return nil, nil, &agentBlocked{"CredentialsUnavailable", err.Error()}, nil
+	}
+	s.Status.Credential = hyperv1.HaganeCredentialToken
+	return r.rotateHaganeCredential(ctx, s, hc), ca, nil, nil
 }
 
 // haganePodState is what Hagane says of a runner pod.
@@ -238,18 +283,16 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 		markReadyCondition(s, &s.Status.Conditions, err, "", "", "")
 		return ctrl.Result{}, err
 	}
-	// First, so the token rotates on schedule whatever else is wrong.
-	if err := r.upsertHaganeRotationJob(ctx, s); err != nil {
-		return fail(fmt.Errorf("token rotation CronJob: %w", err))
-	}
-	hc, ca, err := r.haganeClient(ctx, s)
+	hc, ca, blocked, err := r.scaleSetClient(ctx, s)
 	if err != nil {
-		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "CredentialsUnavailable", err.Error())
+		return fail(err)
+	}
+	if blocked != nil {
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, blocked.reason, blocked.message)
 		// The Secrets are watched; a change reconciles again.
 		return ctrl.Result{RequeueAfter: settings.poll}, nil
 	}
 	scope := haganeScope(s)
-	hc = r.rotateHaganeCredential(ctx, s, hc)
 	// Registered, so Hagane splits the demand with every other scale set
 	// of the org, whoever runs it. Not registered, it would count jobs
 	// another scale set counts too, so it starts nothing.
@@ -663,7 +706,24 @@ func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv
 	if !controllerutil.ContainsFinalizer(s, haganeScaleSetFinalizer) {
 		return nil
 	}
-	if hc, _, err := r.haganeClient(ctx, s); err == nil {
+	hc, _, err := r.haganeClient(ctx, s)
+	if s.Spec.Spiffe != nil {
+		var ident scaleSetIdentity
+		var blocked *agentBlocked
+		if ident, blocked, err = r.scaleSetSpiffe(ctx, s); err == nil && blocked != nil {
+			err = errors.New(blocked.message)
+		}
+		var ca []byte
+		if err == nil {
+			ca, err = r.haganeCA(ctx, s)
+		}
+		if err == nil {
+			hc, err = hagane.NewWithAuth(s.Spec.URL, func(ctx context.Context) (string, error) {
+				return operatorSVIDs.JWT(ctx, ident.id, ident.audience)
+			}, ca)
+		}
+	}
+	if err == nil {
 		// Deregistered first, so its jobs go to the other scale sets at
 		// once. Failing, the lease runs out by itself.
 		if err := r.deregisterHagane(ctx, s, hc); err != nil {
@@ -689,6 +749,10 @@ func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv
 		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "RunnersNotRemoved", "Delete",
 			"the scale set's runners are left in Hagane, which removes them once offline: %v", err)
 	}
+	if err := r.removeScalerBot(ctx, s); err != nil {
+		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ScalerBotNotRemoved", "Delete",
+			"removing the scale set's bot and SPIFFE registration: %v", err)
+	}
 	forgetHaganeScaleSetMetrics(s.Namespace, s.Name)
 	haganeRotationFailed(s.UID, time.Time{})
 	controllerutil.RemoveFinalizer(s, haganeScaleSetFinalizer)
@@ -701,7 +765,7 @@ func haganeScaleSetSecretRefs(obj client.Object) []string {
 	if !ok {
 		return nil
 	}
-	return secretNames(&s.Spec.CredentialsSecretRef, s.Spec.CASecretRef)
+	return secretNames(s.Spec.CredentialsSecretRef, s.Spec.CASecretRef)
 }
 
 // SetupWithManager sets up the controller with the Manager.

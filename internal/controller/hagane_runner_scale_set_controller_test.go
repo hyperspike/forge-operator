@@ -278,7 +278,7 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 	newScaleSet := func(mutate func(*hyperspikeiov1.HaganeRunnerScaleSetSpec)) *hyperspikeiov1.HaganeRunnerScaleSet {
 		spec := hyperspikeiov1.HaganeRunnerScaleSetSpec{
 			URL: hg.URL,
-			CredentialsSecretRef: corev1.SecretKeySelector{
+			CredentialsSecretRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: tokenSecret}, Key: runnerTokenKey},
 			Org:        testOrgName,
 			Labels:     []string{"ubuntu-latest:docker://node:24", "linux"},
