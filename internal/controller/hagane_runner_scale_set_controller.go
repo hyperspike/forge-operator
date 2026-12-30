@@ -115,6 +115,8 @@ type haganeSettings struct {
 	minRunners, maxRunners int
 	poll, idleTimeout      time.Duration
 	dind                   bool
+	// identity is the sandbox's SPIFFE identity, nil without one.
+	identity *sandboxIdentity
 }
 
 func haganeScaleSettings(s *hyperv1.HaganeRunnerScaleSet) haganeSettings {
@@ -334,6 +336,14 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 	} else if blocked != nil {
 		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, blocked.reason, blocked.message)
 		return ctrl.Result{RequeueAfter: settings.poll}, nil
+	}
+	if si, blocked, err := r.syncSandboxIdentity(ctx, s); err != nil {
+		return fail(fmt.Errorf("the sandbox's SPIFFE identity: %w", err))
+	} else if blocked != nil {
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, blocked.reason, blocked.message)
+		return ctrl.Result{RequeueAfter: settings.poll}, nil
+	} else {
+		settings.identity = si
 	}
 	states, err := r.haganePods(ctx, s, hc, scope)
 	if err != nil {
@@ -676,6 +686,7 @@ func haganeRunnerPod(s *hyperv1.HaganeRunnerScaleSet, settings haganeSettings, n
 	}
 	spec.RestartPolicy = corev1.RestartPolicyNever
 	sandboxHaganePod(s, settings, spec)
+	identifyHaganePod(s, settings.identity, spec)
 	podLabels := map[string]string{}
 	maps.Copy(podLabels, tmpl.Labels)
 	podLabels[appNameLabel] = haganeRunnerApp
@@ -752,6 +763,9 @@ func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv
 	} else {
 		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "RunnersNotRemoved", "Delete",
 			"the scale set's runners are left in Hagane, which removes them once offline: %v", err)
+	}
+	if err := deleteClusterSPIFFEIDs(ctx, r.Client, s, r.spireServed(), spiffeRoleSandbox); err != nil {
+		return err
 	}
 	if err := r.removeScalerBot(ctx, s); err != nil {
 		r.Recorder.Eventf(s, nil, corev1.EventTypeWarning, "ScalerBotNotRemoved", "Delete",

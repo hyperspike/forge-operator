@@ -79,10 +79,14 @@ func init() {
 }
 
 func main() {
-	// The manager's one subcommand, which HaganeRunnerScaleSets' token
+	// The manager's subcommands, which HaganeRunnerScaleSets' token
 	// rotation CronJobs run with the operator's image.
 	if len(os.Args) > 1 && os.Args[1] == controller.RotateHaganeTokenCommand {
 		os.Exit(rotateHaganeToken(os.Args[2:]))
+	}
+	// Agents' sandboxes' sidecar, which keeps their SPIFFE token files.
+	if len(os.Args) > 1 && os.Args[1] == controller.SpiffeTokenFilesCommand {
+		os.Exit(spiffeTokenFiles(os.Args[2:]))
 	}
 	runManager()
 }

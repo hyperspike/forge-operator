@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	netv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -251,6 +252,108 @@ var _ = Describe("HaganeRunnerScaleSet with SPIFFE", func() {
 		s := reconcileOnce()
 		Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Reason).To(Equal(reasonHaganeNotSPIFFE))
 		Expect(api.orgBots).To(BeEmpty())
+	})
+
+	Describe("a sandbox's identity", func() {
+		sandboxID := "spiffe://" + td + "/forge-operator/sandbox/" + DEFAULT + "/" + key.Name
+		agentSet := func(ident *hyperv1.RunnerAgentIdentity) *hyperv1.HaganeRunnerScaleSet {
+			return newScaleSet(func(s *hyperv1.HaganeRunnerScaleSetSpec) {
+				s.Agent = &hyperv1.RunnerAgent{Identity: ident}
+				s.DockerInDocker = new(false)
+				s.Class = hyperv1.HaganeRunnerAgent
+				s.Labels = []string{"agent:host"}
+			})
+		}
+		sandboxEntry := func() *unstructured.Unstructured {
+			GinkgoHelper()
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(clusterSPIFFEIDGVK.GroupVersion().WithKind("ClusterSPIFFEIDList"))
+			Expect(k8sClient.List(ctx, list, client.MatchingLabels{labelSpiffeHagane: key.Name,
+				labelSpiffeFor: spiffeRoleSandbox})).To(Succeed())
+			if len(list.Items) == 0 {
+				return nil
+			}
+			return &list.Items[0]
+		}
+		AfterEach(func() {
+			cleanup(ctx, &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: haganeSandboxPolicyName(
+				&hyperv1.HaganeRunnerScaleSet{ObjectMeta: metav1.ObjectMeta{Name: key.Name}}), Namespace: DEFAULT}})
+			Expect(k8sClient.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(DEFAULT),
+				client.MatchingLabels{haganeScaleSetLabel: key.Name}, client.GracePeriodSeconds(0))).To(Succeed())
+			if e := sandboxEntry(); e != nil {
+				Expect(k8sClient.Delete(ctx, e)).To(Succeed())
+			}
+		})
+
+		It("registers its pods, and keeps its token files beside the job", func() {
+			hg.set(func(f *fakeHagane) { f.queued = 1 })
+			Expect(k8sClient.Create(ctx, agentSet(&hyperv1.RunnerAgentIdentity{TokenFiles: []hyperv1.AgentTokenFile{{
+				Audience: "https://api.anthropic.com", Path: "/var/run/secrets/anthropic.com/token",
+				Env: "ANTHROPIC_IDENTITY_TOKEN_FILE"}}}))).To(Succeed())
+			s := reconcileOnce()
+			Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Status).To(Equal(metav1.ConditionTrue),
+				meta.FindStatusCondition(s.Status.Conditions, conditionReady).Message)
+
+			By("its ClusterSPIFFEID: the scale set's runner pods, as its own sandbox ID")
+			e := sandboxEntry()
+			Expect(e).NotTo(BeNil())
+			spec := e.Object["spec"].(map[string]any)
+			Expect(spec["spiffeIDTemplate"]).To(Equal(sandboxID))
+			Expect(spec["podSelector"]).To(HaveKeyWithValue("matchLabels",
+				HaveKeyWithValue(haganeScaleSetLabel, key.Name)))
+			Expect(spec["workloadSelectorTemplates"]).To(ConsistOf("k8s:ns:"+DEFAULT, "k8s:sa:default"))
+
+			By("its pod: the Workload API, and a sidecar writing the token")
+			list := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(DEFAULT), client.MatchingLabels{haganeScaleSetLabel: key.Name})).To(Succeed())
+			Expect(list.Items).To(HaveLen(1))
+			pod := list.Items[0].Spec
+			Expect(pod.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
+			var csi *corev1.CSIVolumeSource
+			for _, v := range pod.Volumes {
+				if v.Name == workloadAPIVolume {
+					csi = v.CSI
+				}
+			}
+			Expect(csi).NotTo(BeNil())
+			Expect(csi.Driver).To(Equal("csi.spiffe.io"))
+			Expect(*csi.ReadOnly).To(BeTrue())
+			Expect(pod.InitContainers).To(HaveLen(1))
+			side := pod.InitContainers[0]
+			Expect(side.Image).To(Equal(testOperatorImage))
+			Expect(*side.RestartPolicy).To(Equal(corev1.ContainerRestartPolicyAlways))
+			Expect(side.Args).To(Equal([]string{SpiffeTokenFilesCommand, "--file",
+				"https://api.anthropic.com=" + tokenFilesDir + "/token"}))
+			Expect(side.StartupProbe.Exec.Command).To(ContainElement("--check"))
+			runner := pod.Containers[0]
+			Expect(runner.Env).To(ContainElements(
+				corev1.EnvVar{Name: "ANTHROPIC_IDENTITY_TOKEN_FILE", Value: "/var/run/secrets/anthropic.com/token"},
+				corev1.EnvVar{Name: spiffeSocketEnv, Value: "unix:///spiffe-workload-api/spire-agent.sock"}))
+			Expect(runner.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: tokenFilesVolume,
+				MountPath: "/var/run/secrets/anthropic.com", ReadOnly: true}))
+
+			By("its registration goes with it")
+			Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+			reconcileOnce()
+			Expect(sandboxEntry()).To(BeNil())
+		})
+
+		It("registers no ID outside its namespace's sandboxes", func() {
+			Expect(k8sClient.Create(ctx, agentSet(&hyperv1.RunnerAgentIdentity{
+				ID: "spiffe://" + td + "/forge-operator/sandbox/other/agents"}))).To(Succeed())
+			s := reconcileOnce()
+			Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Reason).To(Equal(reasonSandboxIdentity))
+			Expect(sandboxEntry()).To(BeNil())
+		})
+
+		It("takes only sandbox IDs, and only on a scale set", func() {
+			Expect(k8sClient.Create(ctx, agentSet(&hyperv1.RunnerAgentIdentity{ID: "spiffe://" + td + "/ci/deployer"}))).
+				To(MatchError(ContainSubstring("forge-operator/sandbox")))
+			r := &hyperv1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "ra", Namespace: DEFAULT},
+				Spec: hyperv1.RunnerSpec{Org: &hyperv1.OrgRef{Name: testOrgName}, Backend: "Kubernetes",
+					Labels: []string{"agent:host"}, Agent: &hyperv1.RunnerAgent{Identity: &hyperv1.RunnerAgentIdentity{ID: sandboxID}}}}
+			Expect(k8sClient.Create(ctx, r)).To(MatchError(ContainSubstring("agent.identity is for a HaganeRunnerScaleSet")))
+		})
 	})
 
 	It("needs one credential, and spiffe a haganeRef or an id", func() {

@@ -179,6 +179,64 @@ spec:
                         - port
                         type: object
                     type: object
+                  identity:
+                    description: |-
+                      identity gives the job pods a SPIFFE identity, for what lies outside
+                      the forge, such as a model provider's workload identity federation:
+                      they get the Workload API, and token files kept fresh. Only on a
+                      HaganeRunnerScaleSet. Hagane never lets a bot be bound to a
+                      sandbox's ID, so its SVIDs get nothing from Hagane.
+                    properties:
+                      id:
+                        description: |-
+                          id is the pods' SPIFFE ID. Defaults, with haganeRef, to
+                          spiffe://<trust domain>/forge-operator/sandbox/<namespace>/<name>,
+                          which the operator registers in spireControllerManager mode; set it
+                          for an issuer it doesn't register with. It is always under
+                          /forge-operator/sandbox/, which no bot may be bound to.
+                        maxLength: 2048
+                        pattern: ^spiffe://[a-z0-9._-]+/forge-operator/sandbox/.+
+                        type: string
+                      tokenFiles:
+                        description: |-
+                          tokenFiles are JWT-SVIDs written to files for the job, each for its
+                          audience, by a sidecar of the operator's image that rewrites them
+                          halfway through their life.
+                        items:
+                          description: AgentTokenFile is a JWT-SVID kept in a file.
+                          properties:
+                            audience:
+                              description: audience the SVID is for, such as https://api.anthropic.com.
+                              maxLength: 2048
+                              minLength: 1
+                              type: string
+                            env:
+                              description: |-
+                                env names an environment variable of the runner container set to
+                                path, such as ANTHROPIC_IDENTITY_TOKEN_FILE.
+                              maxLength: 253
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                            path:
+                              description: |-
+                                path of the file in the runner container, under /var/run/secrets/,
+                                such as /var/run/secrets/anthropic.com/token. Its directory is a
+                                read-only memory volume holding the token files.
+                              maxLength: 1024
+                              pattern: ^/var/run/secrets/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$
+                              type: string
+                          required:
+                          - audience
+                          - path
+                          type: object
+                        maxItems: 8
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                    x-kubernetes-validations:
+                    - message: tokenFiles must not share a path
+                      rule: '!has(self.tokenFiles) || self.tokenFiles.all(f, self.tokenFiles.filter(g,
+                        g.path == f.path).size() == 1)'
                   maxDurationMinutes:
                     default: 60
                     description: |-
