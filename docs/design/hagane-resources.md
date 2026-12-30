@@ -132,27 +132,52 @@ passkey. A person's User there is one:
 - An invitation lasts 7 days. One that expires unused is made again (a
   newer invitation replaces the old one in Hagane), and so is one whose
   Secret is deleted, since its link is then lost.
-- **Enrolment**, until Hagane lists local accounts and their state (LA5),
-  is seen as the login existing (`getUser` answers 200): an invitation
-  makes no account, enrolling does. Then `enrolledAt` is set, the used
-  link's Secret is deleted, and the User is `Ready`. An enrolled account
-  is never invited again, whatever happens after: a lost passkey is a
-  reset (`resetLocalAccount`, two-person), which an owner makes in Hagane.
-  When LA5 brings a state per account, the operator reads it instead.
-- A login that exists before the operator invited it (a bot, a person
-  someone else invited) is `LoginTaken`, and left alone, as SCIM leaves a
-  person it didn't make.
+- **The account's state** is Hagane's (`getLocalAccount`, LA5,
+  `enterprise.idps.read`): `invited`, `enrolled` or `disabled`, or 404 for
+  neither, read on every reconcile.
+  - `invited`: the User waits until the open invitation's own
+    `expires_at`, as Hagane gives it, and then invites again.
+  - `enrolled`: `enrolledAt` is set, the used link's Secret is deleted,
+    and the User is `Ready`. An enrolled account is never invited again,
+    whatever happens after: a lost passkey is a reset
+    (`resetLocalAccount`, two-person), which an owner makes in Hagane.
+  - `disabled` (an owner disabled it): `Ready=False/LocalAccountDisabled`,
+    and never invited again; enabling it in Hagane makes the User `Ready`
+    again.
+  - 404 after an invitation: the invitation was withdrawn, or expired and
+    went, so the operator invites again (event `Reinvited`). 404 after
+    enrolment: an owner deleted the account, whose login stays taken until
+    the purge, so `Ready=False/LocalAccountDeleted`, and nothing is made.
+- A login that has a local account or an open invitation the operator
+  didn't make is `LoginTaken`, and left alone, as SCIM leaves a person it
+  didn't make; and so is one Hagane refuses as `taken` (a bot, an org, a
+  person through an identity provider).
 - Refusals that only Hagane's owners can lift are reasons, tried again
   every 30 minutes: `LocalAccountsOff` (`local_accounts: off`),
-  `LocalAccountsOwnersOnly` (`owners`), `LoginTaken` (409 `taken`, an org
-  of the name) and `PasskeyRequired` (below).
+  `LocalAccountsOwnersOnly` (`owners`) and `LoginTaken` (409 `taken`).
 - A User the operator invited stays a local account if an identity
   provider is added to the Hagane later: switching it to SCIM would make a
   second person of the same login.
-- **Deleting the User** leaves the account: Hagane's API can't yet
-  disable a local account or withdraw an invitation (LA5). The Secret goes
-  with the User, and an event says an owner disables the account in
-  Hagane. An invitation not yet used stays valid until it expires.
+- **Deleting the User** goes through the User's finalizer
+  (`user.hyperspike.io/finalizer`, which every User has, added on its
+  first reconcile, so Users made before this have it too). For a User the
+  operator invited (`status.localAccount`, or its Secret):
+  - an open invitation is revoked (`revokeLocalInvitation`, not
+    passkey-gated);
+  - an enrolled account is disabled (`disableLocalAccount`), not deleted:
+    disabling ends its sessions and tokens but keeps its data, and its
+    seat, which an owner frees by deleting it in Hagane;
+  - when Hagane refuses the disabling, 403 `passkey_required` (the
+    enterprise requires passkeys, and disabling has no service-account
+    exemption) or a 409 (`last_owner`, which the operator's accounts never
+    are), the User goes anyway, with a Warning event (`PasskeyRequired`,
+    or `LocalAccountKept`) saying the account stays enabled for an owner
+    to disable in Hagane. Holding the User until the policy changes would
+    block its deletion indefinitely, for what an owner can do in a click.
+  - a disabled account, or none, needs nothing.
+  A login the operator didn't invite is never touched. With the Hagane
+  gone, the User goes; with it not ready, deletion waits for it, as a
+  bot's does.
 
 ### The operator's token and `x-passkey`
 
@@ -163,27 +188,19 @@ passkey. A person's User there is one:
 passkey gate (`passkeyGate`, `internal/server/passkeys.go`) treats a token
 by the enterprise's passkey policy: while it is `off`, the default, a
 token passes; while it is `required`, a token is refused with 403
-`passkey_required` ("it can't be done with a token: do it in the
-browser"). So the operator invites by default, and can't on an
-enterprise that requires passkeys: the User reports `PasskeyRequired`,
-and an owner invites the person in Hagane, or the policy is turned off.
+`passkey_required`.
 
-**Needed in Hagane for `required`** (not built): an exemption for the
-operator's own token, on the operations that may need it. A sketch:
-
-- `hagane operator-token` marks the token it mints (`workload_tokens`
-  gains `operator boolean`, set only by the schema owner's CLI, never
-  through the API), as the install's own root made it.
-- An operation opts in with `x-passkey-operator: allow` (specmeta), and
-  `passkeyGate` passes an operator token on one that does; every other
-  token is refused as today. The audit record says the operator did it.
-- `inviteLocalAccount` opts in: an invitation makes an account that
-  doesn't exist yet, never an owner's (the API never invites owners).
-  `resetLocalAccount` doesn't: a reset takes over an account that
-  exists, and stays two-person, with people.
-- The other way, running `hagane local-account invite --out` as a Job
-  per person (as the schema owner, as `operator-token` is), needs no
-  Hagane change but bypasses every API policy, so it isn't used.
+**Landed in Hagane** (local-accounts.md, "Service accounts", on Hagane
+main b6337f65): the operator's bot, the enterprise bot `hagane
+operator-token` makes, is a *service account* (`principals.kind` `bot`
+with no org), and `inviteLocalAccount` is `x-passkey-service: allow`. So
+it invites a person who won't be an owner even while passkeys are
+`required`, its two-person check included, and the audit record says
+`passkey_exempt: "service_account"`. The operator never invites owners,
+so `PasskeyRequired` is no longer a reason an invitation is refused.
+Everything else passkey-gated stays refused to its token under
+`required`: `resetLocalAccount`, the policy, enabling, deleting, and
+disabling, which is what deleting a User's enrolled account meets (above).
 
 ## Adoption and deletion
 
@@ -200,7 +217,7 @@ policy says to keep it. The enterprise and its owners are never deleted.
 | **R3** | forge-operator | Org, with teams and webhooks. Built. |
 | **R4** | forge-operator | Repo. Built. |
 | **R5** | forge-operator, Hagane | Users: bots and their tokens, people through SCIM (Hagane 00731, holder tokens, `scim-token --holder --out`); MigrateRepo; teams' `idpGroup`; the agent sandbox on `HaganeRunnerScaleSet`. Built. |
-| **LA4** | forge-operator | People as local accounts on a Hagane with no identity provider: invitations, the `<user>-invite` Secret, `status.localAccount`, invited again when expired unused. Built against Hagane's local accounts (LA1, 00810). Waits on LA5 for a per-account state and for disabling on delete, and on Hagane for an operator exemption from `x-passkey: required`. |
+| **LA4** | forge-operator | People as local accounts on a Hagane with no identity provider: invitations, the `<user>-invite` Secret, `status.localAccount`, invited again when expired or withdrawn unused; the account's state from `getLocalAccount`; on delete, the invitation revoked or the account disabled. Built against Hagane main b6337f65 (LA1–LA5 and the service-account exemption). |
 
 ## Decided (Dan, 2026-12-29)
 

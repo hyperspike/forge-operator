@@ -24,6 +24,7 @@ require (
 	github.com/aws/smithy-go v1.32.1
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cloudnative-pg/cloudnative-pg v1.31.0
+	github.com/google/uuid v1.6.0
 	github.com/hyperspike/hagane/client v0.0.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/onsi/ginkgo/v2 v2.40.4
@@ -144,7 +145,6 @@ require (
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
@@ -267,4 +267,4 @@ require (
 // the rules package from waf/, a module of its own in this repository.
 replace hyperspike.io/forge-operator/waf => ./waf
 
-replace github.com/hyperspike/hagane/client => ../hagane/.claude/worktrees/la4-client/client
+replace github.com/hyperspike/hagane/client => ../hagane/client

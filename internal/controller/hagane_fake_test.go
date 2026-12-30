@@ -54,14 +54,23 @@ type fakeHaganeAPI struct {
 	scimToken  string
 	idpGroups  []hapi.IdpGroup
 
-	// people are the enrolled local accounts; invites, the open
-	// invitations, by login. localPolicy is the enterprise's
-	// local_accounts ("" is on), passkeyRequired its passkey policy.
+	// people are the enrolled local accounts, disabled those an owner
+	// (or the operator) disabled; invites, the open invitations, by
+	// login. localPolicy is the enterprise's local_accounts ("" is on),
+	// passkeyRequired its passkey policy: the operator's token, a
+	// service account, still invites under it, but can't disable.
 	people          map[string]bool
-	invites         map[string]*hapi.LocalInvitation
+	disabled        map[string]bool
+	invites         map[string]*fakeInvite
 	localPolicy     string
 	passkeyRequired bool
 	now             func() time.Time
+}
+
+type fakeInvite struct {
+	hapi.LocalInvitation
+	ID        uuid.UUID
+	CreatedAt time.Time
 }
 
 type fakeTeam struct {
@@ -87,7 +96,7 @@ func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{},
 		bots: map[string]*hapi.Bot{}, botTokens: map[string][]hapi.WorkloadToken{}, conns: map[string]hapi.CreateImportConnection{},
 		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test",
-		people: map[string]bool{}, invites: map[string]*hapi.LocalInvitation{}, now: time.Now}
+		people: map[string]bool{}, disabled: map[string]bool{}, invites: map[string]*fakeInvite{}, now: time.Now}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -128,6 +137,20 @@ func (f *fakeHaganeAPI) enrol(login string) {
 	defer f.mu.Unlock()
 	delete(f.invites, login)
 	f.people[login] = true
+}
+
+// withdraw is an owner revoking the login's open invitation in Hagane.
+func (f *fakeHaganeAPI) withdraw(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.invites, login)
+}
+
+// disable is an owner disabling the local account in Hagane.
+func (f *fakeHaganeAPI) disable(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.disabled[login] = true
 }
 
 func decode[T any](r *http.Request) T {
@@ -648,10 +671,9 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST "+e+"/local-accounts", func(w http.ResponseWriter, r *http.Request) {
 		b := decode[hapi.InviteLocalAccount](r)
+		// No passkey_required: the operator's token is a service
+		// account, which may invite a non-owner under that policy.
 		switch {
-		case f.passkeyRequired:
-			problemCoded(w, http.StatusForbidden, "passkey_required",
-				"The enterprise requires a passkey for this, so it can't be done with a token: do it in the browser.")
 		case f.localPolicy == string(hapi.LocalAccountsOff):
 			problemCoded(w, http.StatusConflict, "local_accounts_off", "Local accounts are off in this enterprise: turn them on first.")
 		case f.localPolicy == string(hapi.LocalAccountsOwners):
@@ -659,11 +681,59 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 		case f.people[b.Login] || f.bots[b.Login] != nil || f.orgs[b.Login] != nil:
 			problemCoded(w, http.StatusConflict, "taken", "The name "+b.Login+" is taken by a user, bot, agent or org.")
 		default:
-			inv := &hapi.LocalInvitation{Login: b.Login, Url: "https://hg.example.com/login?provider=local#invitation=" + uuid.NewString(),
-				ExpiresAt: f.now().Add(7 * 24 * time.Hour), Mailed: derefString(b.Email) != ""}
-			f.invites[b.Login] = inv
-			writeJSON(w, http.StatusCreated, inv)
+			inv := &fakeInvite{LocalInvitation: hapi.LocalInvitation{Login: b.Login,
+				Url:       "https://hg.example.com/login?provider=local#invitation=" + uuid.NewString(),
+				ExpiresAt: f.now().Add(7 * 24 * time.Hour), Mailed: derefString(b.Email) != ""},
+				ID: uuid.New(), CreatedAt: f.now()}
+			f.invites[b.Login] = inv // replacing any open one
+			writeJSON(w, http.StatusCreated, inv.LocalInvitation)
 		}
+	})
+	mux.HandleFunc("GET "+e+"/local-accounts/{login}", func(w http.ResponseWriter, r *http.Request) {
+		login := r.PathValue("login")
+		st := hapi.LocalAccountState{Login: login}
+		if inv := f.invites[login]; inv != nil {
+			st.State = hapi.LocalAccountInvited
+			st.Invitation = &hapi.OpenLocalInvitation{Id: inv.ID, Login: login, CreatedAt: inv.CreatedAt, CreatedBy: "hagane",
+				ExpiresAt: inv.ExpiresAt, Expired: !f.now().Before(inv.ExpiresAt)}
+		}
+		if f.people[login] {
+			st.State = hapi.LocalAccountEnrolled
+			status := hapi.LocalAccountStatus("active")
+			if f.disabled[login] {
+				st.State, status = hapi.LocalAccountStateDisabled, "disabled"
+			}
+			st.Account = &hapi.LocalAccount{Login: login, Status: status}
+		}
+		if st.State == "" {
+			problem(w, http.StatusNotFound, "The enterprise has no local account or open invitation "+login+".")
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("POST "+e+"/local-accounts/{login}/disable", func(w http.ResponseWriter, r *http.Request) {
+		login := r.PathValue("login")
+		switch {
+		case f.passkeyRequired:
+			problemCoded(w, http.StatusForbidden, "passkey_required",
+				"The enterprise requires a passkey for this, so it can't be done with a token: do it in the browser.")
+		case !f.people[login]:
+			problem(w, http.StatusNotFound, "no local account "+login)
+		default:
+			f.disabled[login] = true
+			delete(f.invites, login)
+			writeJSON(w, http.StatusOK, hapi.LocalAccount{Login: login, Status: "disabled"})
+		}
+	})
+	mux.HandleFunc("DELETE "+e+"/local-invitations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		for login, inv := range f.invites {
+			if inv.ID.String() == r.PathValue("id") {
+				delete(f.invites, login)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		problem(w, http.StatusNotFound, "No open invitation has that id: it was used or replaced, or never was.")
 	})
 	mux.HandleFunc("GET "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
 		if b := f.bots[r.PathValue("login")]; b != nil {

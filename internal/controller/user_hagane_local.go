@@ -40,18 +40,36 @@ import (
 // (inviteLocalAccount) and writes the one-time link to the Secret
 // <user>-invite, which the User owns, for whoever onboards them to pass
 // on; Hagane mails it too when it has mail and the User has an email. An
-// invitation lasts 7 days. One that expires before the person enrolls is
-// made again; an enrolled account is never invited again (losing its
-// passkey is a reset, which an owner makes in Hagane). Until Hagane lists
-// local accounts and their state (LA5), enrolment is seen as the login
-// existing (getUser): an invitation makes no account, enrolling does.
+// invitation lasts 7 days. The operator follows the account through
+// getLocalAccount: invited, enrolled or disabled, or 404 for neither. One
+// whose invitation expires, or is withdrawn, before the person enrolls is
+// invited again; an enrolled account is never invited again (losing its
+// passkey is a reset, which an owner makes in Hagane), nor is one an
+// owner disabled or deleted.
+//
+// The operator's token is the enterprise's service account (Hagane's
+// "Service accounts"), so it may invite someone who won't be an owner even
+// while the enterprise requires passkeys. Disabling isn't exempt: deleting
+// the User of an enrolled account disables it (keeping its data, and its
+// seat for an owner to free), and while passkeys are required Hagane
+// refuses that to a token, so the account is left enabled, with a warning,
+// for an owner to disable in Hagane. Deleting the User of an account still
+// invited revokes the invitation.
 
 const (
 	reasonAwaitingEnrolment       = "AwaitingEnrolment"
 	reasonLoginTaken              = "LoginTaken"
 	reasonLocalAccountsOff        = "LocalAccountsOff"
 	reasonLocalAccountsOwnersOnly = "LocalAccountsOwnersOnly"
-	reasonPasskeyRequired         = "PasskeyRequired"
+	reasonLocalAccountDisabled    = "LocalAccountDisabled"
+	reasonLocalAccountDeleted     = "LocalAccountDeleted"
+	// reasonPasskeyRequired is the warning when Hagane refuses the
+	// operator's token what needs an owner's passkey: disabling an
+	// account whose User was deleted, while passkeys are required.
+	reasonPasskeyRequired = "PasskeyRequired"
+	// reasonLocalAccountKept is the warning when Hagane refuses to
+	// disable it for another reason, such as its being the last owner.
+	reasonLocalAccountKept = "LocalAccountKept"
 
 	haganeInviteExpiresAnnotation = "hyperspike.io/hagane-invitation-expires"
 	fieldLogin                    = "login"
@@ -94,88 +112,197 @@ func problemCode(body []byte) string {
 	return p.Code
 }
 
-// reconcileHaganeLocal keeps a person's local account: invited, its link
-// in a Secret, invited again when the link expires unused.
-func (r *UserReconciler) reconcileHaganeLocal(ctx context.Context, user *hyperv1.User, deleting bool) (ctrl.Result, error) {
-	if deleting {
-		// Hagane can't yet disable a local account or withdraw an
-		// invitation through its API (LA5): the account stays, for an
-		// owner to disable in Hagane. The Secret goes with the User.
-		if st := user.Status.LocalAccount; st != nil && r.Recorder != nil {
-			r.Recorder.Eventf(user, nil, corev1.EventTypeWarning, "LocalAccountKept", "Delete",
-				"the local account %s stays in Hagane: an enterprise owner disables it there", user.Name)
-		}
-		return ctrl.Result{}, r.removeFinalizer(ctx, user)
+// inviteSecret is the User's invitation Secret, nil if there is none.
+func (r *UserReconciler) inviteSecret(ctx context.Context, user *hyperv1.User) (*corev1.Secret, error) {
+	name := haganeInviteSecretName(user)
+	secret := &corev1.Secret{}
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: user.Namespace}, secret)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !metav1.IsControlledBy(secret, user):
+		return nil, fmt.Errorf("secret %s exists and doesn't belong to the user", name)
 	}
+	return secret, nil
+}
+
+// reconcileHaganeLocal keeps a person's local account: invited, its link
+// in a Secret, invited again when the link expires or is withdrawn
+// unused; and on delete, its invitation revoked or the account disabled.
+func (r *UserReconciler) reconcileHaganeLocal(ctx context.Context, user *hyperv1.User, deleting bool) (ctrl.Result, error) {
+	if deleting && !controllerutil.ContainsFinalizer(user, userFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	secret, err := r.inviteSecret(ctx, user)
+	if err != nil {
+		r.userNotReady(user, reasonSyncFailed, err.Error())
+		return ctrl.Result{}, err
+	}
+	st := user.Status.LocalAccount
+	// The Secret says the operator invited them, should the status have
+	// been lost after it was written.
+	invited := st != nil || secret != nil
+
 	conn, reason, msg, err := haganeFor(ctx, r.Client, user.Spec.Instance, user.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if conn == nil {
+		if deleting && (!invited || reason == reasonHaganeNotFound) {
+			return ctrl.Result{}, r.removeFinalizer(ctx, user)
+		}
 		r.userNotReady(user, reason, msg)
 		return waitHagane(), nil
 	}
 	login := user.Name
 	where := "the Hagane " + conn.hagane.Name + "'s enterprise " + conn.enterprise
-	st := user.Status.LocalAccount
-	if st != nil && st.EnrolledAt != nil {
-		r.userReady(user, login+" is a local account in "+where+", enrolled")
-		return ctrl.Result{}, nil
-	}
 
-	secretName := haganeInviteSecretName(user)
-	secret := &corev1.Secret{}
-	err = r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: user.Namespace}, secret)
-	switch {
-	case apierrors.IsNotFound(err):
-		secret = nil
-	case err != nil:
-		return ctrl.Result{}, err
-	case !metav1.IsControlledBy(secret, user):
-		err := fmt.Errorf("secret %s exists and doesn't belong to the user", secretName)
+	got, err := conn.api.GetLocalAccountWithResponse(ctx, conn.enterprise, login)
+	if err := haganeErr("reading the local account "+login, got, err, http.StatusOK, http.StatusNotFound); err != nil {
 		r.userNotReady(user, reasonSyncFailed, err.Error())
 		return ctrl.Result{}, err
 	}
-	// The Secret says the operator invited them, should the status have
-	// been lost after it was written.
-	invited := st != nil || secret != nil
-
-	got, err := conn.api.GetUserWithResponse(ctx, login)
-	if err := haganeErr("reading the user "+login, got, err, http.StatusOK, http.StatusNotFound); err != nil {
-		r.userNotReady(user, reasonSyncFailed, err.Error())
-		return ctrl.Result{}, err
-	}
+	var state *hapi.LocalAccountState
 	if got.StatusCode() == http.StatusOK {
-		if !invited {
-			r.userNotReady(user, reasonLoginTaken, fmt.Sprintf(
-				"a %s named %s already exists in %s, and the operator didn't invite them; it leaves them as they are",
-				got.JSON200.Kind, login, where))
-			return ctrl.Result{}, nil
-		}
-		// Enrolled: the link is used, so it goes.
-		if st == nil {
-			st = &hyperv1.LocalAccountStatus{}
-		}
-		st.EnrolledAt = &metav1.Time{Time: r.clock()}
-		st.SecretName, st.ExpiresAt = "", nil
-		user.Status.LocalAccount = st
-		if secret != nil {
-			if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
+		state = got.JSON200
+	}
+	if deleting {
+		if invited && state != nil {
+			if err := r.retireHaganeLocal(ctx, conn, user, state); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
-		user.Status.Provisioned = true
-		r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "Enrolled", "Enrol", "%s enrolled their local account", login)
+		return ctrl.Result{}, r.removeFinalizer(ctx, user)
+	}
+	return r.followHaganeLocal(ctx, conn, user, secret, state, invited, where)
+}
+
+// followHaganeLocal acts on the account's state in Hagane (nil for
+// none): waits for an open invitation, invites again one withdrawn or
+// expired, and records enrolment, disabling and deletion.
+func (r *UserReconciler) followHaganeLocal(ctx context.Context, conn *haganeConn, user *hyperv1.User, secret *corev1.Secret,
+	state *hapi.LocalAccountState, invited bool, where string) (ctrl.Result, error) {
+	login, st := user.Name, user.Status.LocalAccount
+	if state != nil && !invited {
+		what := "a local account"
+		if state.State == hapi.LocalAccountInvited {
+			what = "an open invitation to a local account"
+		}
+		r.userNotReady(user, reasonLoginTaken, fmt.Sprintf(
+			"%s named %s already exists in %s, and the operator didn't make it; it leaves it as it is", what, login, where))
+		return ctrl.Result{}, nil
+	}
+	now := r.clock()
+	switch {
+	case state == nil && st != nil && st.EnrolledAt != nil:
+		// An owner deleted the account in Hagane: its login stays taken
+		// until the purge, and the operator doesn't make it again.
+		r.userNotReady(user, reasonLocalAccountDeleted, fmt.Sprintf(
+			"the local account %s was deleted in %s; the operator doesn't invite it again: delete the User", login, where))
+		return ctrl.Result{}, nil
+	case state == nil:
+		// Never invited, or the invitation was withdrawn, or expired and
+		// went: invite.
+		return r.inviteHaganeLocal(ctx, conn, user, where)
+	case state.State == hapi.LocalAccountEnrolled || state.State == hapi.LocalAccountStateDisabled:
+		if err := r.markHaganeEnrolled(ctx, user, secret, now); err != nil {
+			return ctrl.Result{}, err
+		}
+		if state.State == hapi.LocalAccountStateDisabled {
+			r.userNotReady(user, reasonLocalAccountDisabled, fmt.Sprintf(
+				"the local account %s is disabled in %s; an enterprise owner enables it there", login, where))
+			return ctrl.Result{}, nil
+		}
 		r.userReady(user, login+" is a local account in "+where+", enrolled")
 		return ctrl.Result{}, nil
 	}
 
-	now := r.clock()
-	if st != nil && st.ExpiresAt != nil && now.Before(st.ExpiresAt.Time) && secret != nil && len(secret.Data[fieldURL]) > 0 {
-		r.userNotReady(user, reasonAwaitingEnrolment, awaitingText(login, secretName, st))
-		return ctrl.Result{RequeueAfter: min(haganeEnrolPoll, st.ExpiresAt.Sub(now)+time.Second)}, nil
+	// Invited: wait for them while the link is good.
+	inv := state.Invitation
+	if inv != nil && !inv.Expired && now.Before(inv.ExpiresAt) && secret != nil && len(secret.Data[fieldURL]) > 0 {
+		if st == nil {
+			st = &hyperv1.LocalAccountStatus{SecretName: secret.Name, InvitedAt: &metav1.Time{Time: inv.CreatedAt}, Invitations: 1}
+		}
+		st.ExpiresAt = &metav1.Time{Time: inv.ExpiresAt}
+		user.Status.LocalAccount = st
+		r.userNotReady(user, reasonAwaitingEnrolment, awaitingText(login, secret.Name, st))
+		return ctrl.Result{RequeueAfter: min(haganeEnrolPoll, inv.ExpiresAt.Sub(now)+time.Second)}, nil
 	}
 	return r.inviteHaganeLocal(ctx, conn, user, where)
+}
+
+// markHaganeEnrolled records the account enrolled, once, and drops the
+// used link.
+func (r *UserReconciler) markHaganeEnrolled(ctx context.Context, user *hyperv1.User, secret *corev1.Secret, now time.Time) error {
+	st := user.Status.LocalAccount
+	if st == nil {
+		st = &hyperv1.LocalAccountStatus{}
+	}
+	first := st.EnrolledAt == nil
+	if first {
+		st.EnrolledAt = &metav1.Time{Time: now}
+	}
+	st.SecretName, st.ExpiresAt = "", nil
+	user.Status.LocalAccount = st
+	if secret != nil {
+		if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	user.Status.Provisioned = true
+	if first {
+		r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "Enrolled", "Enrol", "%s enrolled their local account", user.Name)
+	}
+	return nil
+}
+
+// retireHaganeLocal is the deleted User's account let go: an open
+// invitation revoked, an enrolled account disabled. Disabling keeps the
+// account's data, and its seat until an owner deletes it. Hagane refuses
+// the operator's token the disabling while the enterprise requires
+// passkeys; then the account stays enabled, with a warning, rather than
+// the User being held forever.
+func (r *UserReconciler) retireHaganeLocal(ctx context.Context, conn *haganeConn, user *hyperv1.User, state *hapi.LocalAccountState) error {
+	login := user.Name
+	switch state.State {
+	case hapi.LocalAccountInvited:
+		if state.Invitation == nil {
+			return nil
+		}
+		resp, err := conn.api.RevokeLocalInvitationWithResponse(ctx, conn.enterprise, state.Invitation.Id)
+		if err := haganeErr("revoking "+login+"'s invitation", resp, err, http.StatusNoContent, http.StatusNotFound); err != nil {
+			return err
+		}
+		r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "InvitationRevoked", "Delete",
+			"revoked the invitation to the local account %s", login)
+	case hapi.LocalAccountEnrolled:
+		resp, err := conn.api.DisableLocalAccountWithResponse(ctx, conn.enterprise, login)
+		if err != nil {
+			return haganeErr("disabling the local account "+login, resp, err)
+		}
+		switch code := problemCode(resp.Body); {
+		case resp.StatusCode() == http.StatusOK, resp.StatusCode() == http.StatusNotFound:
+			r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "Disabled", "Delete",
+				"disabled the local account %s in Hagane; it keeps its data, and an enterprise owner deletes it there", login)
+		case resp.StatusCode() == http.StatusForbidden && code == "passkey_required",
+			resp.StatusCode() == http.StatusConflict:
+			// passkey_required: the enterprise requires passkeys, and
+			// disabling has no service-account exemption. 409: the
+			// enterprise's last owner, which the operator never invites.
+			why := reasonLocalAccountKept
+			if code == "passkey_required" {
+				why = reasonPasskeyRequired
+			}
+			r.Recorder.Eventf(user, nil, corev1.EventTypeWarning, why, "Delete",
+				"the local account %s stays enabled in Hagane: it refused to disable it (%s); an enterprise owner disables it there",
+				login, problemDetail(resp.Body))
+		default:
+			return haganeErr("disabling the local account "+login, resp, nil, http.StatusOK)
+		}
+	}
+	return nil
 }
 
 // inviteHaganeLocal makes an invitation, the first or one replacing an
@@ -223,7 +350,7 @@ func (r *UserReconciler) inviteHaganeLocal(ctx context.Context, conn *haganeConn
 	user.Status.LocalAccount = st
 	if again {
 		r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "Reinvited", "Invite",
-			"invited %s to a local account again, the last invitation having expired; the link is in the Secret %s", login, secretName)
+			"invited %s to a local account again, the last invitation having expired or been withdrawn; the link is in the Secret %s", login, secretName)
 	} else {
 		r.Recorder.Eventf(user, nil, corev1.EventTypeNormal, "Invited", "Invite",
 			"invited %s to a local account in Hagane; the link is in the Secret %s", login, secretName)
@@ -243,8 +370,6 @@ func localRefusal(status int, code string) (string, string) {
 		return reasonLocalAccountsOff, "the enterprise's local accounts are off; an owner turns them on in Hagane"
 	case status == http.StatusConflict && code == "owners_only":
 		return reasonLocalAccountsOwnersOnly, "the enterprise's local accounts are for its owners only; add an identity provider to spec.identityProviders, or have an owner allow them for everyone"
-	case status == http.StatusForbidden && code == "passkey_required":
-		return reasonPasskeyRequired, "the enterprise requires a passkey for invitations, which the operator's token can't give; an owner invites them in Hagane, or turns that policy off"
 	}
 	return "", ""
 }

@@ -408,22 +408,28 @@ kubectl get secret ann-invite -o jsonpath='{.data.url}' | base64 -d
 Until Ann enrolls, the User is `Ready=False` with reason
 `AwaitingEnrolment`, and `status.localAccount` says when the link
 expires. A link lasts 7 days; the operator makes a new one when it
-expires unused, or when the Secret is deleted. Once she has enrolled,
-the Secret is deleted and the User is `Ready`; the operator never invites
-her again, and a lost passkey is a reset an owner makes in Hagane.
+expires unused, when an owner withdraws it, or when the Secret is
+deleted. Once she has enrolled, the Secret is deleted and the User is
+`Ready`; the operator never invites her again, and a lost passkey is a
+reset an owner makes in Hagane. If an owner disables her account, the
+User is `Ready=False` with reason `LocalAccountDisabled` until it is
+enabled again; if an owner deletes it, `LocalAccountDeleted`.
 
 Hagane can refuse: `LocalAccountsOff` or `LocalAccountsOwnersOnly` (the
-enterprise's local-account policy), `LoginTaken` (a bot, org or person of
-that name exists already, which the operator leaves alone), and
-`PasskeyRequired`, when the enterprise's passkey policy is `required`:
-then an invitation needs an owner's passkey, which the operator's token
-can't give, so an owner invites the person in Hagane. The operator tries
-again every 30 minutes.
+enterprise's local-account policy), and `LoginTaken` (a bot, org, person
+or local account of that name exists already, or an invitation the
+operator didn't make, which it leaves alone). The operator tries again
+every 30 minutes. An enterprise that requires passkeys doesn't stop the
+invitation: the operator's token is the enterprise's service account,
+which may invite people who won't be owners.
 
-Deleting the User doesn't remove the local account, since Hagane can't
-yet disable one through its API: an owner disables it in Hagane. A User
-invited this way stays a local account if an identity provider is added
-later.
+Deleting the User revokes an invitation not yet used, and disables an
+enrolled account, without deleting it: its data stays, and so does its
+seat until an owner deletes it in Hagane. While the enterprise requires
+passkeys, Hagane doesn't let the operator disable an account; the User
+goes anyway, with a Warning event (`PasskeyRequired`) saying the account
+is still enabled, for an owner to disable in Hagane. A User invited this
+way stays a local account if an identity provider is added later.
 
 ## Migrating repositories
 
