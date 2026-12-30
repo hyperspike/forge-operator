@@ -180,6 +180,18 @@ func haganeRunnerName(pod *corev1.Pod) string {
 	return pod.Name + "." + pod.Namespace
 }
 
+// registrationRefused says Hagane refused to register s, and when to try
+// again; a 429 goes back to Reconcile, which waits as long as Hagane says.
+func registrationRefused(s *hyperv1.HaganeRunnerScaleSet, scope hagane.Scope, refused error,
+	poll time.Duration) (ctrl.Result, error) {
+	if _, ok := hagane.RateLimited(refused); ok {
+		return ctrl.Result{}, refused
+	}
+	markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "HaganeRefused",
+		fmt.Sprintf("Hagane refused the token for the runners of %s: %v", scope, refused))
+	return ctrl.Result{RequeueAfter: poll}, nil
+}
+
 // Reconcile follows Hagane's demand: see reconcileScaleSet.
 func (r *HaganeRunnerScaleSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	s := &hyperv1.HaganeRunnerScaleSet{}
@@ -196,6 +208,13 @@ func (r *HaganeRunnerScaleSetReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 	before := s.DeepCopy()
 	res, err := r.reconcileScaleSet(ctx, s)
+	if wait, ok := hagane.RateLimited(err); ok {
+		// An error would retry within milliseconds, each try spending
+		// more of the budget Hagane says is gone.
+		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "RateLimited",
+			fmt.Sprintf("Hagane is rate limiting the scale set's credential; trying again in %s: %v", wait, err))
+		res, err = ctrl.Result{RequeueAfter: wait}, nil
+	}
 	s.Status.ObservedGeneration = s.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, s.Status)
 	return finishStatus(ctx, r.Client, s, before, changed, res, err)
@@ -300,9 +319,7 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSet(ctx context.Context, 
 	// another scale set counts too, so it starts nothing.
 	registered, refused := r.registerHagane(ctx, s, hc, settings)
 	if refused != nil {
-		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, "HaganeRefused",
-			fmt.Sprintf("Hagane refused the token for the runners of %s: %v", scope, refused))
-		return ctrl.Result{RequeueAfter: settings.poll}, nil
+		return registrationRefused(s, scope, refused, settings.poll)
 	}
 	if !registered {
 		markCondition(s, &s.Status.Conditions, conditionReady, metav1.ConditionFalse, reasonNotRegistered,

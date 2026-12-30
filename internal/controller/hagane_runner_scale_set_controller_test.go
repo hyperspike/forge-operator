@@ -105,6 +105,9 @@ func (h *fakeHagane) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.refuse != 0 {
+		if h.refuse == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "30")
+		}
 		w.WriteHeader(h.refuse)
 		return
 	}
@@ -584,6 +587,16 @@ var _ = Describe("HaganeRunnerScaleSet", func() {
 		ready = meta.FindStatusCondition(s.Status.Conditions, conditionReady)
 		Expect(ready.Reason).To(Equal("HaganeRefused"))
 		Expect(pods()).To(BeEmpty())
+	})
+
+	It("waits as long as Hagane says when it rate limits the credential", func() {
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
+		reconcileOnce()
+		hg.set(func(h *fakeHagane) { h.refuse = http.StatusTooManyRequests })
+		res, s := reconcileOnce()
+		Expect(res.RequeueAfter).To(Equal(30 * time.Second))
+		ready := meta.FindStatusCondition(s.Status.Conditions, conditionReady)
+		Expect(ready.Reason).To(Equal("RateLimited"))
 	})
 
 	It("removes its runners from Hagane when deleted", func() {

@@ -92,6 +92,10 @@ type HaganeReconciler struct {
 	// SpireServed says whether spire-controller-manager's CRD is
 	// installed; nil asks the API server.
 	SpireServed *bool
+	// APIReader reads past the cache, so a token isn't minted on a stale
+	// status that hasn't caught up with the move to SPIFFE; nil reads the
+	// cache.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganes,verbs=get;list;watch;create;update;patch;delete

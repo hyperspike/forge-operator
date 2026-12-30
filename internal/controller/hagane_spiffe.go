@@ -29,6 +29,7 @@ import (
 	"time"
 
 	hapi "github.com/hyperspike/hagane/client"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -96,9 +97,26 @@ type OperatorWorkload struct {
 	Labels                    map[string]string
 }
 
-// operatorWorkload is the operator's pod (SetOperatorWorkload).
+// operatorWorkload is the operator's pod (SetOperatorWorkload). The labels
+// are the pod template's in config/manager: SetOperatorWorkload replaces them
+// with the running pod's own.
 var operatorWorkload = OperatorWorkload{Namespace: "forge-operator-system", ServiceAccount: "forge-operator-controller-manager",
-	Labels: map[string]string{"control-plane": "controller-manager", "app.kubernetes.io/name": "forge-operator"}}
+	Labels: map[string]string{"control-plane": "controller-manager"}}
+
+// WorkloadLabels are a pod's labels a ClusterSPIFFEID can select it by: all
+// but those its controller stamps per revision, which change on each rollout.
+func WorkloadLabels(pod *corev1.Pod) map[string]string {
+	out := map[string]string{}
+	for k, v := range pod.Labels {
+		switch k {
+		case "pod-template-hash", "controller-revision-hash", "statefulset.kubernetes.io/pod-name",
+			"apps.kubernetes.io/pod-index", "batch.kubernetes.io/controller-uid", "controller-uid":
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
 
 // SetOperatorWorkload sets the operator's pod, for its ClusterSPIFFEIDs.
 func SetOperatorWorkload(w OperatorWorkload) {
@@ -216,6 +234,14 @@ func (r *HaganeReconciler) reconcileSpiffe(ctx context.Context, h *hyperv1.Hagan
 			return 0, err
 		}
 		st.Credential = hyperv1.HaganeCredentialSPIFFE
+	} else if left, err := r.operatorTokenLeft(ctx, h); err != nil {
+		return 0, err
+	} else if left {
+		// A mint that started before the move to SPIFFE finished after it:
+		// its token is live, and nobody holds it but its Job's pod.
+		if err := r.retireOperatorToken(ctx, h, conn); err != nil {
+			return 0, err
+		}
 	}
 	r.mark(h, conditionSpiffeReady, metav1.ConditionTrue, "Authenticated",
 		"the operator authenticates to Hagane as "+st.OperatorID+"; its token is revoked")
@@ -389,8 +415,39 @@ func (r *HaganeReconciler) retireOperatorToken(ctx context.Context, h *hyperv1.H
 	if err := client.IgnoreNotFound(r.Delete(ctx, sec)); err != nil {
 		return err
 	}
+	// A mint Job's pod keeps the token as its termination message.
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs, client.InNamespace(h.Namespace),
+		client.MatchingLabels(haganeSelector(h, operatorTokenComponent))); err != nil {
+		return err
+	}
+	for i := range jobs.Items {
+		err := r.Delete(ctx, &jobs.Items[i], client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
 	log.FromContext(ctx).Info("the operator authenticates with its SVID; its token is revoked", "hagane", h.Name)
 	return nil
+}
+
+// operatorTokenLeft says whether the operator's token Secret, or a Job
+// that mints it, is still there while the operator is on its SVID.
+func (r *HaganeReconciler) operatorTokenLeft(ctx context.Context, h *hyperv1.Hagane) (bool, error) {
+	sec := &corev1.Secret{}
+	err := r.Get(ctx, client.ObjectKey{Name: haganeOperatorToken(h), Namespace: h.Namespace}, sec)
+	if err == nil {
+		return true, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	jobs := &batchv1.JobList{}
+	if err := r.List(ctx, jobs, client.InNamespace(h.Namespace),
+		client.MatchingLabels(haganeSelector(h, operatorTokenComponent))); err != nil {
+		return false, err
+	}
+	return len(jobs.Items) > 0, nil
 }
 
 // removeSpiffe undoes spec.spiffe: first a token again, then the bot

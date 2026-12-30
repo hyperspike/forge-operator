@@ -100,6 +100,8 @@ type Error struct {
 	Status int
 	Code   string
 	Detail string
+	// RetryAfter is the answer's Retry-After, as on a 429; 0 if none.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -107,6 +109,19 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("hagane: %d %s: %s", e.Status, e.Code, e.Detail)
 	}
 	return fmt.Sprintf("hagane: %d %s", e.Status, http.StatusText(e.Status))
+}
+
+// RateLimited reports whether err is Hagane's 429, and how long it said
+// to wait: a minute when it didn't say.
+func RateLimited(err error) (time.Duration, bool) {
+	var e *Error
+	if !errors.As(err, &e) || e.Status != http.StatusTooManyRequests {
+		return 0, false
+	}
+	if e.RetryAfter <= 0 {
+		return time.Minute, true
+	}
+	return e.RetryAfter, true
 }
 
 // IsStatus reports whether err is Hagane answering status.
@@ -149,7 +164,11 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, wan
 	if !slices.Contains(want, resp.StatusCode) {
 		var p struct{ Code, Detail string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&p)
-		return &Error{Status: resp.StatusCode, Code: p.Code, Detail: p.Detail}
+		e := &Error{Status: resp.StatusCode, Code: p.Code, Detail: p.Detail}
+		if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
+			e.RetryAfter = time.Duration(n) * time.Second
+		}
+		return e
 	}
 	if out == nil {
 		return nil

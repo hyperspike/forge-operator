@@ -83,6 +83,19 @@ func (r *HaganeReconciler) reconcileOperatorToken(ctx context.Context, h *hyperv
 		// Its SVID, in place of a token (reconcileSpiffe).
 		return 0, nil
 	}
+	if h.Spec.Spiffe != nil && r.APIReader != nil {
+		// Deleting the token Secret on the move to SPIFFE wakes this
+		// reconciler before the cache has the status that says so: a token
+		// minted then would be held by nobody.
+		fresh := &hyperv1.Hagane{}
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(h), fresh); err != nil {
+			return 0, client.IgnoreNotFound(err)
+		}
+		if sp := fresh.Status.Spiffe; sp != nil && sp.Credential == hyperv1.HaganeCredentialSPIFFE {
+			h.Status.Spiffe = sp.DeepCopy()
+			return 0, nil
+		}
+	}
 	return r.reconcileMintedToken(ctx, h, mintedToken{
 		condition: conditionOperatorTokenReady, secret: haganeOperatorToken(h),
 		component: operatorTokenComponent, container: operatorTokenContainer,

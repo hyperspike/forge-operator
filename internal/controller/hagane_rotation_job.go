@@ -160,9 +160,24 @@ func haganeRotationJobSpec(s *hyperv1.HaganeRunnerScaleSet, image, sa string, la
 // CronJobs: the image of the container in its own Pod (named by HOSTNAME,
 // in the namespace of its service account) that runs /manager.
 func OperatorImage(ctx context.Context, c client.Reader) (string, error) {
+	pod, err := OperatorPod(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	for _, ct := range pod.Spec.Containers {
+		if slices.Contains(ct.Command, operatorBinary) || ct.Name == "manager" {
+			return ct.Image, nil
+		}
+	}
+	return "", fmt.Errorf("no manager container in pod %s", pod.Name)
+}
+
+// OperatorPod reads the operator's own pod: POD_NAME, else HOSTNAME, in the
+// namespace of its ServiceAccount token.
+func OperatorPod(ctx context.Context, c client.Reader) (*corev1.Pod, error) {
 	ns, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 	if err != nil {
-		return "", fmt.Errorf("the operator's namespace: %w", err)
+		return nil, fmt.Errorf("the operator's namespace: %w", err)
 	}
 	name := os.Getenv("POD_NAME")
 	if name == "" {
@@ -170,12 +185,7 @@ func OperatorImage(ctx context.Context, c client.Reader) (string, error) {
 	}
 	pod := &corev1.Pod{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: strings.TrimSpace(string(ns)), Name: name}, pod); err != nil {
-		return "", fmt.Errorf("the operator's pod: %w", err)
+		return nil, fmt.Errorf("the operator's pod: %w", err)
 	}
-	for _, ct := range pod.Spec.Containers {
-		if slices.Contains(ct.Command, operatorBinary) || ct.Name == "manager" {
-			return ct.Image, nil
-		}
-	}
-	return "", fmt.Errorf("no manager container in pod %s", name)
+	return pod, nil
 }

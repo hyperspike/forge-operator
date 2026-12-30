@@ -358,7 +358,7 @@ func runManager() {
 		os.Exit(1)
 	}
 	operatorImage = findOperatorImage(mgr.GetAPIReader(), operatorImage)
-	setupOperatorSPIFFE()
+	setupOperatorSPIFFE(mgr.GetAPIReader())
 	mustSetupControllers(mgr,
 		namedController{"Auth", &controller.AuthReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}},
 		namedController{"OAuthApp", &controller.OAuthAppReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
@@ -366,7 +366,8 @@ func runManager() {
 		namedController{"MigrateRepo", &controller.MigrateRepoReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Recorder: mgr.GetEventRecorder("gitea-migraterepo-controller")}},
 		namedController{"Hagane", &controller.HaganeReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr)}},
+			Recorder: mgr.GetEventRecorder("hagane-controller"), UpgradeCheck: haganeCheckReader(mgr),
+			APIReader: mgr.GetAPIReader()}},
 		namedController{"HaganeRunnerScaleSet", &controller.HaganeRunnerScaleSetReconciler{Client: mgr.GetClient(),
 			APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 			Recorder:      mgr.GetEventRecorder("gitea-hagane-runner-scale-set-controller"),
@@ -511,7 +512,7 @@ func findOperatorImage(c client.Reader, image string) string {
 // operator's pod has one (SPIFFE_ENDPOINT_SOCKET), for the JWT-SVIDs it
 // authenticates to Haganes with (docs/design/hagane-spiffe.md §2), and
 // says which pod a ClusterSPIFFEID selects for it.
-func setupOperatorSPIFFE() {
+func setupOperatorSPIFFE(c client.Reader) {
 	src, err := svid.FromEnv(context.Background())
 	if err != nil {
 		setupLog.Error(err, "unable to reach the SPIFFE Workload API")
@@ -521,6 +522,21 @@ func setupOperatorSPIFFE() {
 		controller.SetOperatorSVIDs(src)
 		setupLog.Info("SPIFFE: the operator gets its JWT-SVIDs from the Workload API", "socket", os.Getenv(svid.SocketEnv))
 	}
-	controller.SetOperatorWorkload(controller.OperatorWorkload{Namespace: operatorNamespace(),
-		ServiceAccount: os.Getenv("POD_SERVICE_ACCOUNT")})
+	w := controller.OperatorWorkload{Namespace: operatorNamespace(), ServiceAccount: os.Getenv("POD_SERVICE_ACCOUNT")}
+	if src != nil {
+		// The ClusterSPIFFEID must select this pod by labels it has, which
+		// depend on how the operator was installed (kustomize, Helm, OLM).
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if pod, err := controller.OperatorPod(ctx, c); err != nil {
+			setupLog.Error(err, "reading the operator's pod for its labels; "+
+				"its ClusterSPIFFEIDs select control-plane=controller-manager")
+		} else {
+			w.Labels = controller.WorkloadLabels(pod)
+			if w.ServiceAccount == "" {
+				w.ServiceAccount = pod.Spec.ServiceAccountName
+			}
+		}
+	}
+	controller.SetOperatorWorkload(w)
 }

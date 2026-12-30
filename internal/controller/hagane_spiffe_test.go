@@ -20,9 +20,11 @@ import (
 	"context"
 	"net/http/httptest"
 
+	"github.com/google/uuid"
 	hapi "github.com/hyperspike/hagane/client"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -125,6 +127,36 @@ var _ = Describe("SPIFFE on a Hagane", func() {
 		wake, err := r.reconcileOperatorToken(ctx, h)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(wake).To(BeZero())
+	})
+
+	It("mints no token on a stale status, and collects one minted across the move", func() {
+		_, err := r.reconcileSpiffe(ctx, h)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Update(ctx, h)).To(Succeed())
+
+		By("a reconcile woken by the Secret's deletion, with the cache's older status")
+		r.APIReader = c
+		stale := h.DeepCopy()
+		stale.Status.Spiffe.Credential = hyperv1.HaganeCredentialToken
+		_, err = r.reconcileOperatorToken(ctx, stale)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stale.Status.Spiffe.Credential).To(Equal(hyperv1.HaganeCredentialSPIFFE))
+		jobs := &batchv1.JobList{}
+		Expect(c.List(ctx, jobs, client.InNamespace(DEFAULT))).To(Succeed())
+		Expect(jobs.Items).To(BeEmpty())
+
+		By("a mint Job that finished after the move, and its live token")
+		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: haganeOperatorToken(h) + "-late", Namespace: DEFAULT,
+			Labels: haganeSelector(h, operatorTokenComponent)}}
+		Expect(c.Create(ctx, job)).To(Succeed())
+		api.botTokens[haganeOperatorBot] = append(api.botTokens[haganeOperatorBot], hapi.WorkloadToken{Id: uuid.New(), Name: "late"})
+		_, err = r.reconcileSpiffe(ctx, h)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.List(ctx, jobs, client.InNamespace(DEFAULT))).To(Succeed())
+		Expect(jobs.Items).To(BeEmpty())
+		for _, t := range api.botTokens[haganeOperatorBot] {
+			Expect(t.Revoked).To(BeTrue(), "token %s", t.Name)
+		}
 	})
 
 	It("falls back to a token when the SVID stops working", func() {
