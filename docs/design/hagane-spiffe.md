@@ -1,0 +1,207 @@
+# SPIFFE on Hagane: identities in place of token Secrets, and agents' sandboxes
+
+Status: proposed 2026-12-30, for Dan's review. Stacked on the Hagane PR (`feat/hagane`).
+
+Roadmap row 3 of Hagane still lists two items: agents' sandboxes, and SPIFFE in place of the bot token's Secret. Half of the first is built. R5 moved the agent sandbox to `HaganeRunnerScaleSet.spec.agent`: a RuntimeClass, a deadline, no Kubernetes token, and an egress policy. Nothing in the sandbox has an identity yet, though. Agents reach model providers with a key held as an Actions secret (Hagane 00600's `agent_secrets`) or by going through agentgateway.
+
+This design gives identities to the operator, the scale sets, bot Users and agents' sandboxes, so that SPIFFE takes the place of the Secrets the Hagane path keeps today. It works with SPIRE in two ways:
+
+- **`spireControllerManager`**: SPIRE runs in the cluster with [spire-controller-manager](https://github.com/spiffe/spire-controller-manager). The operator writes the `ClusterSPIFFEID`s for the workloads it runs.
+- **`external`**: any SPIFFE issuer (SPIRE run elsewhere, a commercial implementation, a SPIRE the operator mustn't touch). The operator writes no registrations. It is told the SPIFFE IDs and checks that the workloads get them.
+
+In both modes the operator doesn't install SPIRE.
+
+## What holds a secret today
+
+| Secret | Holder | Lifetime | With SPIFFE |
+|---|---|---|---|
+| `<hagane>-operator-token` | the operator (enterprise bot `forge-operator`) | 30 days, re-minted at 20 by the `operator-token` Job | Bootstrap only. Deleted once the operator's SVID authenticates (§3). |
+| `HaganeRunnerScaleSet.spec.credentialsSecretRef` | the operator (a bot with `org:runners`), with a rotation CronJob | 30 days, rotated daily | Optional. A SPIFFE ID per scale set takes its place, and the CronJob goes (§4). |
+| `<user>-<token>` for a bot `User` | the user's workloads | ≤ 30 days, rotated | Optional. `spec.spiffe` binds the bot to the workload's ID (§5). |
+| `<pod>-token` (a runner's JIT token) | forgejo-runner in one pod | until the pod's one job | Kept. It lives as long as the pod, is owned by it, and forgejo-runner has no other way to register. |
+| The model key in an agent's job (`agent_secrets`) | the agent's process | until rotated by hand | Optional. The sandbox's SVID reaches the provider through workload identity federation (§6). |
+| `<hagane>-scim`, `<hagane>-gitdb-*`, database passwords | Hagane, gitdb, CNPG | | Unchanged. Out of scope. |
+
+## 1. The Hagane resource: `spec.spiffe`
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Hagane
+spec:
+  spiffe:
+    trustDomain: prod.example.com
+    # One of the two:
+    spireControllerManager:
+      className: spire-system-spire     # its ClusterSPIFFEIDs' spec.className; empty for classless
+    external: {}
+    bundle:                             # how Hagane gets the domain's JWT keys; one of
+      endpoint: https://spire-spiffe-oidc-discovery-provider.spire-server.svc/keys
+      caSecretRef: {name: spire-oidc-ca, key: ca.crt}   # for a private CA, through trustCA's mechanism
+      # configMapRef: {name: spire-bundle-jwks, key: bundle.jwks, namespace: spire-server}
+    workloadAPI:                        # how pods the operator makes reach the agent; one of
+      csiDriver: csi.spiffe.io          # default
+      # hostPath: /run/spire/agent-sockets
+      socketName: spire-agent.sock
+```
+
+It is CEL-validated. Exactly one of `spireControllerManager` or `external` is set, exactly one bundle source is given, and `trustDomain` must match the trust domain pattern Hagane accepts.
+
+The reconciler, after `OperatorTokenReady` and before the resources:
+
+1. **Trusts the domain** in the enterprise (`createTrustDomain`, then `updateTrustDomain` when the source changes).
+   - **`bundle.endpoint`**: Hagane fetches the bundle itself and refreshes it as `spiffe_refresh_hint` says, or at once on an unknown `kid`. SPIRE's OIDC discovery provider serves `/keys`, a JWK set whose keys say `use: sig`, which `spiffe.ParseBundle` already takes. SPIRE's own bundle endpoint uses the `https_spiffe` profile by default, which Hagane doesn't speak, so that endpoint is documented as unsupported. An in-cluster endpoint is a private address. Hagane gets **`HAGANE_SPIFFE_PRIVATE_HOSTS`** (new, Hagane side, §7) set to that one host, rather than `HAGANE_SPIFFE_ALLOW_PRIVATE=1`, which would open every private address to every enterprise owner. The CA goes into the trust store as `trustCA` does.
+   - **`bundle.configMapRef`**: SPIRE Server's `k8s_configmap` BundlePublisher with `format = "jwks"` writes the keys to a ConfigMap on every change. The operator watches it and uploads each version with `updateTrustDomain`. Nothing then has to be reachable over the network. The cost is that Hagane can't refetch on an unknown `kid`. A key SPIRE has prepared is in the bundle long before it signs, so only a forced rotation would see a gap, and the gap is as long as the watch takes.
+2. **Reports `SPIFFEReady`**, with reasons `TrustDomainRefused` (Hagane's message), `BundleUnreachable` (the trust domain's `refresh_error`), `ControllerManagerMissing` (`ClusterSPIFFEID` isn't served) and `WorkloadAPIMissing` (the CSI driver isn't registered).
+3. **Puts `HAGANE_SPIFFE_AUDIENCE`** at its default, the base URL. Workloads ask for that audience; `status.spiffe.audience` reports it.
+
+Removing `spec.spiffe` stops trusting the domain (`deleteTrustDomain`), which revokes every SVID credential at once (README, SPIFFE). Before that the operator falls back to tokens: it mints the operator token again (§3), and a scale set without `credentialsSecretRef` is set to `Registered=False/NoCredentials`.
+
+### SPIFFE IDs
+
+The operator names every ID it registers under one path, so they can't collide with IDs people use:
+
+| Workload | SPIFFE ID |
+|---|---|
+| the operator (for one Hagane) | `spiffe://<td>/forge-operator/hagane/<ns>/<hagane>` |
+| a scale set's scaler (on the operator's pod) | `spiffe://<td>/forge-operator/scaleset/<ns>/<name>` |
+| a bot `User`'s workload | from `User.spec.spiffe` (§5); by default `spiffe://<td>/ns/<ns>/sa/<sa>`, spire-controller-manager's own default |
+| an agent scale set's sandbox | `spiffe://<td>/forge-operator/sandbox/<ns>/<name>` |
+
+In `external` mode these are the IDs the operator expects, and the docs give `spire-server entry create` lines for each. Each field that carries an ID (`spec.spiffe.operatorID`, a scale set's `spiffe.id`, a sandbox's `identity.id`) can override it.
+
+## 2. Getting SVIDs in the operator
+
+The operator's Deployment gains an optional Workload API mount (kustomize overlay `config/spiffe`, Helm value `spiffe.enabled`), a `csi.spiffe.io` volume, and `SPIFFE_ENDPOINT_SOCKET`. With it, the operator holds a `workloadapi.JWTSource` (go-spiffe v2) for the life of the process. Without it, no Hagane can use `spec.spiffe`, and `SPIFFEReady` is `False/OperatorHasNoWorkloadAPI`.
+
+A pod gets every SVID whose entry matches it, so one operator pod holds the operator's ID for each Hagane and one ID per scale set. The client asks for one by ID (`jwtsvid.Params{Audience, Subject}`). `internal/hagane.Client` takes a token source in place of a fixed token. It asks for an SVID with the Hagane's audience, at most every 5 minutes or when the one it holds has under a minute left. SPIRE's default JWT-SVID lifetime is 5 minutes. Hagane needs under an hour.
+
+In `spireControllerManager` mode the operator writes a `ClusterSPIFFEID` per ID it needs:
+
+```yaml
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: forge-operator-hagane-hg-<hash>        # cluster-scoped, so the namespace is in the hash
+  labels: {hyperspike.io/hagane: hg, hyperspike.io/hagane-namespace: forge}
+spec:
+  className: spire-system-spire
+  spiffeIDTemplate: spiffe://prod.example.com/forge-operator/hagane/forge/hg
+  namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <operator's namespace>}}
+  podSelector: {matchLabels: {control-plane: controller-manager, app.kubernetes.io/name: forge-operator}}
+  workloadSelectorTemplates: ["k8s:sa:{{ .PodSpec.ServiceAccountName }}"]   # forge-operator-controller-manager
+  jwtTtl: 5m
+```
+
+A `ClusterSPIFFEID` is cluster-scoped, so the operator can't set an owner reference on it. A finalizer on the Hagane and on each scale set deletes them. The RBAC is `spire.spiffe.io/clusterspiffeids` (create, delete, get, list, watch, update) and nothing else of SPIRE's. The pod selector names the operator's own Deployment, and the workload selector names its ServiceAccount, so a pod in the operator's namespace with the same labels doesn't get the ID.
+
+## 3. The operator's own credential
+
+1. On a new install, the `operator-token` Job mints the bootstrap token as now. The operator needs it to trust the domain and to bind its bot.
+2. With `SPIFFEReady`, the operator binds the enterprise bot `forge-operator` to its ID (`updateEnterpriseBot`, `spiffe_id`). It then makes one call with an SVID (`getEnterpriseBot`) and checks it acted as that bot.
+3. If that worked, it revokes the bootstrap token, deletes `<hagane>-operator-token`, and records `status.operatorCredential: SPIFFE`. From then on every call (Users, Orgs, Repos, audit settings) authenticates with an SVID.
+4. Recovery stays possible. If SVIDs stop working (the trust domain is broken, SPIRE is down, the binding was removed by hand), the operator runs the `operator-token` Job again. The Job reaches the database, not the API. It reports `OperatorTokenReady=True/FellBackToToken` and goes back to step 2 when `SPIFFEReady` returns.
+
+The bootstrap token therefore lives for minutes rather than 30 days, and while SPIRE is healthy no long-lived credential to the enterprise's owner bot exists in the cluster.
+
+## 4. Scale sets
+
+```yaml
+kind: HaganeRunnerScaleSet
+spec:
+  url: https://hg.forge.svc:8443
+  haganeRef: {name: hg}                 # new, optional: a Hagane this operator runs
+  spiffe: {}                            # in place of credentialsSecretRef
+  # spiffe: {id: spiffe://prod.example.com/ci/scaler-a}   # external mode, or an override
+```
+
+CEL requires exactly one of `credentialsSecretRef` or `spiffe`. `spiffe` needs `haganeRef` (for the trust domain and mode) or, without one, `spiffe.id` and `spiffe.trustDomain`, for a Hagane the operator doesn't run.
+
+With `spiffe`:
+
+- The operator makes the scaler bot itself. It is an org bot named `scaler-<name>`, with `org:runners` (`repo:runners` with `repository`), bound to the scale set's ID. The operator makes it with its own credential, so `spiffe` needs a `haganeRef`. With `external` and no `haganeRef`, the bot and its binding are the user's to make, and the operator only uses the ID.
+- It writes the scale set's `ClusterSPIFFEID` on its own pod (§2) in controller-manager mode.
+- There is no Secret, rotation or CronJob. The rotation's lease, the 30-day tokens and `hagane_rotation_job.go` aren't used for this scale set. `status.credential` says `SPIFFE`.
+- Runner pods don't change. They still get their JIT token, never the scaler's identity.
+
+Why one ID per scale set and not the operator's own bot: Hagane binds one bot per SPIFFE ID. The operator's bot is an enterprise owner, and a scale set needs only `org:runners` in one org. Keeping them apart keeps a scale set from reaching more than its own org's runners.
+
+## 5. Bot Users
+
+```yaml
+kind: User
+spec:
+  instance: {kind: Hagane, name: hg}
+  bot: true
+  spiffe:
+    serviceAccount: {namespace: triage, name: triage-bot}   # controller-manager mode: the operator registers it
+    # id: spiffe://prod.example.com/ci/triage              # external, or a fixed ID
+  tokens: []                                                # may now be empty
+```
+
+- The bot is bound to the ID (`spiffe_id` on `createEnterpriseBot` / `updateEnterpriseBot`). A conflict (`spiffe_id_taken`) is `Ready=False/SPIFFEIDTaken`.
+- In controller-manager mode, `serviceAccount` makes a `ClusterSPIFFEID` for that namespace and ServiceAccount, with the default template `spiffe://<td>/ns/<ns>/sa/<sa>`. Pods mount the Workload API themselves. The docs show the `csi.spiffe.io` volume, and spiffe-helper for a client that wants a file.
+- The ID must be the bot's alone. The operator refuses an ID under `/forge-operator/` (its own and its sandboxes', §6).
+- `tokens` stays, for clients that can't fetch an SVID. Both may be set while moving over.
+- Pods send the SVID as their bearer token. For git over HTTPS they send it as the password, which needs Hagane's git proxy change (§7).
+
+## 6. Agents' sandboxes
+
+```yaml
+kind: HaganeRunnerScaleSet
+spec:
+  class: Agent
+  dockerInDocker: false
+  agent:
+    runtimeClassName: gvisor
+    maxDurationMinutes: 60
+    egress: {modelGateway: {name: agentgateway, namespace: ai, port: 8080}}
+    identity:                             # new
+      id: ""                              # default spiffe://<td>/forge-operator/sandbox/<ns>/<name>
+      tokenFiles:                         # optional: spiffe-helper keeps these fresh
+      - audience: https://api.anthropic.com
+        path: /var/run/secrets/anthropic.com/token
+        env: ANTHROPIC_IDENTITY_TOKEN_FILE
+```
+
+- **The identity.** In controller-manager mode the operator writes a `ClusterSPIFFEID` for the scale set's pods. Its pod selector is the scale set's label and its workload selector is the pod's ServiceAccount. All of a scale set's pods share the identity, as they share its policy. The runner container gets the Workload API read-only (CSI) and `SPIFFE_ENDPOINT_SOCKET`. The sandbox's `automountServiceAccountToken: false` stays, because the CSI driver attests the pod through the kubelet, not with its token. No egress rule is added: the socket is on the node.
+- **Token files.** For a provider that wants a file (the Anthropic SDK's `ANTHROPIC_IDENTITY_TOKEN_FILE`, [WIF with SPIFFE](https://platform.claude.com/docs/en/manage-claude/wif-providers/spiffe)), a spiffe-helper native sidecar writes each audience's JWT-SVID to a memory-backed `emptyDir` and sets the env on the runner. The job's process, and so the agent, reads it there. The federation rule's other values (`ANTHROPIC_FEDERATION_RULE_ID` and the rest) aren't secrets and come through `template`'s env or Actions variables.
+- **agentgateway.** No change is needed now. The gateway still checks the job's Actions OIDC token for `hagane_models`. A gateway that wants the sandbox's SVID as well can check it against the same trust domain. The docs show the CEL rule.
+- **What this replaces.** A model key granted through `agent_secrets` can go. The agent's credential to the provider is then a 5-minute SVID that is useless outside its audience, and the provider's federation rule pins it to this scale set's ID.
+
+**The risk: an agent can ask for any audience.** Code in the sandbox can fetch an SVID for Hagane's audience as easily as for Anthropic's. That is harmless only while no bot is bound to the sandbox's ID. Three guards:
+
+1. The operator never binds a bot to an ID under `/forge-operator/sandbox/`, and refuses a `User.spec.spiffe` there.
+2. Hagane refuses to bind a bot to an ID that a trust domain marks as not bindable. A trust domain gains `unbindable_prefixes` (new, Hagane side, §7), which the operator sets to `spiffe://<td>/forge-operator/sandbox/`. A binding made by hand through the API or SPA is then refused as well.
+3. An SVID whose subject has no bot is already refused (README, SPIFFE), so an unbound sandbox SVID gets nothing from Hagane.
+
+The pod's Hagane credentials remain what Hagane gives the job: the Actions job token and `HAGANE_AGENT_TOKEN`. SPIFFE in the sandbox is for what lies outside Hagane.
+
+## 7. Hagane-side changes
+
+Small, on a Hagane branch `spiffe-operator`, migration claimed 00860–00869:
+
+1. **git over HTTPS with an SVID.** Today `gitproxy` passes any JWT to gitdb untouched (`spiffe.LooksLikeJWT`), so a bot's SVID can't clone. The proxy will try the SVID verifier first. On success it exchanges the SVID for a git token as it does for an API token, and on failure it passes the JWT on, as now, for gitdb's own issuer tokens.
+2. **`HAGANE_SPIFFE_PRIVATE_HOSTS`.** A comma-separated list of hosts whose bundle endpoints may be private, so an in-cluster discovery provider works without `HAGANE_SPIFFE_ALLOW_PRIVATE=1`. It still goes through `internal/egress`.
+3. **`unbindable_prefixes` on trust domains** (00860), checked on every bot binding (org bots and enterprise bots) and on a trust domain update that would make an existing binding unbindable (409).
+4. **`x-passkey-service: allow`** on `createTrustDomain`, `updateTrustDomain` and `updateEnterpriseBot` (only for `spiffe_id`), so that the operator, an enterprise service account, can do steps 1 and 3 in an enterprise that requires passkeys. **This is a policy change that needs Dan's approval.** Without it, `spec.spiffe` works only in enterprises that don't require passkeys. `createEnterpriseBotToken` has the same gap today, for the bootstrap token.
+
+## Phases
+
+| Phase | Where | What |
+|---|---|---|
+| **S0** | Hagane | §7: git proxy, private hosts, unbindable prefixes, passkey-service. |
+| **S1** | forge-operator | `spec.spiffe` (both modes and both bundle sources), `SPIFFEReady`, the operator's Workload API mount, the SVID token source in `internal/hagane`. |
+| **S2** | forge-operator | The operator's credential on SVIDs (§3), with the token fallback. |
+| **S3** | forge-operator | Scale sets with `spiffe` and `haganeRef` (§4). |
+| **S4** | forge-operator | Bot Users' `spec.spiffe` (§5). |
+| **S5** | forge-operator | The sandbox's identity and token files (§6). |
+| **S6** | both | A trial on minikube profile `hagane` with SPIRE's Helm chart (spire-server, spire-agent, the CSI driver, spire-controller-manager, the OIDC discovery provider), and one external-mode run against a SPIRE outside the cluster, as in the Forgejo spike (`hack/spikes/spire-workload-identity.sh`). |
+
+Tests: envtest with the `ClusterSPIFFEID` CRD vendored from spire-controller-manager. A fake Workload API comes from go-spiffe's `workloadapi` test server, and SVIDs are signed by a test key whose bundle Hagane's fake trusts.
+
+## Open questions
+
+1. **The bundle source to recommend in the guide:** the discovery provider's endpoint (Hagane refetches on an unknown `kid`, but needs `HAGANE_SPIFFE_PRIVATE_HOSTS`), or the BundlePublisher ConfigMap mirrored by the operator (no network path, but a forced rotation leaves a gap). Both are built either way. Proposed: the endpoint.
+2. **The passkey-service policy change** in §7.4.
+3. **Scaler identity:** one SPIFFE ID and one bot per scale set (proposed), or the operator's own owner bot running every scale set it manages (simpler, but each scale set could then reach every org).
+4. **Dropping a scale set's rotation CronJob** when it uses `spiffe` (proposed), or keeping token rotation available beside it.
