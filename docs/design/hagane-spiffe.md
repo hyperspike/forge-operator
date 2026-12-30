@@ -178,12 +178,15 @@ The pod's Hagane credentials remain what Hagane gives the job: the Actions job t
 
 ## 7. Hagane-side changes
 
-Small, on a Hagane branch `spiffe-operator`, migration claimed 00860–00869:
+These are on Hagane's branch `spiffe-operator`, migration 00860 (built as S0):
 
-1. **git over HTTPS with an SVID.** Today `gitproxy` passes any JWT to gitdb untouched (`spiffe.LooksLikeJWT`), so a bot's SVID can't clone. The proxy will try the SVID verifier first. On success it exchanges the SVID for a git token as it does for an API token, and on failure it passes the JWT on, as now, for gitdb's own issuer tokens.
-2. **`HAGANE_SPIFFE_PRIVATE_HOSTS`.** A comma-separated list of hosts whose bundle endpoints may be private, so an in-cluster discovery provider works without `HAGANE_SPIFFE_ALLOW_PRIVATE=1`. It still goes through `internal/egress`.
-3. **`unbindable_prefixes` on trust domains** (00860), checked on every bot binding (org bots and enterprise bots) and on a trust domain update that would make an existing binding unbindable (409).
-4. **`x-passkey-service: allow`** on `createTrustDomain`, `updateTrustDomain` and `updateEnterpriseBot` (only for `spiffe_id`), so that the operator, an enterprise service account, can do steps 1 and 3 in an enterprise that requires passkeys. **This is a policy change that needs Dan's approval.** Without it, `spec.spiffe` works only in enterprises that don't require passkeys. `createEnterpriseBotToken` has the same gap today, for the bootstrap token.
+1. **git over HTTPS with an SVID.** Until now `gitproxy` passed any JWT to gitdb untouched (`spiffe.LooksLikeJWT`), so a bot's SVID couldn't clone. The proxy now authenticates it first and exchanges an SVID as it does an API token. A JWT that isn't an SVID (a git token Hagane issued) still goes to gitdb.
+2. **`HAGANE_SPIFFE_PRIVATE_HOSTS`.** A comma-separated list of host names whose bundle endpoints may be private, so an in-cluster discovery provider works without `HAGANE_SPIFFE_ALLOW_PRIVATE=1`. The check is on the URL's name (`egress.ClientAllowingHosts`). Any other name, even one that resolves to the same address, stays public-only.
+3. **`unbindable_prefixes` on trust domains,** enforced by a trigger on every binding (org bots, enterprise bots, or SQL). Making a prefix unbindable while a bot is bound under it gets a 409, and SVIDs already accepted under a new prefix are revoked.
+4. **`x-passkey-service: allow`** on `createTrustDomain` and `updateTrustDomain` (approved). `updateEnterpriseBot` isn't passkey-gated, so it needed nothing.
+5. **Found while building, and fixed:**
+   - **An enterprise's SVIDs are verified only with its own bundle.** Before, a JWT-SVID verified against the bundle of any enterprise that trusted a domain of the same name, and then logged in as the bot bound to its subject, in whichever enterprise. An owner of one enterprise could upload keys for `acme.example` and act as another enterprise's bots. They could also refuse that enterprise's SVIDs by reusing its `kid`. `TestSPIFFEOtherEnterprise` reproduces both.
+   - **A key rotation no longer revokes every SVID.** A bundle change revoked every SVID credential of the domain. SPIRE adds a JWT key at every rotation while its agent keeps serving SVIDs that the older key signed. A workload's next request then failed until its SVID was re-fetched. Credentials now keep their `kid`, and a change revokes only those whose key was removed or replaced.
 
 ## Phases
 
