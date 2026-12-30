@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -65,6 +67,15 @@ type fakeHaganeAPI struct {
 	localPolicy     string
 	passkeyRequired bool
 	now             func() time.Time
+
+	// trustDomains are the enterprise's SPIFFE trust domains, by name, as
+	// the bodies that made or last changed them; svidAudience is the
+	// audience an SVID must have. An SVID is "svid:<id>|<audience>"
+	// (fakeSVIDs), and acts as the bot bound to id.
+	trustDomains map[string]map[string]any
+	svidAudience string
+	// svidRefused refuses every SVID.
+	svidRefused bool
 }
 
 type fakeInvite struct {
@@ -96,7 +107,8 @@ func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 		teams: map[string]map[string]*fakeTeam{}, orgHooks: map[string]*[]hapi.Webhook{}, repos: map[string]*fakeRepo{},
 		bots: map[string]*hapi.Bot{}, botTokens: map[string][]hapi.WorkloadToken{}, conns: map[string]hapi.CreateImportConnection{},
 		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test",
-		people: map[string]bool{}, disabled: map[string]bool{}, invites: map[string]*fakeInvite{}, now: time.Now}
+		people: map[string]bool{}, disabled: map[string]bool{}, invites: map[string]*fakeInvite{}, now: time.Now,
+		trustDomains: map[string]map[string]any{}}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -173,18 +185,48 @@ func (f *fakeHaganeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.serveSCIM(w, r)
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer "+f.token {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if auth := r.Header.Get("Authorization"); auth != "Bearer "+f.token && !f.svidOK(strings.TrimPrefix(auth, "Bearer ")) {
 		problem(w, http.StatusUnauthorized, "bad token")
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if r.Method != http.MethodGet {
 		f.calls = append(f.calls, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/api/v1"))
 	}
 	mux := http.NewServeMux()
 	f.routes(mux)
 	mux.ServeHTTP(w, r)
+}
+
+// svidOK is whether tok is an SVID the fake accepts: for its audience,
+// of a bot bound to its ID, in a trust domain it trusts.
+func (f *fakeHaganeAPI) svidOK(tok string) bool {
+	rest, ok := strings.CutPrefix(tok, "svid:")
+	if !ok || f.svidRefused {
+		return false
+	}
+	id, aud, _ := strings.Cut(rest, "|")
+	if aud != f.svidAudience {
+		return false
+	}
+	td, _, _ := strings.Cut(strings.TrimPrefix(id, "spiffe://"), "/")
+	if f.trustDomains[td] == nil {
+		return false
+	}
+	for _, b := range f.bots {
+		if b.SpiffeId != nil && *b.SpiffeId == id {
+			return true
+		}
+	}
+	return false
+}
+
+// fakeSVIDs gives the fake's SVIDs.
+type fakeSVIDs struct{}
+
+func (fakeSVIDs) JWT(_ context.Context, id, aud string) (string, error) {
+	return "svid:" + id + "|" + aud, nil
 }
 
 //nolint:gocyclo // one handler per route
@@ -656,6 +698,7 @@ func orNil[T any](s []T) []T {
 	return s
 }
 
+//nolint:gocyclo // one handler per route
 func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 	const e = "/api/v1/enterprises/{e}"
 	mux.HandleFunc("GET /api/v1/users/{login}", func(w http.ResponseWriter, r *http.Request) {
@@ -750,8 +793,21 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("PATCH "+e+"/bots/{login}", func(w http.ResponseWriter, r *http.Request) {
 		b := f.bots[r.PathValue("login")]
-		if u := decode[hapi.UpdateBot](r); u.DisplayName != nil {
+		if b == nil {
+			problem(w, http.StatusNotFound, "no bot")
+			return
+		}
+		u := decode[hapi.UpdateBot](r)
+		if u.DisplayName != nil {
 			b.DisplayName = *u.DisplayName
+		}
+		if u.SpiffeId != nil {
+			if *u.SpiffeId == "" {
+				b.SpiffeId = nil
+			} else {
+				id := *u.SpiffeId
+				b.SpiffeId = &id
+			}
 		}
 		writeJSON(w, http.StatusOK, b)
 	})
@@ -779,6 +835,7 @@ func (f *fakeHaganeAPI) enterpriseRoutes(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	f.trustDomainRoutes(mux, e)
 	mux.HandleFunc("POST "+e+"/import-connections", func(w http.ResponseWriter, r *http.Request) {
 		b := decode[hapi.CreateImportConnection](r)
 		id := uuid.New()
@@ -906,4 +963,40 @@ func (f *fakeHaganeAPI) serveSCIM(w http.ResponseWriter, r *http.Request) {
 		f.scim[id].Active = false
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// trustDomainRoutes are the enterprise's SPIFFE trust domains, at e.
+func (f *fakeHaganeAPI) trustDomainRoutes(mux *http.ServeMux, e string) {
+	mux.HandleFunc("GET "+e+"/trust-domains/{td}", func(w http.ResponseWriter, r *http.Request) {
+		td := f.trustDomains[r.PathValue("td")]
+		if td == nil {
+			problem(w, http.StatusNotFound, "not trusted")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{fieldName: r.PathValue("td"), "keys": []any{}, "refresh_error": "",
+			"created_at": time.Now()})
+	})
+	mux.HandleFunc("POST "+e+"/trust-domains", func(w http.ResponseWriter, r *http.Request) {
+		b := decode[map[string]any](r)
+		name, _ := b[fieldName].(string)
+		if f.trustDomains[name] != nil {
+			problem(w, http.StatusConflict, "already trusted")
+			return
+		}
+		f.trustDomains[name] = b
+		writeJSON(w, http.StatusCreated, map[string]any{fieldName: name, "keys": []any{}, "refresh_error": "", "created_at": time.Now()})
+	})
+	mux.HandleFunc("PATCH "+e+"/trust-domains/{td}", func(w http.ResponseWriter, r *http.Request) {
+		td := f.trustDomains[r.PathValue("td")]
+		if td == nil {
+			problem(w, http.StatusNotFound, "not trusted")
+			return
+		}
+		maps.Copy(td, decode[map[string]any](r))
+		writeJSON(w, http.StatusOK, map[string]any{fieldName: r.PathValue("td"), "keys": []any{}, "refresh_error": "", "created_at": time.Now()})
+	})
+	mux.HandleFunc("DELETE "+e+"/trust-domains/{td}", func(w http.ResponseWriter, r *http.Request) {
+		delete(f.trustDomains, r.PathValue("td"))
+		w.WriteHeader(http.StatusNoContent)
+	})
 }

@@ -53,6 +53,7 @@ import (
 	hclient "hyperspike.io/forge-operator/internal/client"
 	"hyperspike.io/forge-operator/internal/controller"
 	"hyperspike.io/forge-operator/internal/crds"
+	"hyperspike.io/forge-operator/internal/svid"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -353,6 +354,7 @@ func runManager() {
 		os.Exit(1)
 	}
 	operatorImage = findOperatorImage(mgr.GetAPIReader(), operatorImage)
+	setupOperatorSPIFFE()
 	mustSetupControllers(mgr,
 		namedController{"Auth", &controller.AuthReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}},
 		namedController{"OAuthApp", &controller.OAuthAppReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
@@ -499,4 +501,22 @@ func findOperatorImage(c client.Reader, image string) string {
 			"so their tokens rotate only while the operator runs (set --operator-image)")
 	}
 	return image
+}
+
+// setupOperatorSPIFFE connects to the SPIFFE Workload API, when the
+// operator's pod has one (SPIFFE_ENDPOINT_SOCKET), for the JWT-SVIDs it
+// authenticates to Haganes with (docs/design/hagane-spiffe.md §2), and
+// says which pod a ClusterSPIFFEID selects for it.
+func setupOperatorSPIFFE() {
+	src, err := svid.FromEnv(context.Background())
+	if err != nil {
+		setupLog.Error(err, "unable to reach the SPIFFE Workload API")
+		os.Exit(1)
+	}
+	if src != nil {
+		controller.SetOperatorSVIDs(src)
+		setupLog.Info("SPIFFE: the operator gets its JWT-SVIDs from the Workload API", "socket", os.Getenv(svid.SocketEnv))
+	}
+	controller.SetOperatorWorkload(controller.OperatorWorkload{Namespace: operatorNamespace(),
+		ServiceAccount: os.Getenv("POD_SERVICE_ACCOUNT")})
 }

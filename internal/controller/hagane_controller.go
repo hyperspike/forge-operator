@@ -89,6 +89,9 @@ type HaganeReconciler struct {
 	// RegistryJWKS reads a finished registry-jwks Job; nil is
 	// PodStatusJWKSReader.
 	RegistryJWKS RegistryJWKSReader
+	// SpireServed says whether spire-controller-manager's CRD is
+	// installed; nil asks the API server.
+	SpireServed *bool
 }
 
 // +kubebuilder:rbac:groups=hyperspike.io,resources=haganes,verbs=get;list;watch;create;update;patch;delete
@@ -396,6 +399,11 @@ func (r *HaganeReconciler) reconcileInstall(ctx context.Context, h *hyperv1.Haga
 		return ctrl.Result{}, err
 	}
 	res = soonest(res, ctrl.Result{RequeueAfter: tokenWake})
+	spiffeWake, err := r.reconcileSpiffe(ctx, h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	res = soonest(res, ctrl.Result{RequeueAfter: spiffeWake})
 	if err := r.reconcileScimToken(ctx, h); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -429,6 +437,9 @@ func (r *HaganeReconciler) finalizeHagane(ctx context.Context, h *hyperv1.Hagane
 		if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
 			return err
 		}
+	}
+	if err := deleteClusterSPIFFEIDs(ctx, r.Client, h, r.spireServed()); err != nil {
+		return err
 	}
 	if controllerutil.RemoveFinalizer(h, haganeFinalizer) {
 		return r.Update(ctx, h)

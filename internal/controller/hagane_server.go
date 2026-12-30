@@ -228,6 +228,11 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 		{Name: tmpVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "export", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	}
+	if host := spiffePrivateHost(h); host != "" {
+		// SPIRE's discovery provider in the cluster: a private address
+		// Hagane may fetch the trust domain's keys from, and no other.
+		env = append(env, corev1.EnvVar{Name: "HAGANE_SPIFFE_PRIVATE_HOSTS", Value: host})
+	}
 	if haganeValkeyOn(h) {
 		env = append(env,
 			corev1.EnvVar{Name: "HAGANE_VALKEY_URL", Value: "valkey://" + haganeValkey(h) + "." + h.Namespace + ".svc:6379"},

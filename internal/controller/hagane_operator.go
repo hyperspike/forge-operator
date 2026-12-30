@@ -79,6 +79,10 @@ func (r *HaganeReconciler) reconcileOperatorToken(ctx context.Context, h *hyperv
 		r.mark(h, conditionOperatorTokenReady, metav1.ConditionFalse, reasonProgressing, "waiting for the enterprise")
 		return 0, nil
 	}
+	if sp := h.Status.Spiffe; sp != nil && sp.Credential == hyperv1.HaganeCredentialSPIFFE {
+		// Its SVID, in place of a token (reconcileSpiffe).
+		return 0, nil
+	}
 	return r.reconcileMintedToken(ctx, h, mintedToken{
 		condition: conditionOperatorTokenReady, secret: haganeOperatorToken(h),
 		component: operatorTokenComponent, container: operatorTokenContainer,

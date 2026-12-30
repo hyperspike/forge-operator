@@ -54,6 +54,28 @@ var _ = Describe("Hagane validation", func() {
 	It("takes the sample", func() {
 		Expect(create(func(*hyperv1.Hagane) {})).To(Succeed())
 	})
+	It("needs one SPIFFE mode and one bundle source", func() {
+		spiffe := func(m func(*hyperv1.HaganeSpiffeSpec)) func(*hyperv1.Hagane) {
+			return func(h *hyperv1.Hagane) {
+				h.Spec.Spiffe = &hyperv1.HaganeSpiffeSpec{TrustDomain: "prod.example.com",
+					SpireControllerManager: &hyperv1.HaganeSpireControllerManager{},
+					Bundle:                 hyperv1.HaganeSpiffeBundle{Endpoint: "https://oidc.example.com/keys"}}
+				m(h.Spec.Spiffe)
+			}
+		}
+		Expect(create(spiffe(func(*hyperv1.HaganeSpiffeSpec) {}))).To(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) { s.External = &hyperv1.HaganeSpiffeExternal{} }))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) { s.SpireControllerManager = nil }))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) { s.Bundle.Endpoint = "" }))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) {
+			s.Bundle.ConfigMapRef = &hyperv1.HaganeConfigMapKeyRef{Name: "b"}
+		}))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) { s.Bundle.Endpoint = "http://oidc.example.com/keys" }))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) { s.TrustDomain = "Prod.Example" }))).NotTo(Succeed())
+		Expect(create(spiffe(func(s *hyperv1.HaganeSpiffeSpec) {
+			s.WorkloadAPI = hyperv1.HaganeWorkloadAPI{CSIDriver: "csi.spiffe.io", HostPath: "/run/spire"}
+		}))).NotTo(Succeed())
+	})
 	It("needs exactly one of ingress and gateway", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Ingress = nil })).NotTo(Succeed())
 		Expect(create(func(h *hyperv1.Hagane) {

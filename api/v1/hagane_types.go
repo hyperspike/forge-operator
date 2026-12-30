@@ -185,6 +185,13 @@ type HaganeSpec struct {
 	// +optional
 	TrustCA *corev1.LocalObjectReference `json:"trustCA,omitempty"`
 
+	// spiffe has the Hagane trust a SPIFFE trust domain, and the operator
+	// authenticate to it with JWT-SVIDs in place of its token Secret
+	// (docs/design/hagane-spiffe.md). Removing it stops trusting the
+	// domain, which revokes every SVID Hagane accepted from it.
+	// +optional
+	Spiffe *HaganeSpiffeSpec `json:"spiffe,omitempty"`
+
 	// env adds environment variables to Hagane's pods, such as
 	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
 	// sets keeps the operator's value.
@@ -753,6 +760,10 @@ type HaganeStatus struct {
 	// +listMapKey=slug
 	// +optional
 	IdentityProviders []HaganeIdentityProviderStatus `json:"identityProviders,omitempty"`
+
+	// spiffe is what the operator set up for spec.spiffe.
+	// +optional
+	Spiffe *HaganeSpiffeStatus `json:"spiffe,omitempty"`
 }
 
 // +kubebuilder:object:root=true

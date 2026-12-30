@@ -92,6 +92,24 @@ func haganeFor(ctx context.Context, c client.Client, inst hyperv1.InstanceType, 
 		}
 		return nil, "", "", err
 	}
+	return haganeConnFor(ctx, c, h)
+}
+
+// haganeConnFor connects to Hagane h as the operator: with its SVID once
+// its bot is bound to it, otherwise with its token.
+func haganeConnFor(ctx context.Context, c client.Client, h *hyperv1.Hagane) (*haganeConn, string, string, error) {
+	key := client.ObjectKeyFromObject(h)
+	if sp := h.Status.Spiffe; sp != nil && sp.Credential == hyperv1.HaganeCredentialSPIFFE {
+		// The operator's JWT-SVID, once its bot is bound to it (§3).
+		id, aud := sp.OperatorID, sp.Audience
+		api, err := newHaganeAPI(haganeAPIBase(h, &corev1.Secret{}), func(ctx context.Context) (string, error) {
+			return operatorSVIDs.JWT(ctx, id, aud)
+		})
+		if err != nil {
+			return nil, "", "", err
+		}
+		return &haganeConn{hagane: h, enterprise: h.Status.Enterprise, api: api}, "", "", nil
+	}
 	sec := &corev1.Secret{}
 	err := c.Get(ctx, client.ObjectKey{Name: haganeOperatorToken(h), Namespace: h.Namespace}, sec)
 	if apierrors.IsNotFound(err) || (err == nil && len(sec.Data[fieldToken]) == 0) {
@@ -101,17 +119,27 @@ func haganeFor(ctx context.Context, c client.Client, inst hyperv1.InstanceType, 
 		return nil, "", "", err
 	}
 	token := strings.TrimSpace(string(sec.Data[fieldToken]))
-	api, err := hapi.NewClientWithResponses(haganeAPIBase(h, sec),
-		hapi.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
-		hapi.WithRequestEditorFn(func(_ context.Context, r *http.Request) error {
-			r.Header.Set("Authorization", "Bearer "+token)
-			r.Header.Set("User-Agent", "forge-operator")
-			return nil
-		}))
+	api, err := newHaganeAPI(haganeAPIBase(h, sec), func(context.Context) (string, error) { return token, nil })
 	if err != nil {
 		return nil, "", "", err
 	}
 	return &haganeConn{hagane: h, enterprise: string(sec.Data[fieldEnterprise]), api: api}, "", "", nil
+}
+
+// newHaganeAPI is Hagane's generated client at base, authenticating with
+// the bearer credential auth gives for each request.
+func newHaganeAPI(base string, auth func(context.Context) (string, error)) (*hapi.ClientWithResponses, error) {
+	return hapi.NewClientWithResponses(base,
+		hapi.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
+		hapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+			cred, err := auth(ctx)
+			if err != nil {
+				return err
+			}
+			r.Header.Set("Authorization", "Bearer "+cred)
+			r.Header.Set("User-Agent", "forge-operator")
+			return nil
+		}))
 }
 
 // statusOf is a generated response: its status, and its Body field.
