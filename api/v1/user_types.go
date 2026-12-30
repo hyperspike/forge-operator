@@ -126,18 +126,19 @@ type UserSpec struct {
 }
 
 // UserSpiffe is the SPIFFE ID a bot is bound to.
-// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) || has(self.id)",message="set serviceAccount or id"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) != has(self.id)",message="set one of serviceAccount and id"
 type UserSpiffe struct {
-	// serviceAccount registers its pods with spire-controller-manager, on
-	// a Hagane in spireControllerManager mode, as
-	// spiffe://<trust domain>/ns/<namespace>/sa/<name> unless id is set.
-	// Its pods mount the Workload API (the csi.spiffe.io driver) themselves.
+	// serviceAccount is the bot, in the User's namespace: its ID is
+	// spiffe://<trust domain>/ns/<namespace>/sa/<name>, which the operator
+	// registers with spire-controller-manager on a Hagane in
+	// spireControllerManager mode, once the bot is bound to it. Its pods
+	// mount the Workload API (the csi.spiffe.io driver) themselves.
 	// +optional
 	ServiceAccount *UserSpiffeServiceAccount `json:"serviceAccount,omitempty"`
 
 	// id is the SPIFFE ID, for an issuer the operator doesn't register
-	// with, or in place of serviceAccount's. IDs under /forge-operator/
-	// are the operator's own and its sandboxes', and are refused.
+	// with: it registers nothing. IDs under /forge-operator/ are the
+	// operator's own and its sandboxes', and are refused.
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^spiffe://[a-z0-9._-]+/.+`
 	// +kubebuilder:validation:XValidation:rule="!self.matches('^spiffe://[^/]+/forge-operator(/|$)')",message="IDs under /forge-operator/ are the operator's own"
@@ -157,11 +158,6 @@ type UserSpiffe struct {
 
 // UserSpiffeServiceAccount is a ServiceAccount whose pods are a bot.
 type UserSpiffeServiceAccount struct {
-	// namespace of the ServiceAccount; defaults to the User's.
-	// +kubebuilder:validation:MaxLength=63
-	// +optional
-	Namespace string `json:"namespace,omitempty"`
-
 	// name of the ServiceAccount.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

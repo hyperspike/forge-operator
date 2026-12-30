@@ -713,6 +713,10 @@ func (r *HaganeRunnerScaleSetReconciler) finalize(ctx context.Context, s *hyperv
 		if ident, blocked, err = r.scaleSetSpiffe(ctx, s); err == nil && blocked != nil {
 			err = errors.New(blocked.message)
 		}
+		// Only the ID it has used: the spec may name another since.
+		if err == nil && (s.Status.Credential != hyperv1.HaganeCredentialSPIFFE || s.Status.SpiffeID != ident.id) {
+			err = errors.New("the scale set never authenticated with its SVID")
+		}
 		var ca []byte
 		if err == nil {
 			ca, err = r.haganeCA(ctx, s)

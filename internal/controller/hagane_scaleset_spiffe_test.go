@@ -210,14 +210,39 @@ var _ = Describe("HaganeRunnerScaleSet with SPIFFE", func() {
 	})
 
 	It("binds no bot to an ID the operator's pod doesn't hold", func() {
-		operatorSVIDs = refusingSVIDs{refuse: "spiffe://" + td + "/ci/deployer"}
-		Expect(k8sClient.Create(ctx, newScaleSet(func(s *hyperv1.HaganeRunnerScaleSetSpec) {
-			s.Spiffe.ID = "spiffe://" + td + "/ci/deployer"
-		}))).To(Succeed())
+		operatorSVIDs = refusingSVIDs{refuse: id}
+		Expect(k8sClient.Create(ctx, newScaleSet(nil))).To(Succeed())
 		s := reconcileOnce()
 		Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Reason).To(Equal(reasonSVIDUnavailable))
 		Expect(api.orgBots).To(BeEmpty())
 	})
+
+	DescribeTable("refuses another workload's ID",
+		func(other string, external bool) {
+			if external {
+				h.Spec.Spiffe.SpireControllerManager, h.Spec.Spiffe.External = nil, &hyperv1.HaganeSpiffeExternal{}
+				h.Spec.Spiffe.OperatorID = "spiffe://" + td + "/ops/forge-operator"
+				Expect(k8sClient.Update(ctx, h)).To(Succeed())
+				h.Status.Spiffe.OperatorID = h.Spec.Spiffe.OperatorID
+				Expect(k8sClient.Status().Update(ctx, h)).To(Succeed())
+			}
+			Expect(k8sClient.Create(ctx, newScaleSet(func(s *hyperv1.HaganeRunnerScaleSetSpec) {
+				s.Spiffe.ID = other
+				if external {
+					s.HaganeRef = nil
+				}
+			}))).To(Succeed())
+			s := reconcileOnce()
+			Expect(meta.FindStatusCondition(s.Status.Conditions, conditionReady).Reason).To(Equal(reasonSPIFFEIDRefused))
+			Expect(api.orgBots).To(BeEmpty())
+			Expect(entry()).To(BeNil())
+		},
+		Entry("the operator's own", "spiffe://"+td+"/forge-operator/hagane/"+DEFAULT+"/hgsp", false),
+		Entry("a sandbox's", "spiffe://"+td+"/forge-operator/sandbox/"+DEFAULT+"/agents", false),
+		Entry("another namespace's scale set", "spiffe://"+td+"/forge-operator/scaleset/other/hrss", false),
+		Entry("one outside the operator's, when it registers", "spiffe://"+td+"/ci/deployer", false),
+		Entry("an external operator ID", "spiffe://"+td+"/ops/forge-operator", true),
+	)
 
 	It("waits for its Hagane to trust a domain", func() {
 		h.Status.Spiffe = nil

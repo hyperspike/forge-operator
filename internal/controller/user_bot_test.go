@@ -102,7 +102,10 @@ var _ = Describe("User bots", func() {
 			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{ID: "spiffe://prod.example.com/forge-operator/hagane/x/y"}
 			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("the operator's own")))
 			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{}
-			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("set serviceAccount or id")))
+			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("set one of serviceAccount and id")))
+			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{ID: "spiffe://prod.example.com/ci",
+				ServiceAccount: &hyperspikeiov1.UserSpiffeServiceAccount{Name: "ci"}}
+			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("set one of serviceAccount and id")))
 			u.Spec.Bot = false
 			u.Spec.Spiffe = &hyperspikeiov1.UserSpiffe{ID: "spiffe://prod.example.com/ci"}
 			Expect(k8sClient.Create(ctx, u)).To(MatchError(ContainSubstring("spiffe is for a bot")))

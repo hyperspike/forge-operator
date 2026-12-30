@@ -57,11 +57,7 @@ func userSpiffeID(user *hyperv1.User, h *hyperv1.Hagane) (string, string, string
 		if h.Spec.Spiffe == nil {
 			return "", reasonHaganeNotSPIFFE, "the Hagane " + h.Name + " has no spec.spiffe, so spiffe needs an id"
 		}
-		ns := sp.ServiceAccount.Namespace
-		if ns == "" {
-			ns = user.Namespace
-		}
-		id = "spiffe://" + h.Spec.Spiffe.TrustDomain + "/ns/" + ns + "/sa/" + sp.ServiceAccount.Name
+		id = "spiffe://" + h.Spec.Spiffe.TrustDomain + "/ns/" + user.Namespace + "/sa/" + sp.ServiceAccount.Name
 	}
 	if spiffeReservedID.MatchString(id) {
 		return "", reasonSPIFFEIDReserved, id + " is under /forge-operator/, which is the operator's own"
@@ -91,26 +87,26 @@ func (r *UserReconciler) syncHaganeBotSpiffe(ctx context.Context, conn *haganeCo
 	if reason != "" {
 		return reason, msg, nil
 	}
+	// Bound first: Hagane binds one bot per ID, so once it is this bot's,
+	// registering it gives the ServiceAccount's pods nobody else's.
+	if st == nil || st.ID != id || !slices.Equal(st.Scopes, sp.Scopes) {
+		if reason, msg, err := r.bindHaganeBot(ctx, conn, user.Name, id, sp.Scopes); err != nil || reason != "" {
+			if err := deleteClusterSPIFFEIDs(ctx, r.Client, user, r.spireServed(), spiffeRoleUser); err != nil {
+				return "", "", err
+			}
+			return reason, msg, err
+		}
+	}
 	if hs := conn.hagane.Spec.Spiffe; sp.ServiceAccount != nil && hs != nil && hs.SpireControllerManager != nil {
 		if !r.spireServed() {
 			return reasonControllerManagerAbsent, "spire-controller-manager's ClusterSPIFFEID isn't installed", nil
 		}
-		ns := sp.ServiceAccount.Namespace
-		if ns == "" {
-			ns = user.Namespace
-		}
-		w := OperatorWorkload{Namespace: ns, ServiceAccount: sp.ServiceAccount.Name}
+		w := OperatorWorkload{Namespace: user.Namespace, ServiceAccount: sp.ServiceAccount.Name}
 		if err := upsertClusterSPIFFEID(ctx, r.Client, user, hs, spiffeRoleUser, id, w); err != nil {
 			return "", "", err
 		}
 	} else if err := deleteClusterSPIFFEIDs(ctx, r.Client, user, r.spireServed(), spiffeRoleUser); err != nil {
 		return "", "", err
-	}
-	if st != nil && st.ID == id && slices.Equal(st.Scopes, sp.Scopes) {
-		return "", "", nil
-	}
-	if reason, msg, err := r.bindHaganeBot(ctx, conn, user.Name, id, sp.Scopes); err != nil || reason != "" {
-		return reason, msg, err
 	}
 	user.Status.Spiffe = &hyperv1.UserSpiffeStatus{ID: id, Scopes: slices.Clone(sp.Scopes)}
 	return "", "", nil

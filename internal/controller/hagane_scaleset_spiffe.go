@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	hapi "github.com/hyperspike/hagane/client"
 	batchv1 "k8s.io/api/batch/v1"
@@ -48,7 +49,38 @@ const (
 	reasonHaganeNotSPIFFE  = "HaganeNotSPIFFE"
 	reasonSVIDUnavailable  = "SVIDUnavailable"
 	reasonScalerBotRefused = "ScalerBotRefused"
+	reasonSPIFFEIDRefused  = "SPIFFEIDRefused"
 )
+
+// scaleSetIDRefused is why s may not use id, or "": an ID under
+// /forge-operator/ other than its own namespace's scale set IDs (the
+// operator's own, and sandboxes'), any Hagane's operator ID, and, when
+// the operator registers it, anything outside its namespace's scale set
+// IDs. Otherwise a scale set could have the operator call Hagane as
+// another workload.
+func (r *HaganeRunnerScaleSetReconciler) scaleSetIDRefused(ctx context.Context, s *hyperv1.HaganeRunnerScaleSet,
+	ident scaleSetIdentity, registering bool) (string, error) {
+	own := "/forge-operator/scaleset/" + s.Namespace + "/"
+	_, path, _ := strings.Cut(strings.TrimPrefix(ident.id, "spiffe://"), "/")
+	path = "/" + path
+	switch {
+	case spiffeReservedID.MatchString(ident.id) && !strings.HasPrefix(path, own):
+		return ident.id + " is the operator's own, or a sandbox's: a scale set's ID under /forge-operator/ is under " + own, nil
+	case registering && !strings.HasPrefix(ident.id, "spiffe://"+ident.hagane.Spec.Spiffe.TrustDomain+own):
+		return "the operator registers only IDs under spiffe://" + ident.hagane.Spec.Spiffe.TrustDomain + own +
+			" for a scale set; leave spiffe.id empty", nil
+	}
+	list := &hyperv1.HaganeList{}
+	if err := r.List(ctx, list); err != nil {
+		return "", err
+	}
+	for _, h := range list.Items {
+		if st := h.Status.Spiffe; st != nil && st.OperatorID == ident.id {
+			return ident.id + " is the operator's own ID on the Hagane " + h.Namespace + "/" + h.Name, nil
+		}
+	}
+	return "", nil
+}
 
 // scaleSetIdentity is who a scale set with spec.spiffe is to Hagane.
 type scaleSetIdentity struct {
@@ -124,7 +156,14 @@ func (r *HaganeRunnerScaleSetReconciler) reconcileScaleSetSpiffe(ctx context.Con
 	if err != nil || blocked != nil {
 		return nil, blocked, err
 	}
-	if h := ident.hagane; h != nil && h.Spec.Spiffe.SpireControllerManager != nil {
+	registering := ident.hagane != nil && ident.hagane.Spec.Spiffe.SpireControllerManager != nil
+	if why, err := r.scaleSetIDRefused(ctx, s, ident, registering); err != nil || why != "" {
+		if why != "" {
+			return nil, &agentBlocked{reasonSPIFFEIDRefused, why}, nil
+		}
+		return nil, nil, err
+	}
+	if h := ident.hagane; registering {
 		if !r.spireServed() {
 			return nil, &agentBlocked{reasonControllerManagerAbsent,
 				"spire-controller-manager's ClusterSPIFFEID isn't installed"}, nil

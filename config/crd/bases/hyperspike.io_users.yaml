@@ -376,8 +376,8 @@ spec:
                   id:
                     description: |-
                       id is the SPIFFE ID, for an issuer the operator doesn't register
-                      with, or in place of serviceAccount's. IDs under /forge-operator/
-                      are the operator's own and its sandboxes', and are refused.
+                      with: it registers nothing. IDs under /forge-operator/ are the
+                      operator's own and its sandboxes', and are refused.
                     maxLength: 2048
                     pattern: ^spiffe://[a-z0-9._-]+/.+
                     type: string
@@ -398,28 +398,24 @@ spec:
                     x-kubernetes-list-type: set
                   serviceAccount:
                     description: |-
-                      serviceAccount registers its pods with spire-controller-manager, on
-                      a Hagane in spireControllerManager mode, as
-                      spiffe://<trust domain>/ns/<namespace>/sa/<name> unless id is set.
-                      Its pods mount the Workload API (the csi.spiffe.io driver) themselves.
+                      serviceAccount is the bot, in the User's namespace: its ID is
+                      spiffe://<trust domain>/ns/<namespace>/sa/<name>, which the operator
+                      registers with spire-controller-manager on a Hagane in
+                      spireControllerManager mode, once the bot is bound to it. Its pods
+                      mount the Workload API (the csi.spiffe.io driver) themselves.
                     properties:
                       name:
                         description: name of the ServiceAccount.
                         maxLength: 253
                         minLength: 1
                         type: string
-                      namespace:
-                        description: namespace of the ServiceAccount; defaults to
-                          the User's.
-                        maxLength: 63
-                        type: string
                     required:
                     - name
                     type: object
                 type: object
                 x-kubernetes-validations:
-                - message: set serviceAccount or id
-                  rule: has(self.serviceAccount) || has(self.id)
+                - message: set one of serviceAccount and id
+                  rule: has(self.serviceAccount) != has(self.id)
               sshkeys:
                 description: |-
                   sshkeys are public SSH keys added to the account. Keys the operator
