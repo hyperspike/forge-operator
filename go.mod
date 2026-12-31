@@ -25,13 +25,14 @@ require (
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cloudnative-pg/cloudnative-pg v1.31.0
 	github.com/google/uuid v1.6.0
-	github.com/hyperspike/hagane/client v0.0.0
+	github.com/hyperspike/hagane/client v0.0.0-20261231012210-9479cfd469cf
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.5
 	github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring v0.96.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/robfig/cron/v3 v3.0.1
+	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/zalando/postgres-operator/v2 v2.0.3
 	go.yaml.in/yaml/v3 v3.0.6
@@ -199,7 +200,6 @@ require (
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
-	github.com/spiffe/go-spiffe/v2 v2.10.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/thoas/go-funk v0.9.3 // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
@@ -266,5 +266,3 @@ require (
 // The operator compiles forge-waf's rule set to validate spec.waf, with
 // the rules package from waf/, a module of its own in this repository.
 replace hyperspike.io/forge-operator/waf => ./waf
-
-replace github.com/hyperspike/hagane/client => ../hagane/client

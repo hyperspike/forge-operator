@@ -129,8 +129,10 @@ func setEnv(env []corev1.EnvVar, name, value string) []corev1.EnvVar {
 
 // inPod makes a gitdb container one of the pod's: its volumes prefixed
 // (a pod's volume names are its own, across containers), its metrics on
-// port and named for it, its probes by number, and gitdb's user.
-func inPod(c *corev1.Container, vols []corev1.Volume, prefix string, metricsPort int32) []corev1.Volume {
+// metricsPort and named metricsName (a port name is at most 15
+// characters, so not always prefix+"metrics"), its probes by number, and
+// gitdb's user.
+func inPod(c *corev1.Container, vols []corev1.Volume, prefix, metricsName string, metricsPort int32) []corev1.Volume {
 	out := make([]corev1.Volume, 0, len(vols))
 	for _, v := range vols {
 		v.Name = prefix + v.Name
@@ -142,7 +144,7 @@ func inPod(c *corev1.Container, vols []corev1.Volume, prefix string, metricsPort
 	c.Env = setEnv(c.Env, "GITDB_TELEMETRY_METRICS_ADDR", ":"+strconv.Itoa(int(metricsPort)))
 	for i := range c.Ports {
 		if c.Ports[i].Name == portMetrics {
-			c.Ports[i] = corev1.ContainerPort{Name: prefix + portMetrics, ContainerPort: metricsPort}
+			c.Ports[i] = corev1.ContainerPort{Name: metricsName, ContainerPort: metricsPort}
 		}
 	}
 	for _, p := range []*corev1.Probe{c.ReadinessProbe, c.LivenessProbe} {
@@ -224,12 +226,12 @@ func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion st
 	g := h.DeepCopy()
 	g.Spec.Gitdb.Version = gitdbVersion
 	node, nodeVols := gitdbNodeContainer(g)
-	nodeVols = inPod(&node, nodeVols, "node-", podNodeMetricsPort)
+	nodeVols = inPod(&node, nodeVols, "node-", "node-metrics", podNodeMetricsPort)
 	// The claim template's volume keeps its name.
 	nodeVols = nodeVols[1:]
 	node.VolumeMounts[0].Name = dataVolume
 	router, routerVols := gitdbRouterContainer(g, withHagane)
-	routerVols = inPod(&router, routerVols, "router-", podRouterMetricsPort)
+	routerVols = inPod(&router, routerVols, "router-", "router-metrics", podRouterMetricsPort)
 	router.Env = setEnv(router.Env, "GITDB_API_LISTEN", ":"+strconv.Itoa(podRouterAPIPort))
 	for i := range router.Ports {
 		if router.Ports[i].Name == "api" {
@@ -237,7 +239,7 @@ func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion st
 		}
 	}
 	rec, recVols := gitdbReconcilerContainer(g)
-	recVols = inPod(&rec, recVols, "reconciler-", podReconcilerMetricsPort)
+	recVols = inPod(&rec, recVols, "reconciler-", "rec-metrics", podReconcilerMetricsPort)
 
 	containers := []corev1.Container{node, router, rec}
 	volumes := append(append(nodeVols, routerVols...), recVols...)
