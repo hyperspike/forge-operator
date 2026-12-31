@@ -448,6 +448,78 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(api.bots).NotTo(HaveKey("ci-bot"))
 	})
 
+	It("shapes a bot's token Secret in another namespace with its secretTemplate, and renders it again on rotation", func() {
+		const ns = "argocd"
+		now := time.Now()
+		r := &UserReconciler{Client: c, Scheme: c.Scheme(), Recorder: events.NewFakeRecorder(100), Now: func() time.Time { return now }}
+		inst := onH
+		inst.Namespace = DEFAULT
+		repoTemplate := &hyperv1.AccessTokenSecretTemplate{
+			Labels:      map[string]string{argoSecretType: argoRepository},
+			Annotations: map[string]string{"managed-by": "forge-operator"},
+			Data: map[string]string{tplTypeKey: tplGit, fieldURL: "{{ .URL }}/infra/infra.git",
+				PASSWORD: tplToken, "account": "{{ .Username }}"},
+		}
+		Expect(c.Create(ctx, &hyperv1.User{ObjectMeta: metav1.ObjectMeta{Name: argoUser, Namespace: ns},
+			Spec: hyperv1.UserSpec{Instance: inst, Bot: true,
+				Tokens: []hyperv1.AccessToken{{Name: argoTokenName, Scopes: []string{readRepository}, SecretTemplate: repoTemplate}}}})).To(Succeed())
+		reconcile := func() *hyperv1.User {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: argoUser, Namespace: ns}})
+			Expect(err).NotTo(HaveOccurred())
+			u := &hyperv1.User{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: argoUser, Namespace: ns}, u)).To(Succeed())
+			return u
+		}
+		u := reconcile()
+		Expect(ready(u.Status.Conditions).Status).To(Equal(metav1.ConditionTrue), ready(u.Status.Conditions).Message)
+		sec := &corev1.Secret{}
+		Expect(c.Get(ctx, client.ObjectKey{Name: "argo-repo-token", Namespace: ns}, sec)).To(Succeed())
+		Expect(metav1.IsControlledBy(sec, u)).To(BeTrue())
+		tok := "hgbot_" + api.botTokens[argoUser][0].Id.String()
+		Expect(sec.Labels).To(HaveKeyWithValue(argoSecretType, argoRepository))
+		Expect(sec.Annotations).To(HaveKeyWithValue("managed-by", "forge-operator"))
+		Expect(sec.Data).To(Equal(map[string][]byte{fieldToken: []byte(tok), USERNAME: []byte(argoUser),
+			tplTypeKey: []byte(tplGit), fieldURL: []byte("https://" + anubisTestHost + "/infra/infra.git"),
+			PASSWORD: []byte(tok), "account": []byte(argoUser)}))
+
+		By("rendering the template again when the token rotates")
+		now = now.Add(haganeTokenRotate + time.Minute)
+		reconcile()
+		Expect(api.botTokens[argoUser]).To(HaveLen(2))
+		api.botTokens[argoUser][1].CreatedAt = now
+		tok = "hgbot_" + api.botTokens[argoUser][1].Id.String()
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+		Expect(string(sec.Data[fieldToken])).To(Equal(tok))
+		Expect(string(sec.Data[PASSWORD])).To(Equal(tok))
+
+		By("rewriting the Secret, without a new token, when the template changes")
+		u = reconcile()
+		u.Spec.Tokens[0].SecretTemplate = &hyperv1.AccessTokenSecretTemplate{Data: map[string]string{PASSWORD: tplToken}}
+		Expect(c.Update(ctx, u)).To(Succeed())
+		api.resetCalls()
+		reconcile()
+		Expect(api.called()).To(BeEmpty(), "no token is minted or revoked")
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+		Expect(sec.Labels).NotTo(HaveKey(argoSecretType))
+		Expect(sec.Annotations).NotTo(HaveKey("managed-by"))
+		Expect(sec.Data).To(Equal(map[string][]byte{fieldToken: []byte(tok), USERNAME: []byte(argoUser), PASSWORD: []byte(tok)}))
+
+		By("leaving the token alone and saying why when the template can't be rendered")
+		u = reconcile()
+		u.Spec.Tokens[0].SecretTemplate.Data[PASSWORD] = "{{ .Password }}"
+		Expect(c.Update(ctx, u)).To(Succeed())
+		now = now.Add(haganeTokenRotate + time.Minute)
+		u = reconcile()
+		cond := ready(u.Status.Conditions)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(reasonSecretTemplateInvalid))
+		Expect(cond.Message).To(ContainSubstring(`map has no entry for key "Password"`))
+		Expect(api.botTokens[argoUser]).To(HaveLen(2), "no token is minted")
+		Expect(u.Status.Tokens).To(HaveLen(1))
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(sec), sec)).To(Succeed())
+		Expect(string(sec.Data[PASSWORD])).To(Equal(tok))
+	})
+
 	It("refuses a scope Hagane has nothing like", func() {
 		_, err := haganeScopes([]string{"read:organization"})
 		Expect(err).To(MatchError(ContainSubstring("read:organization")))

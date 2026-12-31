@@ -342,6 +342,10 @@ Hagane's (`write:repository` gives `repo:write` and `pulls:write`), and a
 Hagane scope such as `actions:read` can be given as it is. Hagane tokens
 live 30 days at most, so each is replaced at 20 days, or sooner with
 `rotateAfterHours`; the old one is revoked after `gracePeriodMinutes`.
+A token's [`secretTemplate`](users.md#shaping-the-secret-for-a-consumer)
+is rendered again on each rotation, so a consumer such as Argo CD that
+reads a Secret of its own shape keeps a live token; `{{ .URL }}` is the
+Hagane's `status.url`.
 
 ```yaml
 apiVersion: hyperspike.io/v1

@@ -154,6 +154,73 @@ repositories it names:
   tokens are still created. On Gitea, narrow what a [bot](#bots) can
   reach by what it is given access to instead.
 
+### Shaping the Secret for a consumer
+
+Some consumers want the credential in a Secret of their own shape. An
+Argo CD repository Secret, for one, needs the label
+`argocd.argoproj.io/secret-type: repository` (or `repo-creds`) and the
+keys `type`, `url`, `username` and `password`. Copying the token into
+such a Secret once goes stale when it rotates; `secretTemplate` makes the
+token's own Secret that shape instead:
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: User
+metadata:
+  name: argocd
+  namespace: argocd          # the Secret is written here, beside Argo CD
+spec:
+  instance:
+    kind: Hagane             # or a Forge; leave kind out for one
+    name: hagane
+    namespace: hagane        # the instance can live elsewhere
+  bot: true
+  tokens:
+  - name: repo
+    scopes: [read:repository]
+    secretTemplate:
+      labels:
+        argocd.argoproj.io/secret-type: repository
+      data:
+        type: git
+        url: "https://git.example.com/infra/infra.git"   # or "{{ .URL }}/infra/infra.git"
+        password: "{{ .Token }}"
+```
+
+The Secret `argocd-repo-token` then holds `token` and `username`, as
+always, and `type`, `url` and `password`. Argo CD reads `username` from
+it too.
+
+- `labels` and `annotations` are added to the Secret. The operator's own
+  labels (`app.kubernetes.io/name`, `instance`, `component` and
+  `part-of`) and keys under `hyperspike.io/` are refused. Labels and
+  annotations the template stops naming are removed; others' are left.
+- `data` keys are Go [text/template](https://pkg.go.dev/text/template)
+  templates, rendered with `{{ .Token }}`, `{{ .Username }}` and
+  `{{ .URL }}`, the forge's or Hagane's external address, such as
+  `https://git.example.com` (a Forge's `ingress` or `gateway` host, a
+  connection's `url`, a Hagane's `status.url`). Only text/template's
+  built-in functions, such as `printf`, are there: no sprig. Naming a
+  value that doesn't exist is an error. The keys `token` and `username`
+  are the operator's and are refused.
+- The template is rendered every time the Secret is written: when the
+  token is created, when it [rotates](#rotating-a-token), which a Hagane
+  token does at 20 days at the latest, and when the template changes,
+  which rewrites the Secret without replacing the token.
+- A template that can't be rendered, such as one naming `{{ .Password }}`
+  or a function that doesn't exist, or a label that isn't a Kubernetes
+  label, leaves that token as it is: it isn't created or rotated, so the
+  rendered keys never hold a token that is about to be revoked. `Ready`
+  is False with `SecretTemplateInvalid`, naming the token and the error.
+  On a Hagane, fix it before the token's 30 days are up.
+  The API server already refuses reserved keys, more than 32 entries in
+  a map, label values over 63 characters and templates over 4096.
+- The Secret is owned by the `User` and is written in the `User`'s
+  namespace. To have it land beside a consumer in another namespace, put
+  the `User` there and point `spec.instance.namespace` at the Forge or
+  Hagane, as above; this works for a Forge, a connection and a Hagane
+  alike, as long as the operator watches both namespaces.
+
 ## Bots
 
 `bot: true` makes an account for a program, such as an AI agent or a CI
@@ -267,5 +334,7 @@ connection whose token can't use the admin API: it isn't a site
 administrator's with `write:admin`, such as an org owner's; nothing is
 sent to the forge, and a `User` that never created its account is
 released when deleted), `TokenRepositoriesUnsupported` (a token has
-`repositories`, which the forge can't do), or `SyncFailed` with the forge's error. `status.tokens` lists
+`repositories`, which the forge can't do), `SecretTemplateInvalid` (a
+token's [`secretTemplate`](#shaping-the-secret-for-a-consumer) can't be
+rendered), or `SyncFailed` with the forge's error. `status.tokens` lists
 the tokens the operator created and where they were written.

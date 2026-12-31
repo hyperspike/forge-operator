@@ -510,6 +510,72 @@ spec:
                       maxLength: 253
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
+                    secretTemplate:
+                      description: |-
+                        secretTemplate shapes the token's Secret for a consumer that wants
+                        the credential in a Secret of its own form, such as an Argo CD
+                        repository Secret: labels, annotations and data keys rendered from
+                        the token. It is applied on every write of the Secret, so a rotated
+                        token updates the rendered keys too, and editing the template
+                        rewrites the Secret without replacing the token.
+                      properties:
+                        annotations:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            annotations added to the Secret. Keys must be Kubernetes annotation
+                            keys, as for labels; keys under hyperspike.io/ are the operator's and
+                            are refused.
+                          maxProperties: 32
+                          type: object
+                          x-kubernetes-validations:
+                          - message: annotation keys must be at most 317 characters
+                              and values at most 4096
+                            rule: self.all(k, size(k) <= 317 && size(self[k]) <= 4096)
+                          - message: keys under hyperspike.io/ are the operator's
+                            rule: self.all(k, !k.startsWith('hyperspike.io/'))
+                        data:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            data are keys added to the Secret, whose values are Go text/template
+                            templates rendered with {{ .Token }}, the token, {{ .Username }}, the
+                            user's name, and {{ .URL }}, the forge's or Hagane's external
+                            address, such as https://git.example.com. Only text/template's
+                            built-in functions are available, and naming anything else is an
+                            error. Keys are a Secret's: letters, digits, '-', '_' and '.'. The
+                            keys token and username are the operator's and are refused. A template that doesn't render leaves the token as it is
+                            (it isn't created or rotated) and marks the User not Ready with
+                            SecretTemplateInvalid.
+                          maxProperties: 32
+                          type: object
+                          x-kubernetes-validations:
+                          - message: data keys must be at most 253 characters and
+                              templates at most 4096
+                            rule: self.all(k, size(k) <= 253 && size(self[k]) <= 4096)
+                          - message: the keys token and username are the operator's
+                            rule: self.all(k, !(k in ['token', 'username']))
+                        labels:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            labels added to the Secret, such as argocd.argoproj.io/secret-type:
+                            repository. Keys and values must be Kubernetes label keys and
+                            values: the API server checks their lengths, and the operator their
+                            syntax, reporting SecretTemplateInvalid. The operator's own labels (app.kubernetes.io/name, instance,
+                            component and part-of) and keys under hyperspike.io/ are refused.
+                          maxProperties: 32
+                          type: object
+                          x-kubernetes-validations:
+                          - message: label keys must be at most 317 characters and
+                              values at most 63
+                            rule: self.all(k, size(k) <= 317 && size(self[k]) <= 63)
+                          - message: the app.kubernetes.io labels the operator sets
+                              and keys under hyperspike.io/ are the operator's
+                            rule: self.all(k, !k.startsWith('hyperspike.io/') && !(k
+                              in ['app.kubernetes.io/name', 'app.kubernetes.io/instance',
+                              'app.kubernetes.io/component', 'app.kubernetes.io/part-of']))
+                      type: object
                   required:
                   - name
                   - scopes

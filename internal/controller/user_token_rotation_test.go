@@ -20,6 +20,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -358,5 +359,117 @@ var _ = Describe("User token rotation", func() {
 		defer f.Close()
 		Expect(syncAt(f, t1.Add(time.Hour)).revokeTokens(ctx, u)).To(Succeed())
 		Expect(routes(f)).To(ConsistOf("DELETE "+adminToks+"/7", "DELETE "+adminToks+"/8"))
+	})
+
+	It("refuses a secretTemplate that would take the operator's keys or isn't a Secret's", func() {
+		for _, tt := range []struct {
+			tpl  hyperv1.AccessTokenSecretTemplate
+			want string
+		}{
+			{hyperv1.AccessTokenSecretTemplate{Data: map[string]string{fieldToken: tplToken}}, "the keys token and username are the operator's"},
+			{hyperv1.AccessTokenSecretTemplate{Data: map[string]string{"long": strings.Repeat("x", 4097)}}, "templates at most 4096"},
+			{hyperv1.AccessTokenSecretTemplate{Labels: map[string]string{"hyperspike.io/token-id": "1"}}, "are the operator's"},
+			{hyperv1.AccessTokenSecretTemplate{Labels: map[string]string{"app.kubernetes.io/part-of": "argocd"}}, "are the operator's"},
+			{hyperv1.AccessTokenSecretTemplate{Labels: map[string]string{"ok": strings.Repeat("x", 64)}}, "values at most 63"},
+			{hyperv1.AccessTokenSecretTemplate{Annotations: map[string]string{"hyperspike.io/x": "1"}}, "keys under hyperspike.io/ are the operator's"},
+		} {
+			tpl := tt.tpl
+			err := k8sClient.Create(ctx, bot(hyperv1.AccessToken{Name: botToken, Scopes: []string{readRepository}, SecretTemplate: &tpl}))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v: want Invalid, got %v", tt.tpl, err)
+			Expect(err).To(MatchError(ContainSubstring(tt.want)))
+		}
+	})
+
+	It("shapes the Secret with the secretTemplate, and renders it again on rotation and on edits", func() {
+		u := bot(hyperv1.AccessToken{Name: botToken, Scopes: []string{readRepository}, RotateAfterHours: new(int32(24)),
+			SecretTemplate: &hyperv1.AccessTokenSecretTemplate{
+				Labels: map[string]string{argoSecretType: argoRepository},
+				Data:   map[string]string{tplTypeKey: tplGit, fieldURL: "{{ .URL }}/infra/infra.git", PASSWORD: tplToken},
+			}})
+		Expect(k8sClient.Create(ctx, u)).To(Succeed())
+		DeferCleanup(cleanup, ctx, u)
+		forge := &hyperv1.Forge{Spec: hyperv1.ForgeSpec{Ingress: hyperv1.IngressSpec{Host: anubisTestHost}}}
+		at := func(f *fakeGitea, now time.Time) *userSync {
+			s := syncAt(f, now)
+			s.h.Instance = forge
+			return s
+		}
+		read := func() *corev1.Secret {
+			held := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: secret, Namespace: DEFAULT}, held)).To(Succeed())
+			return held
+		}
+		t0 := time.Unix(1_800_000_000, 0)
+		first, second := "agent-1800000000", "agent-1800086400"
+
+		By("rendering the template when the token is created")
+		f := newFakeGitea(map[string]fakeResponse{
+			"GET " + adminToks:  {http.StatusOK, []*g.AccessToken{}},
+			"POST " + adminToks: {http.StatusCreated, g.AccessToken{ID: 7, Name: first, Token: "one"}},
+		})
+		defer f.Close()
+		s := at(f, t0)
+		Expect(s.syncTokens(ctx, u)).To(Succeed())
+		Expect(s.missing).NotTo(HaveOccurred())
+		held := read()
+		Expect(held.Labels).To(HaveKeyWithValue(argoSecretType, argoRepository))
+		Expect(held.Data).To(Equal(map[string][]byte{fieldToken: []byte("one"), USERNAME: []byte(name),
+			tplTypeKey: []byte(tplGit), fieldURL: []byte(faForgeURL + "/infra/infra.git"), PASSWORD: []byte("one")}))
+
+		By("rendering it again with the new token when it rotates")
+		t1 := t0.Add(24 * time.Hour)
+		f = newFakeGitea(map[string]fakeResponse{
+			"GET " + adminToks:  {http.StatusOK, []*g.AccessToken{{ID: 7, Name: first}}},
+			"POST " + adminToks: {http.StatusCreated, g.AccessToken{ID: 8, Name: second, Token: "two"}},
+		})
+		defer f.Close()
+		Expect(at(f, t1).syncTokens(ctx, u)).To(Succeed())
+		held = read()
+		Expect(held.Data).To(HaveKeyWithValue(fieldToken, []byte("two")))
+		Expect(held.Data).To(HaveKeyWithValue(PASSWORD, []byte("two")))
+
+		By("rewriting the Secret, keeping the token, when the template changes")
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: DEFAULT}, u)).To(Succeed())
+		u.Spec.Tokens[0].SecretTemplate = &hyperv1.AccessTokenSecretTemplate{
+			Labels: map[string]string{argoSecretType: "repo-creds"},
+			Data:   map[string]string{PASSWORD: tplToken},
+		}
+		Expect(k8sClient.Update(ctx, u)).To(Succeed())
+		held.Labels["owner"] = "infra" // someone else's label stays
+		Expect(k8sClient.Update(ctx, held)).To(Succeed())
+		f = newFakeGitea(map[string]fakeResponse{
+			"GET " + adminToks: {http.StatusOK, []*g.AccessToken{{ID: 7, Name: first}, {ID: 8, Name: second}}},
+		})
+		defer f.Close()
+		Expect(at(f, t1.Add(10*time.Minute)).syncTokens(ctx, u)).To(Succeed())
+		Expect(f.writes()).To(BeEmpty())
+		held = read()
+		Expect(held.Labels).To(HaveKeyWithValue(argoSecretType, "repo-creds"))
+		Expect(held.Labels).To(HaveKeyWithValue("owner", "infra"))
+		Expect(held.Data).To(Equal(map[string][]byte{fieldToken: []byte("two"), USERNAME: []byte(name), PASSWORD: []byte("two")}))
+
+		By("dropping the template's keys with the template")
+		u.Spec.Tokens[0].SecretTemplate = nil
+		Expect(k8sClient.Update(ctx, u)).To(Succeed())
+		Expect(at(f, t1.Add(10*time.Minute)).syncTokens(ctx, u)).To(Succeed())
+		held = read()
+		Expect(held.Labels).NotTo(HaveKey(argoSecretType))
+		Expect(held.Annotations).NotTo(HaveKey(tokenTemplateLabelsAnnotation))
+		Expect(held.Data).To(Equal(map[string][]byte{fieldToken: []byte("two"), USERNAME: []byte(name)}))
+
+		By("leaving the token alone and saying why when the template can't be rendered")
+		u.Spec.Tokens[0].SecretTemplate = &hyperv1.AccessTokenSecretTemplate{Data: map[string]string{PASSWORD: "{{ .Token | upper }}"}}
+		Expect(k8sClient.Update(ctx, u)).To(Succeed())
+		f = newFakeGitea(map[string]fakeResponse{
+			"GET " + adminToks: {http.StatusOK, []*g.AccessToken{{ID: 7, Name: first}, {ID: 8, Name: second}}},
+		})
+		defer f.Close()
+		s = at(f, t1.Add(48*time.Hour))
+		Expect(s.syncTokens(ctx, u)).To(Succeed())
+		Expect(f.writes()).To(BeEmpty(), "the due token isn't rotated, nor the old one revoked")
+		Expect(s.missing).To(HaveOccurred())
+		Expect(s.missing.reason).To(Equal(reasonSecretTemplateInvalid))
+		Expect(s.missing.message).To(ContainSubstring(`function "upper" not defined`))
+		Expect(read().Data).To(HaveKeyWithValue(fieldToken, []byte("two")))
 	})
 })

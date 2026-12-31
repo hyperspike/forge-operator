@@ -84,6 +84,8 @@ type heldToken struct {
 	id     int64
 	scopes []string
 	repos  []string
+	// secret is the Secret as read, when it exists.
+	secret *corev1.Secret
 }
 
 // tokenSecret reads a token Secret, reporting the token it holds. One that
@@ -101,7 +103,7 @@ func (r *UserReconciler) tokenSecret(ctx context.Context, user *hyperv1.User, na
 	if !metav1.IsControlledBy(secret, user) {
 		return heldToken{}, fmt.Errorf("secret %s exists and doesn't belong to the user", name)
 	}
-	held := heldToken{ok: len(secret.Data["token"]) > 0}
+	held := heldToken{ok: len(secret.Data["token"]) > 0, secret: secret}
 	if id, err := strconv.ParseInt(secret.Annotations[tokenIDAnnotation], 10, 64); err == nil {
 		held.id = id
 		if s := secret.Annotations[tokenScopesAnnotation]; s != "" {
@@ -157,8 +159,9 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	}
 
 	var errs []error
-	var unsupported []string
+	var unsupported, invalid []string
 	dup := duplicateTokenSecrets(user)
+	url := r.forgeExternalURL()
 	other := map[string]bool{}
 	for _, t := range user.Spec.Tokens {
 		other[t.Name] = true
@@ -167,6 +170,12 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 		t := &user.Spec.Tokens[i]
 		if name := tokenSecretName(user, t); dup[name] {
 			errs = append(errs, fmt.Errorf("access token %s: secret %s is also another token's", t.Name, name))
+			continue
+		}
+		if err := checkTokenTemplate(t, url); err != nil {
+			// The token stays as it is: a rotated one would leave the
+			// template's keys holding the old token.
+			invalid = append(invalid, t.Name+": "+err.Error())
 			continue
 		}
 		if len(t.Repositories) > 0 && !limited {
@@ -178,7 +187,7 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 			}
 			continue
 		}
-		if err := r.syncToken(ctx, h, user, t, existing, other); err != nil {
+		if err := r.syncToken(ctx, h, user, t, existing, other, url); err != nil {
 			errs = append(errs, fmt.Errorf("access token %s: %w", user.Spec.Tokens[i].Name, err))
 		}
 	}
@@ -194,6 +203,9 @@ func (r *userSync) syncTokens(ctx context.Context, user *hyperv1.User) error {
 	})
 	if len(user.Status.Tokens) == 0 {
 		user.Status.Tokens = nil
+	}
+	if len(invalid) > 0 && r.missing == nil {
+		r.missing = tokenTemplatesInvalid(invalid)
 	}
 	if len(unsupported) > 0 && r.missing == nil {
 		r.missing = &missingCapability{reason: reasonTokenRepositoriesUnsupported, message: fmt.Sprintf(
@@ -242,7 +254,7 @@ func (r *userSync) dropToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 // syncToken creates spec token t, or keeps the one its Secret holds, as
 // planToken decides, and records it in the status.
 func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User, t *hyperv1.AccessToken,
-	existing map[string]*g.AccessToken, other map[string]bool) error {
+	existing map[string]*g.AccessToken, other map[string]bool, url string) error {
 	secretName := tokenSecretName(user, t)
 	i := slices.IndexFunc(user.Status.Tokens, func(st hyperv1.AccessTokenStatus) bool { return st.Name == t.Name })
 	var st *hyperv1.AccessTokenStatus
@@ -272,12 +284,15 @@ func (r *userSync) syncToken(ctx context.Context, h tokenAPI, user *hyperv1.User
 		if entry.CreatedAt == nil && st != nil && st.ID == plan.keep.ID {
 			entry.CreatedAt = st.CreatedAt
 		}
+		if err := r.refreshTokenSecret(ctx, user, held.secret, t, url); err != nil {
+			return fmt.Errorf("writing secret %s: %w", secretName, err)
+		}
 	} else {
 		created, err := h.create(ctx, plan.create, t.Scopes, t.Repositories)
 		if err != nil {
 			return fmt.Errorf("creating: %w", err)
 		}
-		if err := r.writeTokenSecret(ctx, user, secretName, created, t); err != nil {
+		if err := r.writeTokenSecret(ctx, user, secretName, created, t, url); err != nil {
 			// The token can't be shown again; don't leave it behind. The
 			// one the Secret holds stays current.
 			_ = h.remove(ctx, created.ID)
@@ -339,7 +354,7 @@ func tokenStatus(t *hyperv1.AccessToken, id int64, secretName string, created ti
 }
 
 func (r *UserReconciler) writeTokenSecret(ctx context.Context, user *hyperv1.User, name string,
-	token *g.AccessToken, t *hyperv1.AccessToken) error {
+	token *g.AccessToken, t *hyperv1.AccessToken, url string) error {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: user.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.CreationTimestamp.IsZero() {
@@ -357,8 +372,9 @@ func (r *UserReconciler) writeTokenSecret(ctx context.Context, user *hyperv1.Use
 		} else {
 			delete(secret.Annotations, tokenRepositoriesAnnotation)
 		}
-		secret.Type = corev1.SecretTypeOpaque
-		secret.Data = map[string][]byte{"token": []byte(token.Token), "username": []byte(user.Name)}
+		if err := applyTokenSecret(secret, user, t, tokenValues{token: token.Token, username: user.Name, url: url}); err != nil {
+			return err
+		}
 		return controllerutil.SetControllerReference(user, secret, r.Scheme)
 	})
 	return err
