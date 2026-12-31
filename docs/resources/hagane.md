@@ -13,7 +13,7 @@ metadata:
   name: hagane
   namespace: git
 spec:
-  version: 0.42.0            # ghcr.io/hyperspike/hagane:<version>; or image:
+  version: 0.1.0             # ghcr.io/hyperspike/hagane:<version>; or image:
   ingress:
     host: git.example.com
     certificate:
@@ -22,7 +22,7 @@ spec:
   #   host: git.example.com
   #   parentRefs: [{name: public, namespace: gateways, sectionName: https}]
   gitdb:
-    version: 0.46.0          # ghcr.io/hyperspike/gitdb-<part>:<version>
+    version: 0.2.3           # ghcr.io/hyperspike/gitdb-<part>:<version>
     replicas: 3              # nodes; 1 runs gitdb's single-node profile
     storage: {size: 100Gi}
   secrets:
