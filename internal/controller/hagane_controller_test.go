@@ -406,8 +406,8 @@ var _ = Describe("Hagane install", func() {
 		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_AUTHZ_PROVIDER_ADDR", "hg-authz.default.svc:9443"))
 		Expect(condition(conditionGitdbReady).Status).To(Equal(metav1.ConditionTrue))
 		Expect(condition(conditionReady).Reason).To(Equal("CacheNotReady"))
-		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonNeedsOpenBao), "a cell signs in OpenPGP only with Transit")
-		Expect(envOf(router.Spec.Template.Spec.Containers[0])).NotTo(HaveKey("GITDB_SIGNING_KEYS"))
+		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
+		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonProgressing), "the routers haven't rolled")
 
 		vk.Status.Ready = true
 		Expect(c.Status().Update(ctx, vk)).To(Succeed())
@@ -726,7 +726,7 @@ var _ = Describe("Hagane install", func() {
 		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
 
 		Expect(envOf(cs["node"])).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
-		Expect(sts.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Name", signingInit)))
+		Expect(sts.Spec.Template.Spec.InitContainers).To(BeEmpty(), "gitdb 0.2.4 and later read the key's .created file")
 		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonProgressing))
 
 		By("being Ready, and signing, once the pod runs it")

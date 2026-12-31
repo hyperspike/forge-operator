@@ -96,7 +96,7 @@ the commits and tags Hagane's API writes; `Ready` doesn't wait on it.
 | `SigningReady` | True | `Configured` | gitdb's nodes sign merges, squashes and web edits, and its routers list the key. The message names the format, the key (the Secret `<name>-signing-key`, or the Transit key) and its OpenPGP fingerprints; the public key is in the ConfigMap `<name>-signing-key-public`. |
 | | False | `Progressing` | gitdb is configured to sign; its pods haven't all restarted with it yet. |
 | | False | `Disabled` | `spec.signing.disabled`: API writes are unsigned. |
-| | False | `NeedsOpenBao` | A `Cell` install without `spec.secrets.bao` can't sign in OpenPGP (each node would give the file key its own creation time, so its own fingerprint): set `spec.secrets.bao`, or `spec.signing.format: ssh`. API writes are unsigned. |
+| | False | `NeedsOpenBao` | A `Cell` install on gitdb before 0.2.4 without `spec.secrets.bao` can't sign in OpenPGP (each node would give the file key its own creation time, so its own fingerprint): upgrade gitdb to 0.2.4, set `spec.secrets.bao`, or set `spec.signing.format: ssh`. API writes are unsigned. |
 | | False | `TransitKeyMissing` | OpenBao has no Transit key `gitdb-signing`, and gitdb's token may not create it. Create it, of type `ed25519`. API writes are unsigned. |
 | | False | `TransitUnavailable` | OpenBao didn't answer, refused the token, or its token or CA Secret is missing. Before Transit has ever answered, API writes are unsigned; after, gitdb goes on signing with it. |
 | | False | `SigningKeyInvalid` | `<name>-signing-key` holds no usable key. Delete it to make a new one; the old key's commits then no longer verify against the ConfigMap. |

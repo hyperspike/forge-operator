@@ -164,13 +164,20 @@ kubectl get configmap hagane-signing-key-public -o jsonpath='{.data.signing-key\
 **Without `spec.secrets.bao`** the operator generates an Ed25519 key once
 into the Secret `<name>-signing-key` (`gitdb-signing.1.key`, the seed, and
 `gitdb-signing.1.created`, its creation time in Unix seconds) and never
-replaces it. An init container copies it into each signing pod with that
-creation time, which is part of the OpenPGP key and so of its fingerprint.
-Only a `Pod` install can sign this way in OpenPGP: a `Cell`'s nodes mount
-the key as gitdb-operator mounts it, as new as each pod, so each would
-sign as a different OpenPGP key. A `Cell` without `secrets.bao` signs only
-with `format: ssh`, and otherwise `SigningReady` is False with
-`NeedsOpenBao`.
+replaces it. The creation time is part of the OpenPGP key, and so of its
+fingerprint. gitdb 0.2.4 and later read it from the `.created` file, so
+the routers and a `Pod` install's node mount the Secret as it is, and a
+`Cell`'s nodes read both files from the shared Secret `<name>-gitdb-node`,
+where the operator copies them.
+
+Before gitdb 0.2.4, gitdb took the creation time from the key file's
+modification time, and a Secret volume's files are as new as the pod. So
+for those releases an init container copies the key into each pod the
+operator builds (the one pod, the routers) with its creation time as its
+mtime. gitdb-operator's nodes can't be given one, so a `Cell` on gitdb
+before 0.2.4 without `secrets.bao` signs only with `format: ssh`, and
+otherwise `SigningReady` is False with `NeedsOpenBao`. A `gitdb.version`
+that isn't a release (a custom build) is taken to be 0.2.4 or later.
 
 **With `spec.secrets.bao`** gitdb signs with the Transit key
 `gitdb-signing` (type `ed25519`) and no private key leaves OpenBao. The

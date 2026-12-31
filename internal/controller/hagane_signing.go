@@ -165,17 +165,24 @@ func (s *gitdbSigner) nodeSetEnv() []corev1.EnvVar {
 }
 
 // addGitdbSigning has the pod's node (if any) sign, and its routers list
-// the keys. File keys are copied by an init container from image into an
-// emptyDir with their creation time as their modification time, which
-// gitdb takes as the OpenPGP key's: a Secret volume's files are as new as
-// the pod, which would give the key a new fingerprint each restart.
+// the keys. gitdb 0.2.4 and later read file keys from the Secret as it is,
+// taking each key's OpenPGP creation time from its .created file. Before,
+// gitdb took it from the key file's mtime, and a Secret volume's files are
+// as new as the pod, which would give the key a new fingerprint each
+// restart: so an init container from image copies them into an emptyDir
+// with their creation time as their mtime.
 func addGitdbSigning(pod *corev1.PodSpec, s *gitdbSigner, h *hyperv1.Hagane, image, node string, routers ...string) {
 	if s == nil {
 		return
 	}
 	var mounts []corev1.VolumeMount
 	env := []corev1.EnvVar{{Name: "GITDB_SIGNING_KEYS", Value: s.keys()}}
-	if s.bao == nil {
+	switch {
+	case s.bao == nil && gitdbReadsCreated(h.Spec.Gitdb.Version):
+		// gitdb reads each key's creation time from its .created file.
+		pod.Volumes = append(pod.Volumes, secretVolume(signingVolKey, haganeSigningSecret(h)))
+		mounts = append(mounts, corev1.VolumeMount{Name: signingVolKey, MountPath: gitdbSigningDir, ReadOnly: true})
+	case s.bao == nil:
 		pod.Volumes = append(pod.Volumes,
 			corev1.Volume{Name: signingVolDir, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 				Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("1Mi"))}}},
@@ -201,7 +208,7 @@ done`},
 				{Name: signingVolDir, MountPath: gitdbSigningDir},
 			},
 		})
-	} else {
+	default:
 		pod.Volumes = append(pod.Volumes, secretKeyVolume(signingVolBao, s.token.Name, s.token.Key, fieldToken))
 		mounts = append(mounts, corev1.VolumeMount{Name: signingVolBao, MountPath: gitdbSigningBaoDir, ReadOnly: true})
 		env = append(env, corev1.EnvVar{Name: "GITDB_SIGNING_TOKEN_FILE", Value: gitdbSigningBaoDir + "/" + fieldToken})
@@ -244,13 +251,14 @@ func (r *HaganeReconciler) reconcileSigning(ctx context.Context, h *hyperv1.Haga
 	if h.Spec.Secrets.Bao != nil {
 		return r.transitSigning(ctx, h, format)
 	}
-	if !haganePod(h) && format == signingFormatOpenPGP {
+	if !haganePod(h) && format == signingFormatOpenPGP && !gitdbReadsCreated(h.Spec.Gitdb.Version) {
 		if err := r.shareSigning(ctx, h, nil); err != nil {
 			return nil, err
 		}
 		r.mark(h, conditionSigningReady, metav1.ConditionFalse, reasonNeedsOpenBao,
-			"gitdb's nodes in a cell can't share a file key's OpenPGP creation time, so each would sign as a different key: "+
-				"set spec.secrets.bao to sign with Transit, or spec.signing.format ssh; gitdb writes unsigned until then")
+			"gitdb "+h.Spec.Gitdb.Version+"'s nodes in a cell take a file key's OpenPGP creation time from the file, "+
+				"which is as new as each pod, so each would sign as a different key: run gitdb 0.2.4 or later, "+
+				"set spec.secrets.bao to sign with Transit, or set spec.signing.format ssh; gitdb writes unsigned until then")
 		return nil, nil
 	}
 	return r.fileSigning(ctx, h, format)
@@ -294,10 +302,14 @@ func (r *HaganeReconciler) fileSigning(ctx context.Context, h *hyperv1.Hagane, f
 	s := &gitdbSigner{format: format, hash: hashSecretData(data)}
 	shared := map[string][]byte{}
 	if !haganePod(h) {
-		// Cell nodes, format ssh: the shared Secret is all they mount.
+		// Cell nodes: the shared Secret is all they mount. gitdb 0.2.4
+		// reads each key's creation time from its .created file; before,
+		// only format ssh, which doesn't need it, gets here.
 		for _, v := range fileSigningVersions(data) {
-			name := fmt.Sprintf("%s.%d.key", gitdbSigningKeyName, v)
-			shared[name] = data[name]
+			for _, ext := range []string{".key", ".created"} {
+				name := fmt.Sprintf("%s.%d%s", gitdbSigningKeyName, v, ext)
+				shared[name] = data[name]
+			}
 		}
 	}
 	if err := r.shareSigning(ctx, h, shared); err != nil {
@@ -306,6 +318,34 @@ func (r *HaganeReconciler) fileSigning(ctx context.Context, h *hyperv1.Hagane, f
 	s.msg = fmt.Sprintf("gitdb signs merges, squashes and web edits (%s) with the key in the Secret %s, %s; "+
 		"its public key is in the ConfigMap %s", format, haganeSigningSecret(h), fps, haganeSigningPublic(h))
 	return s, nil
+}
+
+// isFileSigningName is whether k is one of the instance key's files.
+func isFileSigningName(k string) bool {
+	rest, ok := strings.CutPrefix(k, gitdbSigningKeyName+".")
+	if !ok {
+		return false
+	}
+	for _, ext := range []string{".key", ".created"} {
+		if n, ok := strings.CutSuffix(rest, ext); ok {
+			if v, err := strconv.Atoi(n); err == nil && v > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// minGitdbCreatedFiles is the first gitdb that reads a file key's
+// creation time from <name>.<version>.created, not the file's mtime.
+var minGitdbCreatedFiles = forgeVersion{0, 2, 4}
+
+// gitdbReadsCreated is whether gitdb release version reads .created
+// files. A version that isn't a release, such as a custom build, is taken
+// to be new.
+func gitdbReadsCreated(version string) bool {
+	v, ok := parseVersion(version)
+	return !ok || !v.less(minGitdbCreatedFiles)
 }
 
 // fileSigningVersions are the versions of the instance key in d, oldest
@@ -361,7 +401,7 @@ func (r *HaganeReconciler) shareSigning(ctx context.Context, h *hyperv1.Hagane, 
 	}
 	changed := false
 	for k := range s.Data {
-		if _, keep := files[k]; !keep && (k == sharedBaoToken || k == sharedBaoCA || len(fileSigningVersions(map[string][]byte{k: nil})) > 0) {
+		if _, keep := files[k]; !keep && (k == sharedBaoToken || k == sharedBaoCA || isFileSigningName(k)) {
 			delete(s.Data, k)
 			changed = true
 		}

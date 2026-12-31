@@ -238,11 +238,22 @@ var _ = Describe("Hagane signing", func() {
 		Expect(envOf(pod.Spec.Containers, "router")).NotTo(HaveKey("GITDB_SIGNING_FORMAT"), "a node's setting")
 		Expect(envOf(pod.Spec.Containers, haganeApp)).NotTo(HaveKey("GITDB_SIGNING_KEYS"))
 		Expect(envOf(pod.Spec.Containers, "reconciler")).NotTo(HaveKey("GITDB_SIGNING_KEYS"))
-		init := containerNamed(pod.Spec.InitContainers, signingInit)
+		Expect(pod.Spec.InitContainers).To(BeEmpty(), "gitdb 0.2.4 reads the .created files from the Secret as it is")
+		Expect(pod.Spec.Volumes).To(ContainElement(secretVolume(signingVolKey, "hg-signing-key")))
+		for _, name := range []string{"node", "router"} {
+			Expect(containerNamed(pod.Spec.Containers, name).VolumeMounts).To(ContainElement(
+				corev1.VolumeMount{Name: signingVolKey, MountPath: gitdbSigningDir, ReadOnly: true}), name)
+		}
+
+		By("copying the key with its creation time as its mtime for gitdb before 0.2.4")
+		old := haganePodTemplate(h, true, "x", "0.2.3", signer)
+		init := containerNamed(old.Spec.InitContainers, signingInit)
 		Expect(init).NotTo(BeNil())
-		Expect(init.Image).To(Equal(gitdbImage(h, "node")))
+		Expect(init.Image).To(HaveSuffix("gitdb-node:0.2.3"))
 		Expect(init.Command[2]).To(ContainSubstring(`touch -d "@$(cat "${f%.key}.created")"`))
 		Expect(*init.SecurityContext.RunAsUser).To(Equal(int64(gitdbUID)))
+		Expect(containerNamed(old.Spec.Containers, "node").VolumeMounts).To(ContainElement(
+			corev1.VolumeMount{Name: signingVolDir, MountPath: gitdbSigningDir, ReadOnly: true}))
 
 		By("keeping the key")
 		_, err = r.reconcileSigning(ctx, h)
@@ -278,12 +289,14 @@ var _ = Describe("Hagane signing", func() {
 		Expect(pod.Spec.InitContainers).To(BeEmpty())
 	})
 
-	It("signs in a cell only in SSH without OpenBao, from the nodes' shared Secret", func() {
+	It("signs in a cell without OpenBao from the nodes' shared Secret, in SSH only before gitdb 0.2.4", func() {
 		h.Status.Topology = topologyCell
+		h.Spec.Gitdb.Version = "0.2.3"
 		signer, err := r.reconcileSigning(ctx, h)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(signer).To(BeNil(), "each node's file would give the key its own OpenPGP creation time")
 		Expect(condition().Reason).To(Equal(reasonNeedsOpenBao))
+		Expect(condition().Message).To(ContainSubstring("gitdb 0.2.4"))
 		Expect(r.upsertNodeSet(ctx, h, signer)).To(Succeed())
 		Expect(nodeSetEnv()).NotTo(HaveKey("GITDB_SIGNING_KEYS"))
 
@@ -306,12 +319,34 @@ var _ = Describe("Hagane signing", func() {
 		Expect(envOf(dep.Spec.Template.Spec.Containers, "router")).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
 		Expect(containerNamed(dep.Spec.Template.Spec.InitContainers, signingInit).Image).To(Equal(gitdbImage(h, "router")))
 
+		By("signing in OpenPGP from gitdb 0.2.4, which reads the .created file")
+		h.Spec.Gitdb.Version = "0.2.4"
+		h.Spec.Signing = nil
+		signer, err = r.reconcileSigning(ctx, h)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(signer).NotTo(BeNil())
+		Expect(r.upsertNodeSet(ctx, h, signer)).To(Succeed())
+		Expect(nodeSetEnv()).To(And(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/shared"),
+			HaveKeyWithValue("GITDB_SIGNING_FORMAT", "openpgp")))
+		get(shared, "hg-gitdb-node")
+		Expect(shared.Data["gitdb-signing.1.created"]).To(Equal(key.Data["gitdb-signing.1.created"]))
+		_, err = r.upsertGitdbRouter(ctx, h, true, signer)
+		Expect(err).NotTo(HaveOccurred())
+		get(dep, "hg-gitdb-router")
+		Expect(dep.Spec.Template.Spec.InitContainers).To(BeEmpty())
+		Expect(envOf(dep.Spec.Template.Spec.Containers, "router")).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
+		Expect(gitdbReadsCreated("v0.3.0")).To(BeTrue())
+		Expect(gitdbReadsCreated("main")).To(BeTrue(), "a build that isn't a release is taken to be new")
+		Expect(gitdbReadsCreated("0.2.3")).To(BeFalse())
+
 		By("taking the key out of the shared Secret when signing goes off")
+		h.Spec.Signing = &hyperv1.HaganeSigning{}
 		h.Spec.Signing.Disabled = true
 		_, err = r.reconcileSigning(ctx, h)
 		Expect(err).NotTo(HaveOccurred())
 		get(shared, "hg-gitdb-node")
 		Expect(shared.Data).NotTo(HaveKey("gitdb-signing.1.key"))
+		Expect(shared.Data).NotTo(HaveKey("gitdb-signing.1.created"))
 		Expect(shared.Data).To(HaveKey("secret-finding.key"))
 	})
 

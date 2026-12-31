@@ -2268,10 +2268,11 @@ spec:
                   their own signatures. Unset, they are signed in format openpgp; set
                   signing.disabled to write them unsigned. Without secrets.bao the
                   operator generates an Ed25519 key, once, into the Secret
-                  <name>-signing-key, which only one pod can use for OpenPGP: a Cell
-                  install signs in format openpgp only with secrets.bao (SigningReady
-                  says so). With secrets.bao the key is the Transit key gitdb-signing,
-                  which gitdb makes on its first write, if its token may. The public key
+                  <name>-signing-key. A Cell install on gitdb before 0.2.4 signs in
+                  format openpgp only with secrets.bao (SigningReady says so), as its
+                  nodes can't keep a file key's creation time. With secrets.bao the
+                  key is the Transit key gitdb-signing, which the operator or gitdb
+                  makes, if the token may. The public key
                   is in the ConfigMap <name>-signing-key-public, key signing-key.gpg
                   (armored, for gpg --import or Argo CD) and signing-key.pub (SSH).
                 properties:
