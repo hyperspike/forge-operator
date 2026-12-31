@@ -406,6 +406,8 @@ var _ = Describe("Hagane install", func() {
 		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_AUTHZ_PROVIDER_ADDR", "hg-authz.default.svc:9443"))
 		Expect(condition(conditionGitdbReady).Status).To(Equal(metav1.ConditionTrue))
 		Expect(condition(conditionReady).Reason).To(Equal("CacheNotReady"))
+		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonNeedsOpenBao), "a cell signs in OpenPGP only with Transit")
+		Expect(envOf(router.Spec.Template.Spec.Containers[0])).NotTo(HaveKey("GITDB_SIGNING_KEYS"))
 
 		vk.Status.Ready = true
 		Expect(c.Status().Update(ctx, vk)).To(Succeed())
@@ -723,10 +725,16 @@ var _ = Describe("Hagane install", func() {
 		get(&netv1.NetworkPolicy{}, "hg-pod")
 		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
 
-		By("being Ready once the pod runs it")
+		Expect(envOf(cs["node"])).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
+		Expect(sts.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Name", signingInit)))
+		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonProgressing))
+
+		By("being Ready, and signing, once the pod runs it")
 		rollPod()
 		reconcileOnce()
 		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionSigningReady).Status).To(Equal(metav1.ConditionTrue))
+		get(&corev1.ConfigMap{}, "hg-signing-key-public")
 		Expect(h.Status.GitdbVersion).To(Equal("0.46.0"))
 		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
 

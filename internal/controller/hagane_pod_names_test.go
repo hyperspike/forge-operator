@@ -16,7 +16,7 @@ func TestHaganePodNames(t *testing.T) {
 	t.Parallel()
 	h := &hyperv1.Hagane{ObjectMeta: metav1.ObjectMeta{Name: "hagane", Namespace: "pod-names"}}
 	for _, withHagane := range []bool{false, true} {
-		pod := haganePodTemplate(h, withHagane, "hash", "0.47.0").Spec
+		pod := haganePodTemplate(h, withHagane, "hash", "0.47.0", &gitdbSigner{format: signingFormatOpenPGP}).Spec
 		for _, c := range append(pod.InitContainers, pod.Containers...) {
 			for _, p := range c.Ports {
 				if errs := validation.IsValidPortName(p.Name); len(errs) > 0 {

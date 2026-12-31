@@ -221,8 +221,8 @@ func gitdbNodeContainer(h *hyperv1.Hagane) (corev1.Container, []corev1.Volume) {
 // haganePodTemplate is the pod: gitdb's node, router and reconciler at
 // gitdbVersion, and, withHagane, hagane serve beside them, with the
 // routers asking it for authz. Before Hagane has its gitdb account the pod
-// runs gitdb alone, for the bootstrap.
-func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion string) corev1.PodTemplateSpec {
+// runs gitdb alone, for the bootstrap. With signer, gitdb signs.
+func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion string, signer *gitdbSigner) corev1.PodTemplateSpec {
 	g := h.DeepCopy()
 	g.Spec.Gitdb.Version = gitdbVersion
 	node, nodeVols := gitdbNodeContainer(g)
@@ -259,7 +259,10 @@ func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion st
 		labels[haganeServeLabel] = labelTrue
 		ann[haganeConfigHash] = hash
 	}
-	return corev1.PodTemplateSpec{
+	if signer != nil {
+		ann[signingHashAnnotation] = signer.hash
+	}
+	t := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: ann},
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: new(false),
@@ -275,6 +278,8 @@ func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion st
 			Volumes:                       volumes,
 		},
 	}
+	addGitdbSigning(&t.Spec, signer, g, gitdbImage(g, "node"), "node", "router")
+	return t
 }
 
 // podHasHagane is whether the StatefulSet's pod runs hagane serve.
@@ -353,7 +358,8 @@ func (r *HaganeReconciler) upsertHaganePodSet(ctx context.Context, h *hyperv1.Ha
 // and login, the headless Service the node is reached by, the routers'
 // Service on the pod, and, until Hagane has its gitdb account, the pod
 // with gitdb alone. ready says a router answers for the bootstrap.
-func (r *HaganeReconciler) reconcileGitdbPod(ctx context.Context, h *hyperv1.Hagane, bootstrapped bool) (bool, error) {
+func (r *HaganeReconciler) reconcileGitdbPod(ctx context.Context, h *hyperv1.Hagane, bootstrapped bool,
+	signer *gitdbSigner) (bool, error) {
 	id := haganePodNodeID(h)
 	if err := r.upsertHaganeCert(ctx, h, id+"-mtls", "gitdb", haganeCA(h), certv1.CertificateSpec{
 		CommonName: id,
@@ -412,7 +418,7 @@ func (r *HaganeReconciler) reconcileGitdbPod(ctx context.Context, h *hyperv1.Hag
 		if have.ResourceVersion != "" && (bootstrapped || podHasHagane(have)) {
 			return nil
 		}
-		t := haganePodTemplate(h, false, "", h.Spec.Gitdb.Version)
+		t := haganePodTemplate(h, false, "", h.Spec.Gitdb.Version, signer)
 		return &t
 	})
 	if err != nil {
@@ -429,9 +435,10 @@ func (r *HaganeReconciler) reconcileGitdbPod(ctx context.Context, h *hyperv1.Hag
 // upsertHaganeInPod is Hagane's part of the pod: the pod with hagane serve
 // in it, at the image Hagane is migrated for. It returns whether it is
 // ready with that template.
-func (r *HaganeReconciler) upsertHaganeInPod(ctx context.Context, h *hyperv1.Hagane, hash string) (bool, error) {
+func (r *HaganeReconciler) upsertHaganeInPod(ctx context.Context, h *hyperv1.Hagane, hash string,
+	signer *gitdbSigner) (bool, error) {
 	sts, err := r.upsertHaganePodSet(ctx, h, func(*appsv1.StatefulSet) *corev1.PodTemplateSpec {
-		t := haganePodTemplate(h, true, hash, podGitdbVersion(h))
+		t := haganePodTemplate(h, true, hash, podGitdbVersion(h), signer)
 		return &t
 	})
 	if err != nil {

@@ -416,7 +416,6 @@ func (r *HaganeReconciler) secretsHash(ctx context.Context, h *hyperv1.Hagane, n
 // Services, blob volume, budget and network policies. It returns true once
 // a replica is available.
 func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Hagane, forge *gitdbForge) (bool, error) {
-	_ = forge
 	if err := r.upsertHaganeCert(ctx, h, haganeAuthz(h), haganeApp, haganeCA(h), certv1.CertificateSpec{
 		DNSNames: gitdbServiceDNS(h, haganeAuthz(h)),
 		Usages:   []certv1.KeyUsage{certv1.UsageServerAuth, certv1.UsageDigitalSignature},
@@ -452,7 +451,7 @@ func (r *HaganeReconciler) upsertHaganeServer(ctx context.Context, h *hyperv1.Ha
 	var podReady bool
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: h.Name, Namespace: h.Namespace}}
 	if haganePod(h) {
-		if podReady, err = r.upsertHaganeInPod(ctx, h, hash); err != nil {
+		if podReady, err = r.upsertHaganeInPod(ctx, h, hash, forge.signer); err != nil {
 			return false, err
 		}
 	} else if err := r.upsert(ctx, h, dep, haganeApp, func() error {

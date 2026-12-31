@@ -25,6 +25,7 @@ spec:
     version: 0.2.3           # ghcr.io/hyperspike/gitdb-<part>:<version>
     replicas: 3              # nodes; 1 runs gitdb's single-node profile
     storage: {size: 100Gi}
+  # signing: {format: ssh}  # gitdb signs merges and web edits; openpgp by default
   secrets:
     bao:                     # unset: a development key; see below
       address: https://bao.vault.svc:8200
@@ -129,6 +130,68 @@ operator generates in `<name>-secrets-key`, and `SecretsReady` is False
 with `DevelopmentKey`. That's for trying Hagane out: anyone who can read
 the Secret can open every sealed value. Set `spec.secrets.bao` for
 anything else.
+
+## Commit signing
+
+gitdb signs the commits and tags Hagane's API writes: merges, squashes,
+web edits, cherry-picks and tags. Commits users push keep their own
+signatures. It is on by default, in OpenPGP, so that tools that check
+signatures with gpg, such as Argo CD's source integrity, can verify what
+Hagane merged:
+
+```yaml
+spec:
+  signing:
+    format: openpgp          # or ssh (git's gpg.format=ssh); the key is the same
+    # disabled: true         # write them unsigned
+    # tokenSecret: {name: gitdb-bao, key: token}   # with secrets.bao: gitdb's own token
+```
+
+gitdb's nodes sign, and its routers list the public keys (gitdb's
+`AdminService.ListSigningKeys`, which Hagane serves). The operator puts the
+public key in the ConfigMap `<name>-signing-key-public`:
+
+| Key | What |
+|-----|------|
+| `signing-key.gpg` | The armored OpenPGP public key, user ID `gitdb`, for `gpg --import` or Argo CD's GnuPG keys. |
+| `signing-key.pub` | The same key as an SSH public key, for an allowed-signers file. |
+| `fingerprints` | Each key version's OpenPGP and SSH fingerprints. |
+
+```sh
+kubectl get configmap hagane-signing-key-public -o jsonpath='{.data.signing-key\.gpg}' | gpg --import
+```
+
+**Without `spec.secrets.bao`** the operator generates an Ed25519 key once
+into the Secret `<name>-signing-key` (`gitdb-signing.1.key`, the seed, and
+`gitdb-signing.1.created`, its creation time in Unix seconds) and never
+replaces it. An init container copies it into each signing pod with that
+creation time, which is part of the OpenPGP key and so of its fingerprint.
+Only a `Pod` install can sign this way in OpenPGP: a `Cell`'s nodes mount
+the key as gitdb-operator mounts it, as new as each pod, so each would
+sign as a different OpenPGP key. A `Cell` without `secrets.bao` signs only
+with `format: ssh`, and otherwise `SigningReady` is False with
+`NeedsOpenBao`.
+
+**With `spec.secrets.bao`** gitdb signs with the Transit key
+`gitdb-signing` (type `ed25519`) and no private key leaves OpenBao. The
+token, `signing.tokenSecret` or else `secrets.bao.tokenSecret`, needs:
+
+```hcl
+path "transit/sign/gitdb-signing*" { capabilities = ["update"] }
+path "transit/keys/gitdb-signing*" { capabilities = ["read"] }
+# until the key exists, unless you create it yourself:
+path "transit/keys/gitdb-signing"  { capabilities = ["create", "update"] }
+```
+
+The operator makes the key if it is missing and the token may; otherwise
+`SigningReady` is False with `TransitKeyMissing` until you create it. gitdb
+reads the token at start, so a new token rolls its pods. With the default
+`signing_mode`, a write fails, and can be retried, while Transit is down.
+
+`SigningReady` is True once gitdb's pods run with the key. Turning signing
+on, or changing its format, restarts gitdb's pods (a `Pod` install's one
+pod). Rotating the key isn't built yet; the file names and the ConfigMap
+are per key version, so a rotated key's old commits will keep verifying.
 
 ## Storage
 

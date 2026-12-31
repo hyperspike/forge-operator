@@ -1607,6 +1607,24 @@ _Appears in:_
 | `bao` _[HaganeBaoSpec](#haganebaospec)_ | bao is an OpenBao (or Vault) whose Transit engine seals Hagane's<br />secrets and keeps its signing keys. Unset, the operator makes a key<br />file, <name>-secrets-key, which is for development only: the<br />SecretsReady condition is False with reason DevelopmentKey. |  | Optional: \{\} <br /> |
 
 
+#### HaganeSigning
+
+
+
+HaganeSigning is how gitdb signs what Hagane's API writes.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `disabled` _boolean_ | disabled writes merges, squashes and web edits unsigned. The key is<br />kept, so turning signing back on signs with it again. |  | Optional: \{\} <br /> |
+| `format` _string_ | format of the signatures: openpgp, which gpg, git's default and Argo<br />CD verify, or ssh (git's gpg.format=ssh). The key is the same in<br />both, so a change signs only new commits in the new format, and old<br />ones keep verifying. Defaults to openpgp. | openpgp | Enum: [openpgp ssh] <br />Optional: \{\} <br /> |
+| `tokenSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecret is the key of a Secret holding gitdb's OpenBao token, with<br />secrets.bao. It must be allowed to update on<br /><transitMount>/sign/gitdb-signing* and to read on<br /><transitMount>/keys/gitdb-signing*, and, until the key is made, to<br />create on <transitMount>/keys/gitdb-signing. gitdb reads it at start,<br />so a change rolls gitdb. Defaults to secrets.bao.tokenSecret. |  | Optional: \{\} <br /> |
+
+
 #### HaganeSpec
 
 
@@ -1634,6 +1652,7 @@ _Appears in:_
 | `gitdb` _[HaganeGitdbSpec](#haganegitdbspec)_ | gitdb is the git storage Hagane keeps its repositories in: a NodeSet<br />that a gitdb-operator of this install runs, and gitdb's routers and<br />reconcilers. |  | Required: \{\} <br /> |
 | `valkey` _[HaganeValkeySpec](#haganevalkeyspec)_ | valkey is a Valkey <name>-valkey for Hagane, standalone with AOF,<br />run through valkey-operator when set: rate-limit buckets every<br />replica shares, the results cache, and sign-ins during a maintenance<br />window. Without it, each replica keeps its own buckets and nobody<br />new can sign in while Hagane is read-only. Removing it deletes the<br />Valkey. |  | Optional: \{\} <br /> |
 | `secrets` _[HaganeSecretsSpec](#haganesecretsspec)_ | secrets is where Hagane seals secrets (Actions secrets, tokens it<br />keeps, signing keys). |  | Optional: \{\} <br /> |
+| `signing` _[HaganeSigning](#haganesigning)_ | signing is how gitdb signs the commits and tags Hagane's API writes:<br />merges, squashes, web edits, cherry-picks and tags. Pushed commits keep<br />their own signatures. Unset, they are signed in format openpgp; set<br />signing.disabled to write them unsigned. Without secrets.bao the<br />operator generates an Ed25519 key, once, into the Secret<br /><name>-signing-key, which only one pod can use for OpenPGP: a Cell<br />install signs in format openpgp only with secrets.bao (SigningReady<br />says so). With secrets.bao the key is the Transit key gitdb-signing,<br />which gitdb makes on its first write, if its token may. The public key<br />is in the ConfigMap <name>-signing-key-public, key signing-key.gpg<br />(armored, for gpg --import or Argo CD) and signing-key.pub (SSH). |  | Optional: \{\} <br /> |
 | `blobs` _[HaganeBlobsSpec](#haganeblobsspec)_ | blobs is the object store for attachments, LFS, releases, packages<br />and Actions artifacts. Unset, they are kept on a volume of<br />storage.size, which only one replica can use. |  | Optional: \{\} <br /> |
 | `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is the volume for blobs when blobs is unset. |  | Optional: \{\} <br /> |
 | `licence` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | licence is a Secret with Hagane's licence in its key "licence".<br />Hagane installs it at start and checks it hourly. Unset, Hagane runs<br />its trial. |  | Optional: \{\} <br /> |
@@ -1762,7 +1781,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the generation the status describes. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions of the install. "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part, and<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions of the install. "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part,<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao, and "SigningReady" says whether gitdb signs what the<br />API writes. |  | Optional: \{\} <br /> |
 | `version` _string_ | version is the Hagane release running. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
 | `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 | `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |

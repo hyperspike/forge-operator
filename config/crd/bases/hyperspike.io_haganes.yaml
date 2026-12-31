@@ -2261,6 +2261,67 @@ spec:
                     - tokenSecret
                     type: object
                 type: object
+              signing:
+                description: |-
+                  signing is how gitdb signs the commits and tags Hagane's API writes:
+                  merges, squashes, web edits, cherry-picks and tags. Pushed commits keep
+                  their own signatures. Unset, they are signed in format openpgp; set
+                  signing.disabled to write them unsigned. Without secrets.bao the
+                  operator generates an Ed25519 key, once, into the Secret
+                  <name>-signing-key, which only one pod can use for OpenPGP: a Cell
+                  install signs in format openpgp only with secrets.bao (SigningReady
+                  says so). With secrets.bao the key is the Transit key gitdb-signing,
+                  which gitdb makes on its first write, if its token may. The public key
+                  is in the ConfigMap <name>-signing-key-public, key signing-key.gpg
+                  (armored, for gpg --import or Argo CD) and signing-key.pub (SSH).
+                properties:
+                  disabled:
+                    description: |-
+                      disabled writes merges, squashes and web edits unsigned. The key is
+                      kept, so turning signing back on signs with it again.
+                    type: boolean
+                  format:
+                    default: openpgp
+                    description: |-
+                      format of the signatures: openpgp, which gpg, git's default and Argo
+                      CD verify, or ssh (git's gpg.format=ssh). The key is the same in
+                      both, so a change signs only new commits in the new format, and old
+                      ones keep verifying. Defaults to openpgp.
+                    enum:
+                    - openpgp
+                    - ssh
+                    type: string
+                  tokenSecret:
+                    description: |-
+                      tokenSecret is the key of a Secret holding gitdb's OpenBao token, with
+                      secrets.bao. It must be allowed to update on
+                      <transitMount>/sign/gitdb-signing* and to read on
+                      <transitMount>/keys/gitdb-signing*, and, until the key is made, to
+                      create on <transitMount>/keys/gitdb-signing. gitdb reads it at start,
+                      so a change rolls gitdb. Defaults to secrets.bao.tokenSecret.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
               smtp:
                 description: |-
                   smtp is the mail server notifications are sent through. Unset,
@@ -2630,6 +2691,9 @@ spec:
                 an object store they share'
               rule: has(self.blobs) || !has(self.search) || (has(self.search.nodes)
                 && self.search.nodes <= 1)
+            - message: signing.tokenSecret needs secrets.bao
+              rule: '!has(self.signing) || !has(self.signing.tokenSecret) || (has(self.secrets)
+                && has(self.secrets.bao))'
           status:
             description: status is the observed state of the install.
             properties:
@@ -2637,9 +2701,10 @@ spec:
                 description: |-
                   conditions of the install. "Ready" is True once every part is up and Hagane's API
                   is available. "DatabaseReady", "CacheReady", "GitdbReady",
-                  "Migrated" and "InstanceReady" follow each part, and
+                  "Migrated" and "InstanceReady" follow each part,
                   "SecretsReady" is False with reason DevelopmentKey without
-                  secrets.bao.
+                  secrets.bao, and "SigningReady" says whether gitdb signs what the
+                  API writes.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
