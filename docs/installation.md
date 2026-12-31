@@ -212,6 +212,7 @@ Flags with an environment variable fall back to it when unset.
 | `--azure-subnets` | `AZURE_SUBNETS` | | Subnets allowed to reach storage accounts. |
 | `--azure-ip-ranges` | `AZURE_IP_RANGES` | | Public addresses allowed to reach storage accounts. |
 | `--image-registry` | `IMAGE_REGISTRY` | upstream registries | Registry mirror to pull default images from. See [below](#mirrored-and-air-gapped-registries). |
+| `--operator-image` | `OPERATOR_IMAGE` | read from the operator's pod | The operator's own image, which HaganeRunnerScaleSets' token rotation CronJobs run. |
 | `--zap-log-level`, `--zap-devel`, … | | JSON, info | Logging; see `--help`. |
 
 Other environment variables the manager reads:
@@ -344,7 +345,7 @@ the operator is back. To remove everything, delete your resources first
 while the operator still runs, then the operator, then the CRDs:
 
 ```sh
-kubectl delete repoes,migraterepoes,runners,oauthapps,orgs,users,auths,backups --all -A
+kubectl delete repoes,migraterepoes,runners,haganerunnerscalesets,oauthapps,orgs,users,auths,backups --all -A
 kubectl delete forge --all -A
 helm uninstall forge-operator -n forge-operator-system
 kubectl get crd -o name | grep '\.hyperspike\.io$' | xargs kubectl delete

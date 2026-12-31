@@ -1,0 +1,13 @@
+# Gives the manager the SPIFFE Workload API, through the SPIFFE CSI driver
+# (csi.spiffe.io), so it authenticates to Haganes with JWT-SVIDs in place
+# of token Secrets (docs/design/hagane-spiffe.md). Needs SPIRE's agent and
+# CSI driver on the nodes; with spire-controller-manager, a Hagane's
+# spec.spiffe.spireControllerManager registers the manager itself.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+- path: manager_spiffe_patch.yaml
+  target:
+    kind: Deployment
+    name: controller-manager

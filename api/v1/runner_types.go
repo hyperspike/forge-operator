@@ -31,6 +31,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.backend) || self.backend != 'Kubernetes' || !self.rootless",message="the Kubernetes backend runs no Docker daemon, rootless or not"
 // +kubebuilder:validation:XValidation:rule="!has(self.backend) || self.backend != 'Kubernetes' || (has(self.labels) && size(self.labels) > 0 && self.labels.all(l, l.contains(':kubernetes://') || l.endsWith(':host')))",message="the Kubernetes backend needs labels of the form name:kubernetes://image (or name:host)"
 // +kubebuilder:validation:XValidation:rule="!has(self.agent) || (has(self.backend) && self.backend == 'Kubernetes')",message="agent needs backend Kubernetes"
+// +kubebuilder:validation:XValidation:rule="!has(self.agent) || !has(self.agent.identity)",message="agent.identity is for a HaganeRunnerScaleSet"
 // +kubebuilder:validation:XValidation:rule="!has(self.agent) || !has(self.config) || !has(self.config.timeoutMinutes) || self.config.timeoutMinutes <= (has(self.agent.maxDurationMinutes) ? self.agent.maxDurationMinutes : 60)",message="config.timeoutMinutes can't exceed agent.maxDurationMinutes"
 type RunnerSpec struct {
 	// mode is how runners are run. Persistent, the default, keeps replicas
@@ -185,6 +186,60 @@ type RunnerAgent struct {
 	// included, is denied.
 	// +optional
 	Egress RunnerAgentEgress `json:"egress,omitempty"`
+
+	// identity gives the job pods a SPIFFE identity, for what lies outside
+	// the forge, such as a model provider's workload identity federation:
+	// they get the Workload API, and token files kept fresh. Only on a
+	// HaganeRunnerScaleSet. Hagane never lets a bot be bound to a
+	// sandbox's ID, so its SVIDs get nothing from Hagane.
+	// +optional
+	Identity *RunnerAgentIdentity `json:"identity,omitempty"`
+}
+
+// RunnerAgentIdentity is a sandbox's SPIFFE identity.
+// +kubebuilder:validation:XValidation:rule="!has(self.tokenFiles) || self.tokenFiles.all(f, self.tokenFiles.filter(g, g.path == f.path).size() == 1)",message="tokenFiles must not share a path"
+type RunnerAgentIdentity struct {
+	// id is the pods' SPIFFE ID. Defaults, with haganeRef, to
+	// spiffe://<trust domain>/forge-operator/sandbox/<namespace>/<name>,
+	// which the operator registers in spireControllerManager mode; set it
+	// for an issuer it doesn't register with. It is always under
+	// /forge-operator/sandbox/, which no bot may be bound to.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^spiffe://[a-z0-9._-]+/forge-operator/sandbox/.+`
+	// +optional
+	ID string `json:"id,omitempty"`
+
+	// tokenFiles are JWT-SVIDs written to files for the job, each for its
+	// audience, by a sidecar of the operator's image that rewrites them
+	// halfway through their life.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	TokenFiles []AgentTokenFile `json:"tokenFiles,omitempty"`
+}
+
+// AgentTokenFile is a JWT-SVID kept in a file.
+type AgentTokenFile struct {
+	// audience the SVID is for, such as https://api.anthropic.com.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +required
+	Audience string `json:"audience"`
+
+	// path of the file in the runner container, under /var/run/secrets/,
+	// such as /var/run/secrets/anthropic.com/token. Its directory is a
+	// read-only memory volume holding the token files.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:Pattern=`^/var/run/secrets/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$`
+	// +required
+	Path string `json:"path"`
+
+	// env names an environment variable of the runner container set to
+	// path, such as ANTHROPIC_IDENTITY_TOKEN_FILE.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
+	// +optional
+	Env string `json:"env,omitempty"`
 }
 
 // RunnerAgentEgress lists the destinations an agent Runner's job pods may

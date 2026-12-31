@@ -16,7 +16,8 @@ limitations under the License.
 
 // Package v1 contains the hyperspike.io/v1 API: Gitea and Forgejo instances,
 // their backups, the users, orgs, repositories, runners and login sources
-// in them, and Woodpecker CI servers and agents for them.
+// in them, Woodpecker CI servers and agents for them, and Actions runners
+// for Hagane.
 // +kubebuilder:object:generate=true
 // +groupName=hyperspike.io
 package v1
@@ -42,6 +43,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Forge{}, &ForgeList{},
 		&ForgeAgent{}, &ForgeAgentList{},
 		&Gitea{}, &GiteaList{},
+		&Hagane{}, &HaganeList{},
+		&HaganeRunnerScaleSet{}, &HaganeRunnerScaleSetList{},
 		&Auth{}, &AuthList{},
 		&Backup{}, &BackupList{},
 		&MigrateRepo{}, &MigrateRepoList{},

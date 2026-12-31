@@ -49,6 +49,9 @@ type UserReconciler struct {
 	Recorder events.EventRecorder
 	// Now, when set, replaces time.Now for token rotation, for tests.
 	Now func() time.Time
+	// SpireServed overrides whether the cluster serves ClusterSPIFFEIDs,
+	// for tests.
+	SpireServed *bool
 }
 
 // userSync is one reconcile of a User, with the API client for its Gitea
@@ -103,6 +106,9 @@ func (r *UserReconciler) reconcileUser(ctx context.Context, user *hyperv1.User) 
 		}
 	}
 
+	if onHagane(user.Spec.Instance) {
+		return r.reconcileUserOnHagane(ctx, user, deleting)
+	}
 	h, _, err := hclient.Build(ctx, r.Client, &user.Spec.Instance, user.Namespace)
 	if err != nil {
 		if apierrors.IsNotFound(err) && giteaGone(ctx, r.Client, user.Spec.Instance, user.Namespace) {

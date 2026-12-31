@@ -1,0 +1,18 @@
+# One-job runners for the Hagane org acme, as many as it has jobs queued
+# for these labels. The Secret holds a bot's token with the scope
+# org:runners (Hagane's guides/runner-autoscaling.md).
+apiVersion: hyperspike.io/v1
+kind: HaganeRunnerScaleSet
+metadata:
+  name: acme-linux
+spec:
+  url: https://hagane.example.com
+  credentialsSecretRef:
+    name: hagane-runners
+    key: token
+  org: acme
+  labels:
+    - ubuntu-latest:docker://node:24-bookworm
+    - linux:docker://node:24-bookworm
+  minRunners: 0
+  maxRunners: 10

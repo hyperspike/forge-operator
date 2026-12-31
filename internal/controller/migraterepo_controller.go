@@ -73,6 +73,23 @@ func (r *MigrateRepoReconciler) reconcileMigrateRepo(ctx context.Context, repo *
 	logger := log.FromContext(ctx)
 	deleting := repo.GetDeletionTimestamp() != nil
 
+	hOrg, err := haganeOwnerOrg(ctx, r.Client, repo.Spec.User, repo.Spec.Org, repo.Namespace)
+	if err != nil {
+		if errors.Is(err, errUserRepoOnHagane) {
+			// The status is written by Reconcile.
+			if controllerutil.RemoveFinalizer(repo, repoFinalizer) {
+				if err := r.Update(ctx, repo); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			notOnHagane(repo, &repo.Status.Conditions, "A User's repository", "give the MigrateRepo an Org")
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if hOrg != nil {
+		return r.reconcileMigrateRepoOnHagane(ctx, repo, hOrg)
+	}
 	owner, h, err := resolveRepoOwner(ctx, r.Client, repo.Spec.User, repo.Spec.Org, repo.Namespace)
 	if err != nil {
 		switch {
@@ -124,7 +141,7 @@ func (r *MigrateRepoReconciler) reconcileMigrateRepo(ctx context.Context, repo *
 	if err != nil {
 		reason := "SyncFailed"
 		if res.missing {
-			reason = "MigrationFailed"
+			reason = reasonMigrationFailed
 		}
 		r.warn(repo, reason, "Migrate", err.Error())
 		r.setCondition(repo, conditionReady, metav1.ConditionFalse, reason, err.Error())

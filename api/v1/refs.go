@@ -4,15 +4,23 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// InstanceType refers to a Gitea: a Gitea resource by name, or a forge the
-// operator doesn't manage through connection.
+// InstanceType refers to a forge: a Gitea or a Hagane resource by name, or
+// a Gitea or Forgejo the operator doesn't manage through connection.
 // +kubebuilder:validation:XValidation:rule="!has(self.connection) || ((!has(self.name) || size(self.name) == 0) && !has(self.namespace))",message="set either name and namespace, or connection"
+// +kubebuilder:validation:XValidation:rule="!has(self.kind) || self.kind != 'Hagane' || !has(self.connection)",message="a Hagane is named, not reached through connection"
 type InstanceType struct {
-	// name of the Gitea. Required unless connection is set.
+	// kind is the forge's kind: Gitea (the default), a Gitea resource or a
+	// connection; or Hagane, a Hagane resource, which the operator reaches
+	// as its enterprise's owner bot forge-operator.
+	// +kubebuilder:validation:Enum=Gitea;Hagane
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// name of the Gitea or Hagane. Required unless connection is set.
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	Name string `json:"name,omitempty"`
-	// namespace of the Gitea. Defaults to the referring object's namespace.
+	// namespace of the Gitea or Hagane. Defaults to the referring object's
+	// namespace.
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
@@ -245,9 +253,14 @@ type WebhookStatus struct {
 	// +required
 	URL string `json:"url"`
 
-	// id of the hook in the forge.
+	// id of the hook in a Gitea; 0 on a Hagane, whose ids are haganeID.
 	// +required
 	ID int64 `json:"id"`
+
+	// haganeID is the hook's id in a Hagane.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	HaganeID string `json:"haganeID,omitempty"`
 
 	// applied identifies the spec and secret version last written to the
 	// hook. It holds nothing derived from the secret.

@@ -49,8 +49,10 @@ Kubernetes resources.
 | [Actions secrets and variables](resources/actions.md) | `Repo`, `Org` and `User` `spec.actions` |
 | [Actions runners](resources/runners.md) | `Runner` |
 | [AI agents](resources/agents.md) | `ForgeAgent`, `Repo` `spec.agents` |
+| [Runners for Hagane](resources/hagane-runner-scale-set.md) | `HaganeRunnerScaleSet` |
 | [Single sign-on](resources/auth.md): Keycloak, authentik, Zitadel, Entra ID, Google, Okta, Auth0, GitLab, GitHub and other OIDC/OAuth2 providers | `Auth` |
 | [Woodpecker CI](resources/woodpecker.md) | `Woodpecker`, `WoodpeckerAgent` |
+| [Hagane](resources/hagane.md) | `Hagane`: the forge with its gitdb, Postgres and Valkey |
 | [OAuth2 applications](resources/oauthapps.md) | `OAuthApp` |
 | [External instances](resources/external.md) | `instance.connection` on `User`, `Org`, `Runner` and `OAuthApp` |
 

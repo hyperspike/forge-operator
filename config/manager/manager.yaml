@@ -49,6 +49,13 @@ spec:
           # they poll the queue. Managed Giteas allow webhooks to its host.
           # - --runner-webhook-url=http://forge-operator-runner-webhook.forge-operator-system.svc:9444
         image: controller:latest
+        # Its ServiceAccount, which a ClusterSPIFFEID for the manager
+        # selects (docs/design/hagane-spiffe.md).
+        env:
+        - name: POD_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.serviceAccountName
         name: manager
         ports:
         - containerPort: 9444

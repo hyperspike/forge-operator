@@ -129,6 +129,13 @@ func (r *ForgeAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.Get(ctx, req.NamespacedName, agent); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if hagane, err := orgOnHagane(ctx, r.Client, &hyperv1.OrgRef{Name: agent.Spec.OrgRef.Name}, agent.Namespace); err != nil || hagane {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return refusedOnHagane(ctx, r.Client, agent, &agent.Status.Conditions, forgeAgentFinalizer,
+			"A ForgeAgent", "Hagane has agents of its own: agent tasks, and outside agents through WAG")
+	}
 	before := agent.DeepCopy()
 	res, err := r.reconcileAgent(ctx, agent)
 	agent.Status.ObservedGeneration = agent.Generation

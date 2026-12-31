@@ -84,6 +84,34 @@ A `Gitea` carries its `Forge`'s conditions, and one of its own:
 | `OrgNotFound` | `Runner`: the `Org` doesn't exist. |
 | `SyncFailed` | The last attempt failed; the message has the forge's error. Retried with backoff. |
 
+## HaganeRunnerScaleSet
+
+| Reason | Meaning |
+|--------|---------|
+| `Synced` (True) | Following Hagane's demand for the scale set's labels. |
+| `CredentialsUnavailable` | The token's Secret, or the CA's, can't be read. Retried when it changes. |
+| `HaganeRefused` | Hagane answered 401, 403 or 404: the token can't manage the org's runners, or the org doesn't exist. |
+| `RunnerPodsNotStarting` | Runner pods didn't start within `idleTimeoutMinutes` and were replaced. |
+| `NotRegistered` | The scale set isn't registered with Hagane (see `Registered`), so it starts no pods. |
+| `SyncFailed` | The last attempt failed; the message has the error. Retried with backoff. |
+
+`Registered` is about the scale set's registration with Hagane, which splits demand across every registered scale set of the org:
+
+| Reason | Meaning |
+|--------|---------|
+| `Registered` (True) | Registered as `status.scaleSetName`, and its lease renewed at every poll. |
+| `NameTaken` | Another scaler holds the name for the org, with a live lease. Set `spec.scaleSetName`. |
+| `RegistrationFailed` | Registering or renewing failed; retried at every poll. Hagane counts the scale set nothing once its lease runs out. |
+
+`CredentialRotated` is about the scale set's Hagane token, which the operator rotates daily:
+
+| Reason | Meaning |
+|--------|---------|
+| `Rotated` (True) | The token is the operator's and is rotated on time; the message says when it expires. |
+| `RotationFailing` | Rotating failed (Hagane, or writing the Secret); retried every 5 minutes on the token it has. The message says when that expires. |
+| `Superseded` | Someone else rotated the token and uses the new one; put that token in the Secret. |
+| `NotRotatable` | The token isn't a bot's, so it can't rotate itself. |
+
 ## Org
 
 | Condition | Reason | Meaning |

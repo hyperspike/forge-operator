@@ -84,6 +84,16 @@ spec:
       version: v1
       displayName: Woodpecker Agent
       description: Woodpecker agents that run a Woodpecker server's workflows.
+    - kind: Hagane
+      name: haganes.hyperspike.io
+      version: v1
+      displayName: Hagane
+      description: A Hagane forge, with its gitdb, Postgres and Valkey.
+    - kind: HaganeRunnerScaleSet
+      name: haganerunnerscalesets.hyperspike.io
+      version: v1
+      displayName: Hagane Runner Scale Set
+      description: One-job Actions runner pods for a Hagane org, as many as it has jobs queued.
   description: |
     forge-operator deploys and manages [Gitea](https://about.gitea.com) and
     [Forgejo](https://forgejo.org), along with the users, organizations,

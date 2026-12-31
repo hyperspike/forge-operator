@@ -28,6 +28,9 @@ components:
 # [CERTMANAGER] A cert-manager certificate for the metrics endpoint, instead
 # of a self-signed one. Needs cert-manager.
 #- ../certmanager
+# [SPIFFE] The SPIFFE Workload API, through the SPIFFE CSI driver, for a
+# Hagane's spec.spiffe. Needs SPIRE's agent and CSI driver on the nodes.
+#- ../spiffe
 
 # [CERTMANAGER] Fill in the certificate's DNS names, and the name a ServiceMonitor
 # verifies, from the metrics Service's name and namespace.

@@ -1090,8 +1090,13 @@ spec:
                             hook. It holds nothing derived from the secret.
                           maxLength: 512
                           type: string
+                        haganeID:
+                          description: haganeID is the hook's id in a Hagane.
+                          maxLength: 36
+                          type: string
                         id:
-                          description: id of the hook in the forge.
+                          description: id of the hook in a Gitea; 0 on a Hagane, whose
+                            ids are haganeID.
                           format: int64
                           type: integer
                         url:

@@ -68,6 +68,7 @@ All resources are in the `hyperspike.io/v1` API group and are namespaced.
 | `Repo`        | A repository owned by a `User` or `Org`, and its settings (see below)    |
 | `MigrateRepo` | A repository migrated (or mirrored) from GitHub, GitLab, Gogs, Gitea or git |
 | `Runner`      | Actions runners registered to an instance or an org                     |
+| `HaganeRunnerScaleSet` | One-job Actions runner pods for a Hagane org, as many as it has jobs queued |
 | `Auth`        | An OpenID Connect login source, with group-to-team mapping               |
 | `OAuthApp`    | An OAuth2 application for another tool, its credentials written to a Secret |
 | `Backup`      | One backup of an instance, written to its backup bucket                  |

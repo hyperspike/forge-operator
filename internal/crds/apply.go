@@ -6,7 +6,9 @@ package crds
 
 import (
 	"context"
+	"embed"
 	"fmt"
+	"io/fs"
 
 	"golang.org/x/mod/semver"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -20,10 +22,11 @@ import (
 
 // The manager may create any CRD, since RBAC can't limit create by name, but
 // may read and change only its own. It has no delete. resourceNames must list
-// every CRD in config/crd/bases; TestRBACCoversEmbeddedCRDs checks it does.
+// every CRD in config/crd/bases and thirdparty; TestRBACCoversEmbeddedCRDs
+// checks it does.
 //
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=create
-// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;patch,resourceNames=auths.hyperspike.io;backups.hyperspike.io;forgeagents.hyperspike.io;forges.hyperspike.io;gitea.hyperspike.io;migraterepoes.hyperspike.io;oauthapps.hyperspike.io;orgs.hyperspike.io;repoes.hyperspike.io;runners.hyperspike.io;users.hyperspike.io;woodpeckeragents.hyperspike.io;woodpeckers.hyperspike.io
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;patch,resourceNames=auths.hyperspike.io;backups.hyperspike.io;forgeagents.hyperspike.io;forges.hyperspike.io;gitea.hyperspike.io;haganerunnerscalesets.hyperspike.io;haganes.hyperspike.io;migraterepoes.hyperspike.io;nodesets.gitdb.hyperspike.io;oauthapps.hyperspike.io;orgs.hyperspike.io;repoes.hyperspike.io;runners.hyperspike.io;users.hyperspike.io;woodpeckeragents.hyperspike.io;woodpeckers.hyperspike.io
 
 // VersionAnnotation records the operator release that last applied a CRD.
 const VersionAnnotation = "hyperspike.io/operator-version"
@@ -31,9 +34,30 @@ const VersionAnnotation = "hyperspike.io/operator-version"
 // FieldOwner is the server-side apply field manager for the CRDs.
 const FieldOwner = "forge-operator"
 
-// Embedded returns the CRDs built into the operator.
+// thirdParty are other projects' CRDs that the operator's own resources
+// create: gitdb's NodeSet, which a Hagane's gitdb-operator runs, copied from
+// gitdb's deploy/helm/gitdb/crds at the release the operator deploys.
+//
+//go:embed thirdparty/*.yaml
+var thirdParty embed.FS
+
+// Embedded returns the operator's own CRDs.
 func Embedded() ([]*apiextensionsv1.CustomResourceDefinition, error) {
-	entries, err := bases.CRDs.ReadDir(".")
+	return readCRDs(bases.CRDs)
+}
+
+// ThirdParty returns the other projects' CRDs the operator applies with its
+// own. The OLM bundle doesn't own them.
+func ThirdParty() ([]*apiextensionsv1.CustomResourceDefinition, error) {
+	sub, err := fs.Sub(thirdParty, "thirdparty")
+	if err != nil {
+		return nil, err
+	}
+	return readCRDs(sub)
+}
+
+func readCRDs(fsys fs.FS) ([]*apiextensionsv1.CustomResourceDefinition, error) {
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +66,7 @@ func Embedded() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 		if entry.IsDir() {
 			continue
 		}
-		data, err := bases.CRDs.ReadFile(entry.Name())
+		data, err := fs.ReadFile(fsys, entry.Name())
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +91,11 @@ func Apply(ctx context.Context, c client.Client, version string) error {
 	if err != nil {
 		return err
 	}
-	for _, crd := range crds {
+	others, err := ThirdParty()
+	if err != nil {
+		return err
+	}
+	for _, crd := range append(crds, others...) {
 		existing := &apiextensionsv1.CustomResourceDefinition{}
 		if err := c.Get(ctx, client.ObjectKey{Name: crd.Name}, existing); err != nil {
 			if !apierrors.IsNotFound(err) {

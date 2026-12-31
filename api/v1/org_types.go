@@ -124,6 +124,7 @@ type OrgStatus struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.unitsMap) || !has(self.permission) || self.permission in ['none', 'read', 'write']",message="unitsMap needs a permission of none, read or write; admin and owner teams get every unit"
+// +kubebuilder:validation:XValidation:rule="!has(self.idpGroup) || !has(self.members) || size(self.members) == 0",message="a team linked to an idpGroup takes the group's members: leave members out"
 type Team struct {
 	// name of the team.
 	// +kubebuilder:validation:MinLength=1
@@ -176,6 +177,28 @@ type Team struct {
 	// +kubebuilder:validation:Enum=Exact;Additive;Ignore
 	// +optional
 	MemberPolicy TeamMemberPolicy `json:"memberPolicy,omitempty"`
+
+	// idpGroup links the team to a group of an identity provider, on a
+	// Hagane only: the group's members, as the provider's SCIM sends them,
+	// are the team's, so members is left out. Unset, a link someone made
+	// is left alone.
+	// +optional
+	IdpGroup *TeamIdpGroup `json:"idpGroup,omitempty"`
+}
+
+// TeamIdpGroup is a group of one of a Hagane's identity providers.
+type TeamIdpGroup struct {
+	// name is the group's display name, as the provider sends it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=255
+	// +required
+	Name string `json:"name"`
+
+	// provider is the identity provider's slug, needed when two providers
+	// have a group of the name.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Provider string `json:"provider,omitempty"`
 }
 
 // TeamUnitAccess is a team's access to one repository unit.

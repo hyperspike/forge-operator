@@ -77,6 +77,36 @@ type MigrateRepoStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// hagane is the migration's progress on a Hagane.
+	// +optional
+	Hagane *MigrateRepoHaganeStatus `json:"hagane,omitempty"`
+}
+
+// MigrateRepoHaganeStatus is a migration on a Hagane: an import, for a
+// GitHub, GitLab, Gitea or Forgejo source with an authToken, or else a
+// pull mirror, kept for mirror: true and removed after its first sync
+// otherwise.
+type MigrateRepoHaganeStatus struct {
+	// connection is the id of the import connection the operator made for
+	// the source; it is deleted once the import is over.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	Connection string `json:"connection,omitempty"`
+
+	// import is the id of the import.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	Import string `json:"import,omitempty"`
+
+	// mirror is the id of the pull mirror.
+	// +kubebuilder:validation:MaxLength=36
+	// +optional
+	Mirror string `json:"mirror,omitempty"`
+
+	// done is true once the repository has arrived.
+	// +optional
+	Done bool `json:"done,omitempty"`
 }
 
 // +kubebuilder:object:root=true

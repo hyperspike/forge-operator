@@ -137,6 +137,8 @@ Useful series:
 | `forge_operator_object_key_rotation_failures_total` | Failed rotations of that key, or deletions of the one it replaced. |
 | `forge_operator_runner_queued_jobs{namespace, name}` | Actions jobs queued for an Ephemeral Runner. |
 | `forge_operator_runner_pods{namespace, name, state}` | An Ephemeral Runner's pods, `active` or `idle`. |
+| `forge_operator_hagane_credential_expiry_timestamp_seconds{namespace, name}` | When a HaganeRunnerScaleSet's Hagane token expires; tokens rotate daily and live 30 days. |
+| `forge_operator_hagane_credential_rotation_failures_total{namespace, name}` | Failed rotations of that token. |
 
 Only the replica holding the lease reports the `forge_operator_` series.
 They name the resource in `namespace` and `name`, so the ServiceMonitor
@@ -171,6 +173,8 @@ Both need the operator's metrics scraped as well as each Forge's
 | `ForgeObjectKeyRotationFailing` | The access key failed to rotate more than once in three hours. |
 | `ForgeObjectKeyStale` | The access key is over 8 days old, a day past its rotation. |
 | `ForgeRunnerJobsQueued` | Jobs have waited 15 minutes for an Ephemeral Runner. |
+| `HaganeCredentialRotationFailing` | A HaganeRunnerScaleSet's Hagane token failed to rotate more than twice in an hour. |
+| `HaganeCredentialExpiringSoon` | A HaganeRunnerScaleSet's Hagane token expires within 7 days, 23 days past its rotation: neither the operator nor the scale set's rotation CronJob has rotated it. |
 | `ForgeWAFBlockingMore` | The [WAF](waf.md) has blocked, or flagged in Detect mode, over 5% of a busy forge's requests for 15 minutes. |
 | `ForgeWAFRulesReloadFailing` | The WAF couldn't load a rule set in the past 30 minutes. |
 | `ForgeAnvilRestartFailed` | anvil couldn't restart the forge after changing a login source. |

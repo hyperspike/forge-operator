@@ -42,6 +42,15 @@ type AuthReconciler struct {
 // ServiceAccount these verbs on auths, and Kubernetes only lets the
 // operator grant permissions it holds itself.
 func (r *AuthReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	// A Gitea's controller applies its Auths; on a Hagane they are refused.
+	auth := &hyperspikeiov1.Auth{}
+	if err := r.Get(ctx, req.NamespacedName, auth); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if onHagane(auth.Spec.Instance) {
+		return refusedOnHagane(ctx, r.Client, auth, &auth.Status.Conditions, "",
+			"A login source", "set the Hagane's spec.identityProviders")
+	}
 	return ctrl.Result{}, nil
 }
 

@@ -15,7 +15,8 @@ together; on a cluster, `kubectl explain forge.spec` shows the same text.
 
 Package v1 contains the hyperspike.io/v1 API: Gitea and Forgejo instances,
 their backups, the users, orgs, repositories, runners and login sources
-in them, and Woodpecker CI servers and agents for them.
+in them, Woodpecker CI servers and agents for them, and Actions runners
+for Hagane.
 
 ### Resource Types
 - [Auth](#auth)
@@ -23,6 +24,8 @@ in them, and Woodpecker CI servers and agents for them.
 - [Forge](#forge)
 - [ForgeAgent](#forgeagent)
 - [Gitea](#gitea)
+- [Hagane](#hagane)
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
 - [MigrateRepo](#migraterepo)
 - [OAuthApp](#oauthapp)
 - [Org](#org)
@@ -48,7 +51,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ | name of the token in the forge, unique for the user. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
-| `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|(read\|write):[a-z_]+)$` <br />Required: \{\} <br /> |
+| `scopes` _string array_ | scopes of the token, such as write:repository, read:package or all.<br />A token's scopes can't be edited, so changing them replaces the<br />token. On a Hagane, Gitea's scopes are mapped to Hagane's<br />(write:repository is repo:write and pulls:write, ...), and Hagane's<br />own, such as actions:read, are taken as they are. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 64 <br />items:Pattern: `^(all\|[a-z_]+:[a-z_]+)$` <br />Required: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token is written to, under the key<br />"token", with the username under "username". The Secret belongs to<br />the User. Defaults to "<user>-<name>-token". Deleting the Secret<br />replaces the token with a new one. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories limits the token to these repositories, each<br />"owner/name": it can't reach private repositories outside the list,<br />and can only read public ones. Only Forgejo v15 and later can limit<br />a token this way:<br />on Gitea, or older Forgejo, the token isn't created, one created<br />before is revoked, and the User reports TokenRepositoriesUnsupported.<br />A limited token can only have the read:issue, write:issue,<br />read:repository and write:repository scopes. Changing the list<br />replaces the token. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />items:Pattern: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
 | `rotateAfterHours` _integer_ | rotateAfterHours replaces the token with a new one once it is this<br />old. The Secret is updated in place, and the old token stays valid<br />for gracePeriodMinutes more. The token's name in the forge gets the<br />Unix time it was created as a suffix, such as agent-1796572800.<br />Unset never rotates. |  | Maximum: 8760 <br />Minimum: 1 <br />Optional: \{\} <br /> |
@@ -70,6 +73,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | name of the token in the forge. |  | MaxLength: 63 <br />Required: \{\} <br /> |
 | `id` _integer_ | id of the token in the forge. |  | Optional: \{\} <br /> |
+| `haganeID` _string_ | haganeID is the token's id in a Hagane. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the token was written to. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `scopes` _string array_ | scopes the token was created with. |  | MaxItems: 32 <br />items:MaxLength: 64 <br />Optional: \{\} <br /> |
 | `repositories` _string array_ | repositories the token is limited to, if any. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />Optional: \{\} <br /> |
@@ -169,6 +173,24 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | name of the variable in the forge. Letters, digits and underscores,<br />not starting with a digit, GITEA_ or GITHUB_. |  | MaxLength: 255 <br />MinLength: 1 <br />Pattern: `^[a-zA-Z_][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
 | `value` _string_ | value of the variable. The forge doesn't accept an empty one. |  | MaxLength: 65536 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### AgentTokenFile
+
+
+
+AgentTokenFile is a JWT-SVID kept in a file.
+
+
+
+_Appears in:_
+- [RunnerAgentIdentity](#runneragentidentity)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `audience` _string_ | audience the SVID is for, such as https://api.anthropic.com. |  | MaxLength: 2048 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `path` _string_ | path of the file in the runner container, under /var/run/secrets/,<br />such as /var/run/secrets/anthropic.com/token. Its directory is a<br />read-only memory volume holding the token files. |  | MaxLength: 1024 <br />Pattern: `^/var/run/secrets/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$` <br />Required: \{\} <br /> |
+| `env` _string_ | env names an environment variable of the runner container set to<br />path, such as ANTHROPIC_IDENTITY_TOKEN_FILE. |  | MaxLength: 253 <br />Pattern: `^[A-Za-z_][A-Za-z0-9_]*$` <br />Optional: \{\} <br /> |
 
 
 #### AllowedRepos
@@ -987,6 +1009,7 @@ is reported in the GatewayReady condition.
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1154,6 +1177,699 @@ _Appears in:_
 | `whenDeleted` _[VolumeDeletePolicy](#volumedeletepolicy)_ | whenDeleted says what happens to the Gitea data volume, which holds the<br />repositories, when the Gitea is deleted. Retain (the default) keeps the<br />PersistentVolumeClaim, data-<name>-0, for you to delete or reuse: a<br />Gitea of the same name in the namespace picks it up again. Delete<br />deletes it with the instance. The database's volumes go with the<br />database either way. |  | Enum: [Retain Delete] <br />Optional: \{\} <br /> |
 
 
+#### Hagane
+
+
+
+Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
+asked for, Valkey.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `hyperspike.io/v1` | | |
+| `kind` _string_ | `Hagane` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[HaganeSpec](#haganespec)_ | spec is the desired state of the install. |  | Required: \{\} <br /> |
+| `status` _[HaganeStatus](#haganestatus)_ | status is the observed state of the install. |  | Optional: \{\} <br /> |
+
+
+#### HaganeBaoSpec
+
+
+
+HaganeBaoSpec is the OpenBao Hagane seals with.
+
+
+
+_Appears in:_
+- [HaganeSecretsSpec](#haganesecretsspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `address` _string_ | address of OpenBao, such as https://bao.vault.svc:8200. Its<br />certificate must chain to the system roots, or to caSecret. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
+| `tokenSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | tokenSecret is the key of a Secret holding Hagane's OpenBao token.<br />Hagane reads it at each use, so a renewed token needs no restart. |  | Required: \{\} <br /> |
+| `transitMount` _string_ | transitMount is the Transit engine's mount. Defaults to transit. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `transitKey` _string_ | transitKey is the Transit key that seals secrets. Defaults to<br />hagane-secrets. |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `caSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecret is the key of a Secret holding the PEM certificates OpenBao's<br />chains to, when a private CA signs it. Hagane trusts only those for<br />OpenBao (HAGANE_BAO_CA_FILE): its secrets, its signing keys and the<br />upgrade check's probe. Changing it rolls Hagane. |  | Optional: \{\} <br /> |
+
+
+#### HaganeBlobsSpec
+
+
+
+HaganeBlobsSpec is an existing bucket Hagane keeps its blobs in.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `url` _string_ | url of the bucket and prefix, s3://bucket/prefix. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^s3://[^/]+` <br />Required: \{\} <br /> |
+| `endpoint` _string_ | endpoint of an S3-compatible store, when not AWS. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
+| `pathStyle` _boolean_ | pathStyle addresses the bucket in the path, as MinIO and Ceph need. |  | Optional: \{\} <br /> |
+| `credentialsSecret` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | credentialsSecret holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY<br />(and AWS_REGION if needed), given to Hagane as they are. Unset,<br />Hagane uses the AWS credential chain, such as IRSA. |  | Optional: \{\} <br /> |
+
+
+#### HaganeCheckResult
+
+
+
+HaganeCheckResult is one result of `hagane upgrade check`.
+
+
+
+_Appears in:_
+- [HaganeUpgradeStatus](#haganeupgradestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `check` _string_ | check is its name, such as "schema: hagane" or "backups". |  | MaxLength: 128 <br />Required: \{\} <br /> |
+| `status` _string_ | status is pass, warn or block. |  | Enum: [pass warn block] <br />Required: \{\} <br /> |
+| `detail` _string_ | detail says why, cut to 512 characters. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+
+
+#### HaganeConfigMapKeyRef
+
+
+
+HaganeConfigMapKeyRef is a key of a ConfigMap, in any namespace.
+
+
+
+_Appears in:_
+- [HaganeSpiffeBundle](#haganespiffebundle)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the ConfigMap. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `namespace` _string_ | namespace defaults to the Hagane's. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `key` _string_ | key holding the JWK set; may be left out when the ConfigMap has<br />only one. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
+#### HaganeCredential
+
+_Underlying type:_ _string_
+
+HaganeCredential is how the operator authenticates to a Hagane.
+
+_Validation:_
+- Enum: [Token SPIFFE]
+
+_Appears in:_
+- [HaganeRunnerScaleSetStatus](#haganerunnerscalesetstatus)
+- [HaganeSpiffeStatus](#haganespiffestatus)
+
+| Field | Description |
+| --- | --- |
+| `Token` | HaganeCredentialToken is the operator-token Secret.<br /> |
+| `SPIFFE` | HaganeCredentialSPIFFE is the operator's JWT-SVID.<br /> |
+
+
+#### HaganeEnterpriseSpec
+
+
+
+HaganeEnterpriseSpec is the install's enterprise.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slug` _string_ | slug names the enterprise. |  | Pattern: `^[a-z0-9]([a-z0-9-]\{0,38\}[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `name` _string_ | name is shown to people. Defaults to the slug. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+
+
+#### HaganeGitdbSpec
+
+
+
+HaganeGitdbSpec is the gitdb of a Hagane.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `version` _string_ | version is the gitdb release, the tag of each gitdb image. |  | MaxLength: 128 <br />MinLength: 1 <br />Pattern: `^[0-9A-Za-z][0-9A-Za-z.+_-]*$` <br />Required: \{\} <br /> |
+| `registry` _string_ | registry the gitdb images are pulled from, as<br /><registry>/gitdb-<component>:<version>. Defaults to<br />ghcr.io/hyperspike. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas is the number of gitdb nodes, each with its own volume.<br />1 runs gitdb on one node, without replicas. Unset, a new install is<br />one pod (status.topology Pod) with its one node in Hagane's pod, and<br />an install that is a cell has 3. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `routers` _integer_ | routers is the number of gitdb routers. Defaults to 2. |  | Maximum: 32 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage of each node. |  | Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node. |  | Optional: \{\} <br /> |
+
+
+#### HaganeGraphSpec
+
+
+
+HaganeGraphSpec is the code graph.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `builders` _integer_ | builders is how many graphs each API pod builds at once from pushed<br />branches. Defaults to Hagane's, 1. |  | Maximum: 16 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `analysis` _boolean_ | analysis runs Codeboard's analysers in each build (Go vet, the<br />security, source and graph rules) and stores their findings.<br />Defaults to true. |  | Optional: \{\} <br /> |
+| `dependencies` _boolean_ | dependencies fetches the public packages repos use (Go, Cargo, npm,<br />PyPI, Maven, NuGet) into the dependency graphs, with their<br />advisories, which needs egress to their registries. Defaults to<br />true. |  | Optional: \{\} <br /> |
+
+
+#### HaganeIdentityProviderSpec
+
+
+
+HaganeIdentityProviderSpec is one OIDC identity provider of an
+enterprise.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slug` _string_ | slug names the provider in its sign-in URL, /login/<slug>. |  | MaxLength: 63 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Required: \{\} <br /> |
+| `name` _string_ | name is what the sign-in button says. Defaults to the slug. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `issuer` _string_ | issuer is the provider's issuer URL. Not for Entra ID: use<br />entraTenant. |  | MaxLength: 512 <br />Pattern: `^https://` <br />Optional: \{\} <br /> |
+| `entraTenant` _string_ | entraTenant is an Entra ID tenant's id, which pins the provider to<br />that tenant and signs people in by their oid. |  | Pattern: `^[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$` <br />Optional: \{\} <br /> |
+| `subjectClaim` _string_ | subjectClaim is the ID token's claim that is the person's subject.<br />Defaults to sub. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `clientID` _string_ | clientID is Hagane's client id at the provider. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `clientSecret` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | clientSecret is a Secret's key holding the client secret. |  | Optional: \{\} <br /> |
+| `autoProvision` _boolean_ | autoProvision creates a user on an unknown subject's first sign-in. |  | Optional: \{\} <br /> |
+
+
+#### HaganeIdentityProviderStatus
+
+
+
+HaganeIdentityProviderStatus is what the operator last applied of one
+provider.
+
+
+
+_Appears in:_
+- [HaganeStatus](#haganestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `slug` _string_ | slug of the provider. |  | Required: \{\} <br /> |
+| `added` _string_ | added is the hash of what it was added with that Hagane keeps: its<br />issuer, Entra tenant and subject claim. |  | Optional: \{\} <br /> |
+| `settings` _string_ | settings is the hash of the client id, name and auto-provisioning<br />last set. |  | Optional: \{\} <br /> |
+| `disabled` _boolean_ | disabled is true once it left the spec and was disabled. |  | Optional: \{\} <br /> |
+| `secret` _string_ | secret is the hash of the client secret last set. |  | Optional: \{\} <br /> |
+
+
+#### HaganePostgresSpec
+
+
+
+HaganePostgresSpec is the CloudNativePG Cluster of a Hagane.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `instances` _integer_ | instances is the number of Postgres instances: a primary and<br />instances-1 replicas. Defaults to 1. |  | Maximum: 9 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for each Postgres instance. |  | Optional: \{\} <br /> |
+| `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api)_ | size of each instance's volume. Defaults to 10Gi. CloudNativePG grows<br />the volumes when it grows and the StorageClass allows it. |  | Optional: \{\} <br /> |
+| `storageClassName` _string_ | storageClassName of the instances' volumes. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the Postgres image the instances run. Defaults to Hagane's<br />own, ghcr.io/hyperspike/hagane-postgres:18: CloudNativePG's standard<br />image with pgGraph and the statement extensions Hagane uses. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+
+
+#### HaganeRegistryBucketSpec
+
+
+
+HaganeRegistryBucketSpec is where in spec.blobs' bucket the registry
+keeps its bytes.
+
+
+
+_Appears in:_
+- [HaganeRegistrySpec](#haganeregistryspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `region` _string_ | region is the bucket's region, which distribution needs. Defaults<br />to us-east-1, which a custom endpoint such as MinIO accepts. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `prefix` _string_ | prefix is the registry's directory in the bucket, after the prefix<br />of spec.blobs.url. Defaults to registry. |  | MaxLength: 256 <br />Pattern: `^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$` <br />Optional: \{\} <br /> |
+| `redirect` _boolean_ | redirect sends pulls to the bucket itself. Clients, kubelets too,<br />must reach it. Defaults to true without spec.blobs.endpoint, false<br />with one, as one is often reached only inside the cluster. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRegistrySpec
+
+
+
+HaganeRegistrySpec is the OCI registry.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `host` _string_ | host is the registry's own host, if it has one: clients then find<br />/v2/ only there. Unset, the registry is at Hagane's host. It is<br />added to the Ingress or HTTPRoute, whose certificate must cover it. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas of the door (hagane registry) and, with a bucket, of<br />distribution; on a volume, distribution runs one. Defaults to 1. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `bucket` _[HaganeRegistryBucketSpec](#haganeregistrybucketspec)_ | bucket keeps the bytes in spec.blobs' bucket, under prefix<br />(default registry), rather than on a volume. Needs spec.blobs. |  | Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is distribution's volume, when the bytes aren't in a<br />bucket. Defaults to 10Gi. |  | Optional: \{\} <br /> |
+| `image` _string_ | image is distribution's image, 3.1.5 or later. Defaults to the<br />release this operator is tested with. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of distribution's pods. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRunnerClass
+
+_Underlying type:_ _string_
+
+HaganeRunnerClass is the class of a Hagane runner.
+
+_Validation:_
+- Enum: [Standard Agent]
+
+_Appears in:_
+- [HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)
+
+| Field | Description |
+| --- | --- |
+| `Standard` | HaganeRunnerStandard runners take people's runs.<br /> |
+| `Agent` | HaganeRunnerAgent runners take only bots' and agents' runs, under<br />Hagane's trusted-workflow policy.<br /> |
+
+
+#### HaganeRunnerScaleSet
+
+
+
+HaganeRunnerScaleSet runs one-job Actions runner pods for a Hagane org
+or repository, as many as Hagane has jobs queued for its labels, each
+made just in time with its own credential.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `hyperspike.io/v1` | | |
+| `kind` _string_ | `HaganeRunnerScaleSet` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)_ | spec is the desired state of the HaganeRunnerScaleSet. |  | Required: \{\} <br /> |
+| `status` _[HaganeRunnerScaleSetStatus](#haganerunnerscalesetstatus)_ | status is the observed state of the HaganeRunnerScaleSet. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRunnerScaleSetSpec
+
+
+
+HaganeRunnerScaleSetSpec is the desired state of a HaganeRunnerScaleSet.
+
+
+
+_Appears in:_
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `url` _string_ | url of the Hagane instance, as both the operator and the runner pods<br />reach it, such as https://hagane.example.com. |  | MaxLength: 2048 <br />MinLength: 1 <br />Pattern: `^https?://` <br />Required: \{\} <br /> |
+| `credentialsSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | credentialsSecretRef is the key of a Secret, in the scale set's<br />namespace, holding a Hagane token that may manage the org's (or the<br />repository's) runners: a bot's token with the scope org:runners (or<br />repo:runners). The operator rotates it: at once when it finds a token<br />it didn't make, then daily, each new token living 30 days, and writes<br />the new one back to this key. Hagane revokes the old one. A CronJob<br />the operator makes beside the scale set rotates it too, so it doesn't<br />run out while the operator is stopped. Nobody needs to rotate it, but<br />the Secret must be one the operator may update, not one a GitOps tool<br />or an external secret store keeps resetting. The runner pods never<br />see it.<br />Exactly one of credentialsSecretRef and spiffe. |  | Optional: \{\} <br /> |
+| `spiffe` _[HaganeScaleSetSpiffe](#haganescalesetspiffe)_ | spiffe authenticates the scale set to Hagane with a JWT-SVID, from<br />the operator's own Workload API, in place of a token: there is then<br />no Secret, no rotation and no CronJob. With haganeRef, the operator<br />makes the scale set's bot (scaler-<namespace>-<name>, an owner of the<br />org whose SVIDs hold only org:runners, or repo:runners), and in<br />spireControllerManager mode registers its ID for the operator's pod.<br />Without one, the bot, its binding and the registration are yours. |  | Optional: \{\} <br /> |
+| `haganeRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | haganeRef names a Hagane in the scale set's namespace that this<br />operator runs: spiffe then takes its trust domain, mode and<br />audience from it. |  | Optional: \{\} <br /> |
+| `caSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | caSecretRef is the key of a Secret, in the scale set's namespace,<br />holding the PEM CA certificates that signed Hagane's certificate,<br />when they aren't publicly trusted. The operator and the runner pods<br />trust them on top of the public CAs. |  | Optional: \{\} <br /> |
+| `org` _string_ | org is the Hagane org whose jobs the runners take: those of every<br />repository in it, or of repository alone when that is set. |  | MaxLength: 100 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `repository` _string_ | repository limits the runners to one repository of the org; they<br />are registered as the repository's own. |  | MaxLength: 100 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `scaleSetName` _string_ | scaleSetName is the name the scale set is registered with in Hagane,<br />unique in its org (or repository). Hagane splits the demand across<br />every scale set registered there, whichever operator or cluster runs<br />it. Defaults to namespace/name; set it when another cluster<br />registers a scale set of the same namespace and name for the same<br />org (Registered is then False, NameTaken). Of two scale sets that fit<br />a job equally well, the one with the lowest name runs it. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `class` _[HaganeRunnerClass](#haganerunnerclass)_ | class of the runners: Standard runners take people's runs; Agent<br />runners take only bots' and agents' runs. Defaults to Standard. | Standard | Enum: [Standard Agent] <br />Optional: \{\} <br /> |
+| `labels` _string array_ | labels the runners carry, as forgejo-runner takes them: a name, or<br />name:docker://image to run that label's jobs in a container of the<br />image, such as ubuntu-latest:docker://node:24-bookworm. A job runs<br />on these runners when every label of its runs-on is among them. |  | MaxItems: 64 <br />MinItems: 1 <br />items:MaxLength: 1024 <br />items:MinLength: 1 <br />Required: \{\} <br /> |
+| `minRunners` _integer_ | minRunners keeps this many runners started and waiting for a job,<br />so a job doesn't wait for a pod to start. Defaults to 0. |  | Maximum: 100 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `maxRunners` _integer_ | maxRunners caps the runner pods the scale set has at once, busy or<br />not. Defaults to 10. |  | Maximum: 1000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `pollIntervalSeconds` _integer_ | pollIntervalSeconds is how often the operator reads Hagane's demand<br />for the scale set's labels. Defaults to 15. |  | Maximum: 600 <br />Minimum: 5 <br />Optional: \{\} <br /> |
+| `idleTimeoutMinutes` _integer_ | idleTimeoutMinutes is how long a runner pod may wait without a job<br />before the operator removes it, when the demand no longer needs it,<br />and how long it may take to start before the operator replaces it.<br />Defaults to 5. |  | Maximum: 1440 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `dockerInDocker` _boolean_ | dockerInDocker runs a privileged Docker daemon beside each runner, as<br />a native sidecar, for the jobs' containers. Without it, the pod<br />template must give the runner a Docker host, or its labels must run<br />jobs on the runner's own host (name:host). Defaults to true. |  | Optional: \{\} <br /> |
+| `template` _[PodTemplateSpec](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#podtemplatespec-v1-core)_ | template is the runner pods' template: node selectors, tolerations,<br />resources and the like. A container named runner is the runner (the<br />operator sets its command, and its image when it has none); the<br />operator adds its own volumes, environment and the Docker daemon. |  | Optional: \{\} <br /> |
+| `agent` _[RunnerAgent](#runneragent)_ | agent runs each runner pod, and so its one job, in a sandbox for AI<br />agents: a RuntimeClass, a deadline, no Kubernetes credentials, and<br />egress only to the Hagane, cluster DNS, the model gateway and what<br />it lists. The egress policy is written before any pod starts; a<br />sandbox the cluster can't give (a RuntimeClass that doesn't exist, a<br />host name without Cilium) starts no pods, and Ready says why. Give<br />the scale set class Agent for Hagane's agent tasks. Needs<br />dockerInDocker: false. |  | Optional: \{\} <br /> |
+
+
+#### HaganeRunnerScaleSetStatus
+
+
+
+HaganeRunnerScaleSetStatus is the observed state of a HaganeRunnerScaleSet.
+
+
+
+_Appears in:_
+- [HaganeRunnerScaleSet](#haganerunnerscaleset)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the generation the status was computed for. |  | Optional: \{\} <br /> |
+| `queuedJobs` _integer_ | queuedJobs is the number of jobs Hagane has queued that these runners<br />could take now, as of the last poll. |  | Optional: \{\} <br /> |
+| `heldJobs` _integer_ | heldJobs is the number of queued jobs these runners could take but<br />that wait on their concurrency group or a deployment's approval. |  | Optional: \{\} <br /> |
+| `runningJobs` _integer_ | runningJobs is the number of jobs running that these runners could<br />take, on any runner. |  | Optional: \{\} <br /> |
+| `cededJobs` _integer_ | cededJobs is the number of queued jobs these runners could take that<br />another scale set registered with Hagane fits more specifically, so<br />that scale set runs them; all of them while this one's lease has run<br />out. |  | Optional: \{\} <br /> |
+| `scaleSetID` _integer_ | scaleSetID is the scale set's id in Hagane, once registered. |  | Optional: \{\} <br /> |
+| `scaleSetName` _string_ | scaleSetName is the name it is registered with. |  | Optional: \{\} <br /> |
+| `leaseExpiresAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | leaseExpiresAt is when the registration's lease runs out unless the<br />operator renews it, which it does at every poll. Once it has run<br />out, Hagane counts the scale set's jobs for the others. |  | Optional: \{\} <br /> |
+| `credentialExpiresAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | credentialExpiresAt is when the token in credentialsSecretRef<br />expires. The operator rotates it well before then. |  | Optional: \{\} <br /> |
+| `credentialRotatedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | credentialRotatedAt is when the operator last rotated the token. |  | Optional: \{\} <br /> |
+| `credential` _[HaganeCredential](#haganecredential)_ | credential is what the scale set authenticates to Hagane with:<br />Token, or SPIFFE. |  | Enum: [Token SPIFFE] <br />Optional: \{\} <br /> |
+| `spiffeID` _string_ | spiffeID is the SPIFFE ID it authenticates as, with spiffe. |  | Optional: \{\} <br /> |
+| `scalerBot` _string_ | scalerBot is the bot the operator made for it, with spiffe and<br />haganeRef. |  | Optional: \{\} <br /> |
+| `scalerBotHagane` _string_ | scalerBotHagane is the Hagane, in the scale set's namespace, that<br />holds scalerBot: haganeRef may be gone by the time it is removed. |  | Optional: \{\} <br /> |
+| `activeRunners` _integer_ | activeRunners is the number of the scale set's runner pods running a<br />job. |  | Optional: \{\} <br /> |
+| `idleRunners` _integer_ | idleRunners is the number of the scale set's runner pods starting or<br />waiting for a job. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the scale set's state. "Ready" is True while the<br />operator follows Hagane's demand, and False, with a reason, when it<br />can't read its credentials or Hagane refuses it, or when runner pods<br />didn't start within idleTimeoutMinutes (RunnerPodsNotStarting).<br />"Registered" is True while the scale set is registered with Hagane<br />and its lease renewed, and False (NameTaken, RegistrationFailed)<br />when it isn't; a scale set that isn't registered starts no runners.<br />"CredentialRotated" is True while the token is rotated on time, and<br />False (RotationFailing, Superseded or NotRotatable) when it can't be,<br />days before it expires. |  | Optional: \{\} <br /> |
+
+
+#### HaganeScaleSetSpiffe
+
+
+
+HaganeScaleSetSpiffe is how a scale set gets its SVID.
+
+
+
+_Appears in:_
+- [HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | id is the scale set's SPIFFE ID. Defaults, with haganeRef, to<br />spiffe://<trust domain>/forge-operator/scaleset/<namespace>/<name>. |  | MaxLength: 2048 <br />Pattern: `^spiffe://[a-z0-9._-]+/.+` <br />Optional: \{\} <br /> |
+| `audience` _string_ | audience the SVID is for: Hagane's HAGANE_SPIFFE_AUDIENCE.<br />Defaults to the haganeRef's, or else url's scheme and host. |  | MaxLength: 2048 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+
+
+#### HaganeSearchSpec
+
+
+
+HaganeSearchSpec is the issue index's nodes. Only a process that is a
+node uses the index, so they are the API.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `nodes` _integer_ | nodes is how many search nodes, and so API replicas, run. Each<br />shard has two replicas on different nodes, so three or more keep<br />every shard answering through a node's restart. Defaults to 3. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is each node's volume for its shards. They can be rebuilt<br />from Postgres, so they aren't backed up. Defaults to 10Gi. |  | Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each node, in place of spec.resources. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSecretsSpec
+
+
+
+HaganeSecretsSpec is where Hagane seals its secrets.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `bao` _[HaganeBaoSpec](#haganebaospec)_ | bao is an OpenBao (or Vault) whose Transit engine seals Hagane's<br />secrets and keeps its signing keys. Unset, the operator makes a key<br />file, <name>-secrets-key, which is for development only: the<br />SecretsReady condition is False with reason DevelopmentKey. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpec
+
+
+
+HaganeSpec is the desired state of a Hagane install: Hagane, the gitdb
+it keeps its repositories in, their Postgres cluster and, when asked
+for, Valkey.
+
+
+
+_Appears in:_
+- [Hagane](#hagane)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `version` _string_ | version is the Hagane release to run, such as 0.42.0. It picks the<br />image ghcr.io/hyperspike/hagane:<version>. Changing it upgrades the<br />install. |  | MaxLength: 128 <br />MinLength: 1 <br />Pattern: `^[0-9A-Za-z][0-9A-Za-z.+_-]*$` <br />Optional: \{\} <br /> |
+| `image` _string_ | image of Hagane, in place of the one version picks. Every Hagane<br />process and command runs from it. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core) array_ | imagePullSecrets for Hagane's and gitdb's images. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas of the API (hagane serve). Defaults to 1. More than one<br />needs blobs. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `ingress` _[IngressSpec](#ingressspec)_ | ingress exposes Hagane through an Ingress for ingress.host, which is<br />Hagane's external address (HAGANE_BASE_URL, https://<host>) and the<br />issuer gitdb trusts for users' git tokens. |  | Optional: \{\} <br /> |
+| `gateway` _[GatewaySpec](#gatewayspec)_ | gateway exposes Hagane through an HTTPRoute for gateway.host, in<br />place of ingress. |  | Optional: \{\} <br /> |
+| `certIssuer` _string_ | certIssuer signs the install's internal CA, which is then an<br />intermediate of it. Unset, the internal CA is self-signed. The<br />internal CA signs gitdb's mutual TLS, the gitdb router's API<br />certificate and Hagane's authz listener. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `certIssuerType` _string_ | certIssuerType is ClusterIssuer or Issuer, the kind of certIssuer.<br />Defaults to ClusterIssuer. |  | Enum: [ClusterIssuer Issuer] <br />Optional: \{\} <br /> |
+| `postgres` _[HaganePostgresSpec](#haganepostgresspec)_ | postgres is the CloudNativePG Cluster <name>-db that holds Hagane's<br />databases (hagane, hagane_signals) and gitdb's. |  | Optional: \{\} <br /> |
+| `gitdb` _[HaganeGitdbSpec](#haganegitdbspec)_ | gitdb is the git storage Hagane keeps its repositories in: a NodeSet<br />that a gitdb-operator of this install runs, and gitdb's routers and<br />reconcilers. |  | Required: \{\} <br /> |
+| `valkey` _[HaganeValkeySpec](#haganevalkeyspec)_ | valkey is a Valkey <name>-valkey for Hagane, standalone with AOF,<br />run through valkey-operator when set: rate-limit buckets every<br />replica shares, the results cache, and sign-ins during a maintenance<br />window. Without it, each replica keeps its own buckets and nobody<br />new can sign in while Hagane is read-only. Removing it deletes the<br />Valkey. |  | Optional: \{\} <br /> |
+| `secrets` _[HaganeSecretsSpec](#haganesecretsspec)_ | secrets is where Hagane seals secrets (Actions secrets, tokens it<br />keeps, signing keys). |  | Optional: \{\} <br /> |
+| `blobs` _[HaganeBlobsSpec](#haganeblobsspec)_ | blobs is the object store for attachments, LFS, releases, packages<br />and Actions artifacts. Unset, they are kept on a volume of<br />storage.size, which only one replica can use. |  | Optional: \{\} <br /> |
+| `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is the volume for blobs when blobs is unset. |  | Optional: \{\} <br /> |
+| `licence` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | licence is a Secret with Hagane's licence in its key "licence".<br />Hagane installs it at start and checks it hourly. Unset, Hagane runs<br />its trial. |  | Optional: \{\} <br /> |
+| `graph` _[HaganeGraphSpec](#haganegraphspec)_ | graph turns on the code graph: its database, codeboard, on the same<br />Cluster with the vector and graph extensions, its roles and logins,<br />and the builders that make a graph of each pushed branch. Unset,<br />Hagane serves no graphs. |  | Optional: \{\} <br /> |
+| `smtp` _[SMTPSpec](#smtpspec)_ | smtp is the mail server notifications are sent through. Unset,<br />Hagane mails nothing. Hagane always verifies the server's<br />certificate, so smtp.skipVerify is refused, and notifyMail and the<br />like are Gitea's and not used. |  | Optional: \{\} <br /> |
+| `enterprise` _[HaganeEnterpriseSpec](#haganeenterprisespec)_ | enterprise is the install's enterprise, made with `hagane enterprise<br />create`: the tenancy above orgs, whose people the identity providers<br />sign in. Needed with identityProviders. Its slug can't change; a<br />changed name isn't applied to one that exists. Unset, the operator<br />makes one with the Hagane's name as its slug (status.enterprise), so<br />Orgs, Repos and Users work on it; set later, it must name that one. |  | Optional: \{\} <br /> |
+| `scimProvider` _string_ | scimProvider is the identity provider, a slug among<br />identityProviders, through whose SCIM the operator provisions the<br />people Users declare: they sign in through it. Defaults to the first<br />of identityProviders. The operator holds a SCIM token of its own<br />(holder forge-operator, in <name>-scim-token), so the IdP's own SCIM<br />feed keeps working beside it; the operator never takes over a person<br />it didn't provision. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `identityProviders` _[HaganeIdentityProviderSpec](#haganeidentityproviderspec) array_ | identityProviders are spec.enterprise's OIDC identity providers,<br />added with `hagane idp add`, their client id, name and<br />auto-provisioning changed with `hagane idp set`, and their client<br />secrets set with `hagane idp secret` whenever the Secret changes. One<br />removed from the list is disabled, not deleted. Hagane keeps a<br />provider's issuer and subject claim, so a change to those is<br />reported, for a person to make as a new provider. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `trustCA` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | trustCA is a Secret whose key ca.crt holds PEM certificates Hagane<br />trusts for its outbound HTTPS beside the public roots: identity<br />providers, webhooks, mirrors and importers signed by a private CA.<br />It's mounted on Hagane's pods and Jobs and added through<br />SSL_CERT_DIR, so the image's public CAs stay trusted. Changing it<br />rolls Hagane. |  | Optional: \{\} <br /> |
+| `spiffe` _[HaganeSpiffeSpec](#haganespiffespec)_ | spiffe has the Hagane trust a SPIFFE trust domain, and the operator<br />authenticate to it with JWT-SVIDs in place of its token Secret<br />(docs/design/hagane-spiffe.md). Removing it stops trusting the<br />domain, which revokes every SVID Hagane accepted from it. |  | Optional: \{\} <br /> |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | env adds environment variables to Hagane's pods, such as<br />HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator<br />sets keeps the operator's value. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources of each Hagane pod. |  | Optional: \{\} <br /> |
+| `nodeSelector` _object (keys:string, values:string)_ | nodeSelector for Hagane's pods. |  | Optional: \{\} <br /> |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | tolerations for Hagane's pods. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
+| `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity of Hagane's pods. |  | Optional: \{\} <br /> |
+| `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to Hagane's pods. |  | Optional: \{\} <br /> |
+| `search` _[HaganeSearchSpec](#haganesearchspec)_ | search runs Hagane's distributed issue index: the API runs as a<br />StatefulSet of search nodes, each holding some of the index's shards<br />on a volume of its own, in place of the Deployment, and replicas is<br />not used. Unset, Postgres answers issue searches. |  | Optional: \{\} <br /> |
+| `registry` _[HaganeRegistrySpec](#haganeregistryspec)_ | registry serves an OCI registry, container images and Helm charts,<br />at the repos' addresses, through Hagane's registry door in front of<br />a private CNCF distribution that keeps the bytes. Unset, there is<br />none. |  | Optional: \{\} <br /> |
+| `upgrade` _[HaganeUpgradeSpec](#haganeupgradespec)_ | upgrade says how a change of version or image is carried out. Each<br />upgrade first runs the new image's `hagane upgrade check`, which says<br />whether it can go online, needs a maintenance window, or is blocked;<br />a blocked one keeps the running release. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpiffeBundle
+
+
+
+HaganeSpiffeBundle is where Hagane gets a trust domain's JWT keys: an
+endpoint it fetches and refreshes itself, or a ConfigMap the operator
+mirrors into it.
+
+
+
+_Appears in:_
+- [HaganeSpiffeSpec](#haganespiffespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `endpoint` _string_ | endpoint serves the trust domain's JWT keys as a JWK set: SPIRE's<br />OIDC discovery provider's /keys, or a SPIFFE bundle endpoint of the<br />https_web profile (SPIRE's own bundle endpoint speaks https_spiffe,<br />which Hagane doesn't). Hagane refreshes it, and at once when an SVID<br />names a key it doesn't have. Its host may be private (it is put in<br />HAGANE_SPIFFE_PRIVATE_HOSTS); a private CA goes in spec.trustCA. |  | MaxLength: 2048 <br />Pattern: `^https://` <br />Optional: \{\} <br /> |
+| `configMapRef` _[HaganeConfigMapKeyRef](#haganeconfigmapkeyref)_ | configMapRef is a ConfigMap holding the keys as a JWK set, such as<br />the one SPIRE Server's k8s_configmap BundlePublisher writes with<br />format "jwks". The operator uploads each version to Hagane. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpiffeExternal
+
+
+
+HaganeSpiffeExternal is a SPIFFE issuer the operator doesn't register
+workloads with.
+
+
+
+_Appears in:_
+- [HaganeSpiffeSpec](#haganespiffespec)
+
+
+
+#### HaganeSpiffeSpec
+
+
+
+HaganeSpiffeSpec has the Hagane trust a SPIFFE trust domain, so the
+operator, scale sets, bot Users and agents' sandboxes authenticate with
+JWT-SVIDs in place of token Secrets (docs/design/hagane-spiffe.md). The
+operator doesn't install SPIRE.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `trustDomain` _string_ | trustDomain is the SPIFFE trust domain, as in spiffe://<trustDomain>/... |  | Pattern: `^[a-z0-9._-]\{1,255\}$` <br />Required: \{\} <br /> |
+| `spireControllerManager` _[HaganeSpireControllerManager](#haganespirecontrollermanager)_ | spireControllerManager says SPIRE runs in this cluster with<br />spire-controller-manager, and the operator writes the<br />ClusterSPIFFEIDs of the workloads it runs. |  | Optional: \{\} <br /> |
+| `external` _[HaganeSpiffeExternal](#haganespiffeexternal)_ | external says the issuer is another SPIFFE issuer, whose registrations are someone<br />else's. The operator writes none; it expects the IDs it names. |  | Optional: \{\} <br /> |
+| `bundle` _[HaganeSpiffeBundle](#haganespiffebundle)_ | bundle is where Hagane gets the trust domain's JWT keys. |  | Required: \{\} <br /> |
+| `operatorID` _string_ | operatorID is the SPIFFE ID the operator authenticates to this<br />Hagane as. Defaults to<br />spiffe://<trustDomain>/forge-operator/hagane/<namespace>/<name>. |  | MaxLength: 2048 <br />Pattern: `^spiffe://` <br />Optional: \{\} <br /> |
+| `workloadAPI` _[HaganeWorkloadAPI](#haganeworkloadapi)_ | workloadAPI is how pods the operator makes, such as agents'<br />sandboxes, reach the SPIFFE Workload API. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpiffeStatus
+
+
+
+HaganeSpiffeStatus is what the operator set up for spec.spiffe.
+
+
+
+_Appears in:_
+- [HaganeStatus](#haganestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `trustDomain` _string_ | trustDomain is the trust domain the enterprise trusts. |  | Optional: \{\} <br /> |
+| `audience` _string_ | audience is what an SVID for this Hagane must be addressed to: its<br />base URL. |  | Optional: \{\} <br /> |
+| `operatorID` _string_ | operatorID is the operator's SPIFFE ID, bound to its bot. |  | Optional: \{\} <br /> |
+| `credential` _[HaganeCredential](#haganecredential)_ | credential is what the operator authenticates with now. |  | Enum: [Token SPIFFE] <br />Optional: \{\} <br /> |
+| `bundleHash` _string_ | bundleHash is the hash of the configMapRef bundle last uploaded. |  | Optional: \{\} <br /> |
+
+
+#### HaganeSpireControllerManager
+
+
+
+HaganeSpireControllerManager is SPIRE's controller manager in the cluster.
+
+
+
+_Appears in:_
+- [HaganeSpiffeSpec](#haganespiffespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `className` _string_ | className is the class the controller manager serves, set as the<br />ClusterSPIFFEIDs' spec.className; empty for a classless one. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
+#### HaganeStatus
+
+
+
+HaganeStatus is the observed state of a Hagane.
+
+
+
+_Appears in:_
+- [Hagane](#hagane)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ | observedGeneration is the generation the status describes. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions of the install. "Ready" is True once every part is up and Hagane's API<br />is available. "DatabaseReady", "CacheReady", "GitdbReady",<br />"Migrated" and "InstanceReady" follow each part, and<br />"SecretsReady" is False with reason DevelopmentKey without<br />secrets.bao. |  | Optional: \{\} <br /> |
+| `version` _string_ | version is the Hagane release running. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `image` _string_ | image is the Hagane image running. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `url` _string_ | url is Hagane's external address. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
+| `gitdbVersion` _string_ | gitdbVersion is the gitdb release its nodes run. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `topology` _string_ | topology is the install's shape. Pod is one pod running Hagane and<br />gitdb's node, router and reconciler, with no gitdb-operator; a new<br />install is one while replicas, gitdb.replicas and gitdb.routers are<br />at most 1 and search and the registry are off. Cell is everything<br />else, and an install from before topology. It is decided once. |  | Enum: [Pod Cell] <br />Optional: \{\} <br /> |
+| `upgrade` _[HaganeUpgradeStatus](#haganeupgradestatus)_ | upgrade is the upgrade under way, or the last one blocked; empty<br />when the running release is the one asked for. |  | Optional: \{\} <br /> |
+| `enterprise` _string_ | enterprise is the slug of the enterprise the operator made, or found. |  | Optional: \{\} <br /> |
+| `identityProviders` _[HaganeIdentityProviderStatus](#haganeidentityproviderstatus) array_ | identityProviders are the providers the operator has applied. |  | Optional: \{\} <br /> |
+| `spiffe` _[HaganeSpiffeStatus](#haganespiffestatus)_ | spiffe is what the operator set up for spec.spiffe. |  | Optional: \{\} <br /> |
+
+
+#### HaganeStorageSpec
+
+
+
+HaganeStorageSpec is a volume's size and class.
+
+
+
+_Appears in:_
+- [HaganeGitdbSpec](#haganegitdbspec)
+- [HaganeRegistrySpec](#haganeregistryspec)
+- [HaganeSearchSpec](#haganesearchspec)
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api)_ | size of the volume. Defaults to 10Gi. |  | Optional: \{\} <br /> |
+| `storageClassName` _string_ | storageClassName of the volume. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
+#### HaganeUpgradeSpec
+
+
+
+HaganeUpgradeSpec is how upgrades run.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `maintenance` _string_ | maintenance is whether an upgrade whose check needs a maintenance<br />window (writes refused while it migrates) may run one by itself:<br />Allow, or Deny to wait until the annotation<br />hyperspike.io/allow-maintenance names the target image. | Allow | Enum: [Allow Deny] <br />Optional: \{\} <br /> |
+| `drainSeconds` _integer_ | drainSeconds is how long running work (Actions jobs) may finish when<br />a maintenance window starts, before the install is read-only. 0 is<br />read-only at once. Defaults to 600. |  | Maximum: 86400 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `allowNoBackup` _boolean_ | allowNoBackup lets an upgrade go ahead without a restorable backup cut<br />from the last hour, which the check otherwise blocks on. |  | Optional: \{\} <br /> |
+
+
+#### HaganeUpgradeStatus
+
+
+
+HaganeUpgradeStatus is the upgrade under way, or the last one blocked.
+
+
+
+_Appears in:_
+- [HaganeStatus](#haganestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `from` _string_ | from is the image running when it started. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `to` _string_ | to is the image being upgraded to. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
+| `gitdbFrom` _string_ | gitdbFrom is the gitdb release running when it started. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `gitdbTo` _string_ | gitdbTo is the gitdb release being upgraded to. |  | MaxLength: 128 <br />Optional: \{\} <br /> |
+| `plan` _string_ | plan is the check's answer: online, maintenance or blocked. |  | Enum: [online maintenance blocked] <br />Optional: \{\} <br /> |
+| `step` _string_ | step is where the upgrade is: Checking, Blocked, MaintenanceNeeded,<br />Gitdb, Draining, Migrating, Rolling or Ending. A step that failed<br />stays, with the Upgrading condition's reason Failed. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `attempt` _integer_ | attempt counts the checks run for this target; each has its own Job. |  | Optional: \{\} <br /> |
+| `checkedGeneration` _integer_ | checkedGeneration is the generation the last check ran for: a change<br />to the spec checks again. |  | Optional: \{\} <br /> |
+| `checkedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | checkedAt is when the last check finished. |  | Optional: \{\} <br /> |
+| `startedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | startedAt is when the upgrade to this target started. |  | Optional: \{\} <br /> |
+| `maintenanceOn` _boolean_ | maintenanceOn says the upgrade turned a maintenance window on, which<br />it turns off at the end (or when the upgrade is abandoned). |  | Optional: \{\} <br /> |
+| `results` _[HaganeCheckResult](#haganecheckresult) array_ | results are the check's, the ones that warned or blocked first. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+
+
+#### HaganeValkeySpec
+
+
+
+HaganeValkeySpec is Hagane's Valkey. It has no settings yet.
+
+
+
+_Appears in:_
+- [HaganeSpec](#haganespec)
+
+
+
+#### HaganeWorkloadAPI
+
+
+
+HaganeWorkloadAPI is how a pod reaches the SPIFFE Workload API.
+
+
+
+_Appears in:_
+- [HaganeSpiffeSpec](#haganespiffespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `csiDriver` _string_ | csiDriver mounts the Workload API with this CSI driver, read-only.<br />The default, when hostPath isn't set, is csi.spiffe.io. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `hostPath` _string_ | hostPath mounts this directory of the node, holding the agent's<br />socket, read-only. |  | MaxLength: 4096 <br />Pattern: `^/` <br />Optional: \{\} <br /> |
+| `socketName` _string_ | socketName is the agent's socket in the mount. Defaults to<br />spire-agent.sock. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+
+
 #### IndexerSpec
 
 
@@ -1185,6 +1901,7 @@ _Appears in:_
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1198,8 +1915,8 @@ _Appears in:_
 
 
 
-InstanceType refers to a Gitea: a Gitea resource by name, or a forge the
-operator doesn't manage through connection.
+InstanceType refers to a forge: a Gitea or a Hagane resource by name, or
+a Gitea or Forgejo the operator doesn't manage through connection.
 
 
 
@@ -1214,8 +1931,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ | name of the Gitea. Required unless connection is set. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
-| `namespace` _string_ | namespace of the Gitea. Defaults to the referring object's namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `kind` _string_ | kind is the forge's kind: Gitea (the default), a Gitea resource or a<br />connection; or Hagane, a Hagane resource, which the operator reaches<br />as its enterprise's owner bot forge-operator. |  | Enum: [Gitea Hagane] <br />Optional: \{\} <br /> |
+| `name` _string_ | name of the Gitea or Hagane. Required unless connection is set. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `namespace` _string_ | namespace of the Gitea or Hagane. Defaults to the referring object's<br />namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 | `connection` _[GiteaConnection](#giteaconnection)_ | connection reaches a Gitea or Forgejo the operator doesn't deploy,<br />such as one outside the cluster, through its API with an admin<br />token. The operator manages users, orgs, repositories and runners in<br />it as in its own; features that run inside the forge's pod, such as<br />Auth login sources and backups, aren't available. |  | Optional: \{\} <br /> |
 | `labels` _object (keys:string, values:string)_ | labels is not read. |  | Optional: \{\} <br /> |
 
@@ -1237,6 +1955,29 @@ _Appears in:_
 | `color` _string_ | color of the label, as a hex RGB value such as #ee0701. |  | MaxLength: 7 <br />Pattern: `^#?[0-9a-fA-F]\{6\}$` <br />Required: \{\} <br /> |
 | `description` _string_ | description of the label. |  | MaxLength: 200 <br />Optional: \{\} <br /> |
 | `exclusive` _boolean_ | exclusive makes the label exclusive within its scope: an issue can<br />have one label named scope/*. |  | Optional: \{\} <br /> |
+
+
+#### LocalAccountStatus
+
+
+
+LocalAccountStatus is a person's local account on a Hagane with no
+identity provider: the invitation the operator made, and whether the
+person has enrolled with it.
+
+
+
+_Appears in:_
+- [UserStatus](#userstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `secretName` _string_ | secretName is the Secret, owned by the User, that holds the open<br />invitation's link (url) until the person enrols. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `invitedAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | invitedAt is when the open invitation was made. |  | Optional: \{\} <br /> |
+| `expiresAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | expiresAt is when the open invitation expires. An account not<br />enrolled by then is invited again. |  | Optional: \{\} <br /> |
+| `mailed` _boolean_ | mailed is whether Hagane mailed the invitation to the User's email. |  | Optional: \{\} <br /> |
+| `invitations` _integer_ | invitations counts the invitations the operator made for the<br />account, the first and each one made after another expired. |  | Optional: \{\} <br /> |
+| `enrolledAt` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | enrolledAt is when the operator saw the account enrolled. It never<br />invites an enrolled account again: losing a passkey is a reset,<br />which an enterprise owner makes in Hagane. |  | Optional: \{\} <br /> |
 
 
 #### LocalRef
@@ -1273,6 +2014,28 @@ User or Org, once or as a pull mirror. Deleting it deletes the repository.
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
 | `spec` _[MigrateRepoSpec](#migraterepospec)_ | spec is the repository to migrate. |  | Required: \{\} <br /> |
 | `status` _[MigrateRepoStatus](#migraterepostatus)_ | status is the observed state of the MigrateRepo. |  | Optional: \{\} <br /> |
+
+
+#### MigrateRepoHaganeStatus
+
+
+
+MigrateRepoHaganeStatus is a migration on a Hagane: an import, for a
+GitHub, GitLab, Gitea or Forgejo source with an authToken, or else a
+pull mirror, kept for mirror: true and removed after its first sync
+otherwise.
+
+
+
+_Appears in:_
+- [MigrateRepoStatus](#migraterepostatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `connection` _string_ | connection is the id of the import connection the operator made for<br />the source; it is deleted once the import is over. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `import` _string_ | import is the id of the import. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `mirror` _string_ | mirror is the id of the pull mirror. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
+| `done` _boolean_ | done is true once the repository has arrived. |  | Optional: \{\} <br /> |
 
 
 #### MigrateRepoSpec
@@ -1314,6 +2077,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the migration's state. "Ready" is True once the<br />repository exists in the forge, and False, with a reason such as<br />OwnerNotReady or MigrationFailed, until then. "Synced" is True while<br />the repository matches the spec, and False with reason<br />ImmutableFieldChanged when url or mirror changed after the migration. |  | Optional: \{\} <br /> |
+| `hagane` _[MigrateRepoHaganeStatus](#migraterepohaganestatus)_ | hagane is the migration's progress on a Hagane. |  | Optional: \{\} <br /> |
 
 
 #### MirrorSpec
@@ -1824,6 +2588,7 @@ agents.
 
 
 _Appears in:_
+- [HaganeRunnerScaleSetSpec](#haganerunnerscalesetspec)
 - [RunnerSpec](#runnerspec)
 
 | Field | Description | Default | Validation |
@@ -1831,6 +2596,7 @@ _Appears in:_
 | `runtimeClassName` _string_ | runtimeClassName is the RuntimeClass job pods run with, such as<br />gvisor or kata, so a job that escapes its container lands in a<br />sandboxed kernel rather than on the node. Unset uses the cluster's<br />default runtime. A RuntimeClass that doesn't exist stops the Runner<br />with RuntimeClassNotFound. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 | `maxDurationMinutes` _integer_ | maxDurationMinutes is the longest a job pod may run before the<br />kubelet stops it (activeDeadlineSeconds). gitea-runner's job timeout<br />is set a minute shorter, unless config.timeoutMinutes is shorter<br />still, so the job is reported as failed rather than lost. Defaults<br />to 60. | 60 | Maximum: 1440 <br />Minimum: 2 <br />Optional: \{\} <br /> |
 | `egress` _[RunnerAgentEgress](#runneragentegress)_ | egress is where job pods may connect besides the forge and cluster<br />DNS, which are always allowed. Everything else, the Kubernetes API<br />included, is denied. |  | Optional: \{\} <br /> |
+| `identity` _[RunnerAgentIdentity](#runneragentidentity)_ | identity gives the job pods a SPIFFE identity, for what lies outside<br />the forge, such as a model provider's workload identity federation:<br />they get the Workload API, and token files kept fresh. Only on a<br />HaganeRunnerScaleSet. Hagane never lets a bot be bound to a<br />sandbox's ID, so its SVIDs get nothing from Hagane. |  | Optional: \{\} <br /> |
 
 
 #### RunnerAgentEgress
@@ -1850,6 +2616,23 @@ _Appears in:_
 | `modelGateway` _[ServicePortRef](#serviceportref)_ | modelGateway is the Service that proxies model requests and holds<br />the model provider's keys, such as agentgateway or LiteLLM. Job pods<br />may connect to it, and get its URL as MODEL_GATEWAY_URL; they never<br />see a key. It must be in another namespace than the Runner's, whose<br />pods the runner can exec into. |  | Optional: \{\} <br /> |
 | `fqdns` _[EgressFQDN](#egressfqdn) array_ | fqdns are hosts outside the cluster that job pods may connect to,<br />such as package mirrors, and the only names outside the cluster's,<br />besides the forge's, that cluster DNS answers for them. They need<br />Cilium: without it, the Runner stops with CiliumRequired rather than<br />allow more or less than listed. |  | MaxItems: 64 <br />Optional: \{\} <br /> |
 | `cidrs` _string array_ | cidrs are address ranges job pods may connect to, on any port, for<br />hosts with fixed addresses. |  | MaxItems: 64 <br />items:MaxLength: 43 <br />items:XValidation: \{isCIDR(self) must be a CIDR    <nil>\} <br />Optional: \{\} <br /> |
+
+
+#### RunnerAgentIdentity
+
+
+
+RunnerAgentIdentity is a sandbox's SPIFFE identity.
+
+
+
+_Appears in:_
+- [RunnerAgent](#runneragent)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | id is the pods' SPIFFE ID. Defaults, with haganeRef, to<br />spiffe://<trust domain>/forge-operator/sandbox/<namespace>/<name>,<br />which the operator registers in spireControllerManager mode; set it<br />for an issuer it doesn't register with. It is always under<br />/forge-operator/sandbox/, which no bot may be bound to. |  | MaxLength: 2048 <br />Pattern: `^spiffe://[a-z0-9._-]+/forge-operator/sandbox/.+` <br />Optional: \{\} <br /> |
+| `tokenFiles` _[AgentTokenFile](#agenttokenfile) array_ | tokenFiles are JWT-SVIDs written to files for the job, each for its<br />audience, by a sidecar of the operator's image that rewrites them<br />halfway through their life. |  | MaxItems: 8 <br />Optional: \{\} <br /> |
 
 
 #### RunnerAutoscaling
@@ -2047,6 +2830,7 @@ SMTPSpec configures Gitea's mailer.
 
 _Appears in:_
 - [ForgeSpec](#forgespec)
+- [HaganeSpec](#haganespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -2140,6 +2924,24 @@ _Appears in:_
 | `units` _string array_ | units is not read: use unitsMap. |  | Optional: \{\} <br /> |
 | `unitsMap` _object (keys:string, values:[TeamUnitAccess](#teamunitaccess))_ | unitsMap sets the access to each repository unit, as the web UI's<br />per-unit table does, for example \{"repo.code": "write", "repo.wiki":<br />"read"\}. Units it leaves out get no access. When unset, the team gets<br />its permission on every unit. Units are repo.code, repo.issues,<br />repo.pulls, repo.ext_issues, repo.wiki, repo.ext_wiki, repo.releases,<br />repo.projects, repo.packages and repo.actions. A team with an unknown<br />unit is left unchanged, and TeamsSynced is False with reason<br />UnknownUnit. |  | MaxProperties: 10 <br />Optional: \{\} <br /> |
 | `memberPolicy` _[TeamMemberPolicy](#teammemberpolicy)_ | memberPolicy says how members are managed. Exact makes the team's<br />members match members, removing anyone else. Additive adds the listed<br />members and never removes one, so members added in Gitea or by an<br />identity provider's group sync stay. Ignore leaves membership alone.<br />When unset, it is Ignore for a team that an Auth on the same instance<br />maps a group to (spec.groupTeamMap), since group sync owns that team's<br />members, and Exact otherwise. |  | Enum: [Exact Additive Ignore] <br />Optional: \{\} <br /> |
+| `idpGroup` _[TeamIdpGroup](#teamidpgroup)_ | idpGroup links the team to a group of an identity provider, on a<br />Hagane only: the group's members, as the provider's SCIM sends them,<br />are the team's, so members is left out. Unset, a link someone made<br />is left alone. |  | Optional: \{\} <br /> |
+
+
+#### TeamIdpGroup
+
+
+
+TeamIdpGroup is a group of one of a Hagane's identity providers.
+
+
+
+_Appears in:_
+- [Team](#team)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name is the group's display name, as the provider sends it. |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `provider` _string_ | provider is the identity provider's slug, needed when two providers<br />have a group of the name. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 
 
 #### TeamMemberPolicy
@@ -2231,14 +3033,66 @@ _Appears in:_
 | `fullName` _string_ | fullName is the user's display name. |  | MaxLength: 100 <br />Optional: \{\} <br /> |
 | `sendNotify` _boolean_ | sendNotify emails the user when the account is created. | false | Optional: \{\} <br /> |
 | `sourceId` _integer_ | sourceId is the ID of the login source the user signs in with, when<br />not the forge's own passwords. |  | Minimum: 0 <br />Optional: \{\} <br /> |
-| `loginName` _string_ | loginName is the user's name at the login source. Defaults to<br />metadata.name. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
+| `loginName` _string_ | loginName is the user's name at the login source. Defaults to<br />metadata.name. On a Hagane it is required for a person: the subject<br />the Hagane's SCIM provider puts in its ID tokens (its subjectClaim),<br />which Hagane signs the person in as. Anything else and they can't<br />sign in. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
 | `visibility` _string_ | visibility is not read. |  | Optional: \{\} <br /> |
 | `admin` _boolean_ | admin makes the user a site administrator. |  | Optional: \{\} <br /> |
 | `password` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | password is the Secret key holding the user's password, read when the<br />account is created. If the Secret doesn't exist the operator creates it<br />with a random password. The name defaults to "<user>-password" and the<br />key to "password". |  | Optional: \{\} <br /> |
 | `sshkeys` _string array_ | sshkeys are public SSH keys added to the account. Keys the operator<br />added are removed once the list drops them; keys the user added in the<br />forge are left alone. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsSpec](#actionsspec)_ | actions sets the user's Actions secrets and variables, which the<br />user's own repositories can use. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessToken](#accesstoken) array_ | tokens are access tokens for the user, each written to a Secret. The<br />forge only creates a token for the user signing in with its password,<br />so a user with a sourceId can't have tokens. A bot's tokens are<br />minted with the forge's admin account instead. Each token needs a<br />Secret of its own. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `spiffe` _[UserSpiffe](#userspiffe)_ | spiffe binds a bot on a Hagane to a SPIFFE ID, so workloads holding<br />that ID's JWT-SVID act as the bot with no token: they send the SVID<br />as their bearer token, or as git's password over HTTPS. tokens may<br />stay, for clients that can't fetch an SVID. |  | Optional: \{\} <br /> |
 | `instance` _[InstanceType](#instancetype)_ | instance is the Gitea to create the user in. |  | Required: \{\} <br /> |
+
+
+#### UserSpiffe
+
+
+
+UserSpiffe is the SPIFFE ID a bot is bound to.
+
+
+
+_Appears in:_
+- [UserSpec](#userspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `serviceAccount` _[UserSpiffeServiceAccount](#userspiffeserviceaccount)_ | serviceAccount is the bot, in the User's namespace: its ID is<br />spiffe://<trust domain>/ns/<namespace>/sa/<name>, which the operator<br />registers with spire-controller-manager on a Hagane in<br />spireControllerManager mode, once the bot is bound to it. Its pods<br />mount the Workload API (the csi.spiffe.io driver) themselves. |  | Optional: \{\} <br /> |
+| `id` _string_ | id is the SPIFFE ID, for an issuer the operator doesn't register<br />with: it registers nothing. IDs under /forge-operator/ are the<br />operator's own and its sandboxes', and are refused. |  | MaxLength: 2048 <br />Pattern: `^spiffe://[a-z0-9._-]+/.+` <br />Optional: \{\} <br /> |
+| `scopes` _string array_ | scopes are Hagane's OAuth scopes the bot's SVIDs are narrowed to, as<br />a token's are, such as repo:read. Without them its SVIDs do all the<br />bot's roles give. |  | MaxItems: 30 <br />items:MaxLength: 50 <br />items:Pattern: `^[a-z_]+:[a-z_]+$` <br />Optional: \{\} <br /> |
+
+
+#### UserSpiffeServiceAccount
+
+
+
+UserSpiffeServiceAccount is a ServiceAccount whose pods are a bot.
+
+
+
+_Appears in:_
+- [UserSpiffe](#userspiffe)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | name of the ServiceAccount. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### UserSpiffeStatus
+
+
+
+UserSpiffeStatus is the SPIFFE ID a bot is bound to.
+
+
+
+_Appears in:_
+- [UserStatus](#userstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | id the bot is bound to. |  | Optional: \{\} <br /> |
+| `scopes` _string array_ | scopes its SVIDs are narrowed to. |  | Optional: \{\} <br /> |
 
 
 #### UserStatus
@@ -2258,6 +3112,9 @@ _Appears in:_
 | `provisioned` _boolean_ | provisioned is true once the user exists in the forge.<br />It is deprecated in favour of the Ready condition: it is still set,<br />and will be removed in a later release. |  | Optional: \{\} <br /> |
 | `actions` _[ActionsStatus](#actionsstatus)_ | actions records the Actions secrets and variables the operator<br />created. |  | Optional: \{\} <br /> |
 | `tokens` _[AccessTokenStatus](#accesstokenstatus) array_ | tokens are the access tokens the operator created. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
+| `scimID` _string_ | scimID is the person's id in the Hagane's SCIM service, for a person<br />the operator provisioned there. A person with none was provisioned<br />by someone else, and the operator leaves them alone. |  | MaxLength: 64 <br />Optional: \{\} <br /> |
+| `localAccount` _[LocalAccountStatus](#localaccountstatus)_ | localAccount is the person's local account, on a Hagane with no<br />identity provider. |  | Optional: \{\} <br /> |
+| `spiffe` _[UserSpiffeStatus](#userspiffestatus)_ | spiffe is the SPIFFE ID the bot is bound to, on a Hagane. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the user's state. "Ready" is True once the account exists in the forge and matches the spec,<br />and False, with a reason, while it waits for its Gitea instance or<br />the last attempt failed. |  | Optional: \{\} <br /> |
 
 
@@ -2467,7 +3324,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `url` _string_ | url of the webhook, as in the spec. |  | MaxLength: 2048 <br />Required: \{\} <br /> |
-| `id` _integer_ | id of the hook in the forge. |  | Required: \{\} <br /> |
+| `id` _integer_ | id of the hook in a Gitea; 0 on a Hagane, whose ids are haganeID. |  | Required: \{\} <br /> |
+| `haganeID` _string_ | haganeID is the hook's id in a Hagane. |  | MaxLength: 36 <br />Optional: \{\} <br /> |
 | `applied` _string_ | applied identifies the spec and secret version last written to the<br />hook. It holds nothing derived from the secret. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
 
 

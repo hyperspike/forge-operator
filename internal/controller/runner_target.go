@@ -64,6 +64,15 @@ func runnerInstance(runner *hyperv1.Runner) *hyperv1.InstanceType {
 	return nil
 }
 
+// runnerOnHagane is whether the Runner's forge is a Hagane: its instance,
+// or its Org's.
+func runnerOnHagane(ctx context.Context, c client.Client, runner *hyperv1.Runner) (bool, error) {
+	if i := runner.Spec.Instance; i != nil && onHagane(*i) {
+		return true, nil
+	}
+	return orgOnHagane(ctx, c, runner.Spec.Org, runner.Namespace)
+}
+
 // runnerCAName is the ConfigMap holding the CA of a managed Gitea that
 // serves TLS, copied into the Runner's namespace.
 func runnerCAName(runner *hyperv1.Runner) string {

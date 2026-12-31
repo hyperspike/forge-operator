@@ -50,6 +50,17 @@ manager:
   ##
   args: []
 
+  ## Environment variables. POD_SERVICE_ACCOUNT names the ServiceAccount a
+  ## ClusterSPIFFEID for the operator selects, for a Hagane's spec.spiffe
+  ## (docs/design/hagane-spiffe.md). Helm replaces lists: keep it when
+  ## overriding env, or use envOverrides (a map of name: value) to add more.
+  ##
+  env:
+    - name: POD_SERVICE_ACCOUNT
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.serviceAccountName
+
   ## Health probes.
   ## The manager serves the liveness (/healthz) and readiness (/readyz) endpoints on this port.
   ##

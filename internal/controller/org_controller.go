@@ -106,6 +106,9 @@ func (r *OrgReconciler) reconcileOrg(ctx context.Context, org *hyperv1.Org) (ctr
 		}
 	}
 
+	if onHagane(org.Spec.Instance) {
+		return r.reconcileOrgOnHagane(ctx, org, deleting)
+	}
 	h, gitea, err := hclient.Build(ctx, r.Client, &org.Spec.Instance, org.Namespace)
 	if err != nil {
 		if apierrors.IsNotFound(err) && giteaGone(ctx, r.Client, org.Spec.Instance, org.Namespace) {

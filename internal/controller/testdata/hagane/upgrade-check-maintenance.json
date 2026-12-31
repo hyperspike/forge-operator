@@ -1,0 +1,1 @@
+{"release":"0.43.0","plan":"maintenance","results":[{"check":"schema: hagane","status":"warn","detail":"2 pending migrations; 00281 is offline"},{"check":"work in flight","status":"warn","detail":"1 import running"}],"omitted":1}

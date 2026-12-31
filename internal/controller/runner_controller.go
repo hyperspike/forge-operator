@@ -79,6 +79,13 @@ func (r *RunnerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Get(ctx, req.NamespacedName, runner); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if hagane, err := runnerOnHagane(ctx, r.Client, runner); err != nil || hagane {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return refusedOnHagane(ctx, r.Client, runner, &runner.Status.Conditions, runnerFinalizer,
+			"A Runner", "use a HaganeRunnerScaleSet")
+	}
 	if runner.GetDeletionTimestamp() != nil {
 		// Everything the runner made in the cluster is owned, and goes with
 		// it; its registrations in the org are removed first.

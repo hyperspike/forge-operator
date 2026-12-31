@@ -267,19 +267,29 @@ spec:
                     - tokenSecretRef
                     - url
                     type: object
+                  kind:
+                    description: |-
+                      kind is the forge's kind: Gitea (the default), a Gitea resource or a
+                      connection; or Hagane, a Hagane resource, which the operator reaches
+                      as its enterprise's owner bot forge-operator.
+                    enum:
+                    - Gitea
+                    - Hagane
+                    type: string
                   labels:
                     additionalProperties:
                       type: string
                     description: labels is not read.
                     type: object
                   name:
-                    description: name of the Gitea. Required unless connection is
-                      set.
+                    description: name of the Gitea or Hagane. Required unless connection
+                      is set.
                     maxLength: 253
                     type: string
                   namespace:
-                    description: namespace of the Gitea. Defaults to the referring
-                      object's namespace.
+                    description: |-
+                      namespace of the Gitea or Hagane. Defaults to the referring object's
+                      namespace.
                     maxLength: 63
                     type: string
                 type: object
@@ -289,6 +299,8 @@ spec:
                 - message: set either name and namespace, or connection
                   rule: '!has(self.connection) || ((!has(self.name) || size(self.name)
                     == 0) && !has(self.namespace))'
+                - message: a Hagane is named, not reached through connection
+                  rule: '!has(self.kind) || self.kind != ''Hagane'' || !has(self.connection)'
               location:
                 description: location of the organization.
                 type: string
@@ -314,6 +326,28 @@ spec:
                     description:
                       description: description of the team.
                       type: string
+                    idpGroup:
+                      description: |-
+                        idpGroup links the team to a group of an identity provider, on a
+                        Hagane only: the group's members, as the provider's SCIM sends them,
+                        are the team's, so members is left out. Unset, a link someone made
+                        is left alone.
+                      properties:
+                        name:
+                          description: name is the group's display name, as the provider
+                            sends it.
+                          maxLength: 255
+                          minLength: 1
+                          type: string
+                        provider:
+                          description: |-
+                            provider is the identity provider's slug, needed when two providers
+                            have a group of the name.
+                          maxLength: 63
+                          type: string
+                      required:
+                      - name
+                      type: object
                     includeAllRepos:
                       description: |-
                         includeAllRepos gives the team access to every repository in the
@@ -386,6 +420,10 @@ spec:
                       and owner teams get every unit
                     rule: '!has(self.unitsMap) || !has(self.permission) || self.permission
                       in [''none'', ''read'', ''write'']'
+                  - message: 'a team linked to an idpGroup takes the group''s members:
+                      leave members out'
+                    rule: '!has(self.idpGroup) || !has(self.members) || size(self.members)
+                      == 0'
                 type: array
                 x-kubernetes-list-type: atomic
               visibility:
@@ -643,8 +681,13 @@ spec:
                         hook. It holds nothing derived from the secret.
                       maxLength: 512
                       type: string
+                    haganeID:
+                      description: haganeID is the hook's id in a Hagane.
+                      maxLength: 36
+                      type: string
                     id:
-                      description: id of the hook in the forge.
+                      description: id of the hook in a Gitea; 0 on a Hagane, whose
+                        ids are haganeID.
                       format: int64
                       type: integer
                     url:

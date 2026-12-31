@@ -24,8 +24,12 @@ resources:
 - runner_viewer_role.yaml
 - woodpecker_editor_role.yaml
 - woodpecker_viewer_role.yaml
+- hagane_editor_role.yaml
+- hagane_viewer_role.yaml
 - woodpeckeragent_editor_role.yaml
 - woodpeckeragent_viewer_role.yaml
+- haganerunnerscaleset_editor_role.yaml
+- haganerunnerscaleset_viewer_role.yaml
 - repo_editor_role.yaml
 - repo_viewer_role.yaml
 - org_editor_role.yaml

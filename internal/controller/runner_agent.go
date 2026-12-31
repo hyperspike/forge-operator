@@ -125,24 +125,35 @@ func agentCachePortOf(runner *hyperv1.Runner) int32 {
 
 // modelGatewayKey is the model gateway Service.
 func modelGatewayKey(runner *hyperv1.Runner) (types.NamespacedName, bool) {
-	gw := runner.Spec.Agent.Egress.ModelGateway
+	return sandboxGatewayKey(runner.Spec.Agent, runner.Namespace)
+}
+
+// sandboxGatewayKey is the model gateway Service of a sandbox whose pods
+// run in ns.
+func sandboxGatewayKey(agent *hyperv1.RunnerAgent, ns string) (types.NamespacedName, bool) {
+	gw := agent.Egress.ModelGateway
 	if gw == nil {
 		return types.NamespacedName{}, false
 	}
-	ns := gw.Namespace
-	if ns == "" {
-		ns = runner.Namespace
+	if gw.Namespace != "" {
+		ns = gw.Namespace
 	}
 	return types.NamespacedName{Name: gw.Name, Namespace: ns}, true
 }
 
 // modelGatewayURL is the URL job pods reach the model gateway at.
 func modelGatewayURL(runner *hyperv1.Runner) string {
-	key, ok := modelGatewayKey(runner)
+	return sandboxGatewayURL(runner.Spec.Agent, runner.Namespace)
+}
+
+// sandboxGatewayURL is the URL a sandbox's pods in ns reach the model
+// gateway at, "" for none.
+func sandboxGatewayURL(agent *hyperv1.RunnerAgent, ns string) string {
+	key, ok := sandboxGatewayKey(agent, ns)
 	if !ok {
 		return ""
 	}
-	gw := runner.Spec.Agent.Egress.ModelGateway
+	gw := agent.Egress.ModelGateway
 	scheme := gw.Scheme
 	if scheme == "" {
 		scheme = schemeHTTP
@@ -192,26 +203,35 @@ func agentPodTemplate(runner *hyperv1.Runner, t runnerTarget) map[string]any {
 // resolve the forge's host. Without Cilium they would only send the job's
 // lookups to the node's resolvers.
 func agentDNSConfig(runner *hyperv1.Runner, t runnerTarget) map[string]any {
-	servers := clusterNameservers(resolvConfPath)
-	if len(servers) == 0 {
-		return nil
-	}
 	domain := t.clusterDomain
 	if domain == "" {
 		domain = fallbackClusterDomain()
 	}
-	ndots := "5"
-	cfg := corev1.PodDNSConfig{
-		Nameservers: servers,
-		Searches:    []string{runner.Namespace + ".svc." + domain, "svc." + domain, domain},
-		Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndots}},
+	cfg := sandboxDNSConfig(runner.Namespace, domain)
+	if cfg == nil {
+		return nil
 	}
-	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&cfg)
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cfg)
 	if err != nil {
 		// Only fails for values that aren't structs.
 		panic(err)
 	}
 	return m
+}
+
+// sandboxDNSConfig is agentDNSConfig for pods in ns, nil when the
+// operator can't tell cluster DNS's address.
+func sandboxDNSConfig(ns, domain string) *corev1.PodDNSConfig {
+	servers := clusterNameservers(resolvConfPath)
+	if len(servers) == 0 {
+		return nil
+	}
+	ndots := "5"
+	return &corev1.PodDNSConfig{
+		Nameservers: servers,
+		Searches:    []string{ns + ".svc." + domain, "svc." + domain, domain},
+		Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndots}},
+	}
 }
 
 // unstructuredList converts Kubernetes API values to the JSON-shaped data
@@ -294,24 +314,7 @@ func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev
 	}
 
 	if gateway != nil {
-		gw := runner.Spec.Agent.Egress.ModelGateway
-		i := slices.IndexFunc(gateway.Spec.Ports, func(p corev1.ServicePort) bool { return p.Port == gw.Port })
-		port := gateway.Spec.Ports[i]
-		target := port.TargetPort
-		if target.IntVal == 0 && target.StrVal == "" {
-			target = intstr.FromInt32(port.Port)
-		}
-		proto := port.Protocol
-		if proto == "" {
-			proto = corev1.ProtocolTCP
-		}
-		rules = append(rules, netv1.NetworkPolicyEgressRule{
-			To: []netv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: gateway.Namespace}},
-				PodSelector:       &metav1.LabelSelector{MatchLabels: gateway.Spec.Selector},
-			}},
-			Ports: []netv1.NetworkPolicyPort{{Protocol: &proto, Port: &target}},
-		})
+		rules = append(rules, gatewayEgressRule(runner.Spec.Agent.Egress.ModelGateway, gateway))
 	}
 
 	if agentCacheOn(runner) {
@@ -322,14 +325,41 @@ func agentPeerRules(runner *hyperv1.Runner, forge *hyperv1.Forge, gateway *corev
 		})
 	}
 
-	if cidrs := runner.Spec.Agent.Egress.CIDRs; len(cidrs) > 0 {
-		peers := make([]netv1.NetworkPolicyPeer, 0, len(cidrs))
-		for _, c := range cidrs {
-			peers = append(peers, netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: c}})
-		}
-		rules = append(rules, netv1.NetworkPolicyEgressRule{To: peers})
+	return append(rules, cidrEgressRules(runner.Spec.Agent.Egress.CIDRs)...), unselectable
+}
+
+// gatewayEgressRule allows the model gateway's pods on the port gw names,
+// which checkSandbox found on the Service.
+func gatewayEgressRule(gw *hyperv1.ServicePortRef, gateway *corev1.Service) netv1.NetworkPolicyEgressRule {
+	i := slices.IndexFunc(gateway.Spec.Ports, func(p corev1.ServicePort) bool { return p.Port == gw.Port })
+	port := gateway.Spec.Ports[i]
+	target := port.TargetPort
+	if target.IntVal == 0 && target.StrVal == "" {
+		target = intstr.FromInt32(port.Port)
 	}
-	return rules, unselectable
+	proto := port.Protocol
+	if proto == "" {
+		proto = corev1.ProtocolTCP
+	}
+	return netv1.NetworkPolicyEgressRule{
+		To: []netv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: gateway.Namespace}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: gateway.Spec.Selector},
+		}},
+		Ports: []netv1.NetworkPolicyPort{{Protocol: &proto, Port: &target}},
+	}
+}
+
+// cidrEgressRules are a sandbox's egress.cidrs, on any port.
+func cidrEgressRules(cidrs []string) []netv1.NetworkPolicyEgressRule {
+	if len(cidrs) == 0 {
+		return nil
+	}
+	peers := make([]netv1.NetworkPolicyPeer, 0, len(cidrs))
+	for _, c := range cidrs {
+		peers = append(peers, netv1.NetworkPolicyPeer{IPBlock: &netv1.IPBlock{CIDR: c}})
+	}
+	return []netv1.NetworkPolicyEgressRule{{To: peers}}
 }
 
 // agentEgressRules are an agent Runner's job pods' egress as NetworkPolicy
@@ -428,10 +458,16 @@ func agentJobsPolicy(runner *hyperv1.Runner, rules []netv1.NetworkPolicyEgressRu
 // is missing: its RuntimeClass, or its model gateway. gateway is the model
 // gateway Service, nil when there is none.
 func (r *RunnerReconciler) checkAgent(ctx context.Context, runner *hyperv1.Runner) (*corev1.Service, *agentBlocked, error) {
-	agent := runner.Spec.Agent
+	return checkSandbox(ctx, r.Client, runner.Spec.Agent, runner.Namespace,
+		"the Runner's namespace, where the runner can exec into its pods and read its keys")
+}
+
+// checkSandbox is checkAgent for a sandbox whose pods run in ns. where says
+// why the model gateway mustn't run in ns.
+func checkSandbox(ctx context.Context, c client.Reader, agent *hyperv1.RunnerAgent, ns, where string) (*corev1.Service, *agentBlocked, error) {
 	if agent.RuntimeClassName != "" {
 		rc := &nodev1.RuntimeClass{}
-		err := r.Get(ctx, types.NamespacedName{Name: agent.RuntimeClassName}, rc)
+		err := c.Get(ctx, types.NamespacedName{Name: agent.RuntimeClassName}, rc)
 		if apierrors.IsNotFound(err) {
 			return nil, &agentBlocked{reasonRuntimeClassNotFound,
 				fmt.Sprintf("RuntimeClass %q doesn't exist", agent.RuntimeClassName)}, nil
@@ -440,17 +476,16 @@ func (r *RunnerReconciler) checkAgent(ctx context.Context, runner *hyperv1.Runne
 			return nil, nil, fmt.Errorf("reading RuntimeClass %s: %w", agent.RuntimeClassName, err)
 		}
 	}
-	key, ok := modelGatewayKey(runner)
+	key, ok := sandboxGatewayKey(agent, ns)
 	if !ok {
 		return nil, nil, nil
 	}
-	if key.Namespace == runner.Namespace {
+	if key.Namespace == ns {
 		return nil, &agentBlocked{reasonModelGatewayInRunnerNamespace, fmt.Sprintf(
-			"the model gateway %s is in the Runner's namespace, where the runner can exec into its pods and read "+
-				"its keys; run it in another namespace", key)}, nil
+			"the model gateway %s is in %s; run it in another namespace", key, where)}, nil
 	}
 	svc := &corev1.Service{}
-	if err := r.Get(ctx, key, svc); err != nil {
+	if err := c.Get(ctx, key, svc); err != nil {
 		// A namespace the operator doesn't watch can't be read either.
 		log.FromContext(ctx).V(1).Info("reading the model gateway", "service", key, "error", err.Error())
 		return nil, &agentBlocked{reasonModelGatewayNotFound, fmt.Sprintf(

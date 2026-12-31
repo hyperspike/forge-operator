@@ -72,6 +72,23 @@ func (r *RepoReconciler) reconcileRepo(ctx context.Context, repo *hyperv1.Repo) 
 	logger := log.FromContext(ctx)
 	deleting := repo.GetDeletionTimestamp() != nil
 
+	hOrg, err := haganeOwnerOrg(ctx, r.Client, repo.Spec.User, repo.Spec.Org, repo.Namespace)
+	if err != nil {
+		if errors.Is(err, errUserRepoOnHagane) {
+			// The status is written by Reconcile.
+			if controllerutil.RemoveFinalizer(repo, repoFinalizer) {
+				if err := r.Update(ctx, repo); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			notOnHagane(repo, &repo.Status.Conditions, "A User's repository", "give the Repo an Org")
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if hOrg != nil {
+		return r.reconcileRepoOnHagane(ctx, repo, hOrg)
+	}
 	owner, h, err := resolveRepoOwner(ctx, r.Client, repo.Spec.User, repo.Spec.Org, repo.Namespace)
 	if err != nil {
 		if deleting && ownerOrGiteaGone(ctx, r.Client, owner, err) {

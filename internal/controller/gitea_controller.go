@@ -2627,7 +2627,7 @@ func (r *ForgeReconciler) upsertGiteaSts(ctx context.Context, gitea *hyperv1.For
 	// serves HTTPS when TLS is on. Over plain HTTP every check fails, and
 	// anvil then resets the admin account on each pass.
 	if gitea.Spec.TLS {
-		anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_TLS", Value: "true"})
+		anvil.Env = append(anvil.Env, corev1.EnvVar{Name: "GITEA_TLS", Value: labelTrue})
 	}
 	anvil.VolumeMounts = append(anvil.VolumeMounts, corev1.VolumeMount{Name: adminVolume, MountPath: adminMountPath, ReadOnly: true})
 	anvilMetrics(gitea, anvil)

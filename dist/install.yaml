@@ -310,6 +310,106 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
+  name: forge-operator-hagane-editor-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
+  name: forge-operator-hagane-viewer-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganes/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
+  name: forge-operator-haganerunnerscaleset-editor-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganerunnerscalesets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganerunnerscalesets/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: forge-operator
+  name: forge-operator-haganerunnerscaleset-viewer-role
+rules:
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganerunnerscalesets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - hyperspike.io
+  resources:
+  - haganerunnerscalesets/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
   name: forge-operator-manager-role
 rules:
 - nonResourceURLs:
@@ -356,6 +456,15 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
+  - persistentvolumes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - pods/exec
   verbs:
   - create
@@ -394,7 +503,10 @@ rules:
   - forgeagents.hyperspike.io
   - forges.hyperspike.io
   - gitea.hyperspike.io
+  - haganerunnerscalesets.hyperspike.io
+  - haganes.hyperspike.io
   - migraterepoes.hyperspike.io
+  - nodesets.gitdb.hyperspike.io
   - oauthapps.hyperspike.io
   - orgs.hyperspike.io
   - repoes.hyperspike.io
@@ -411,16 +523,6 @@ rules:
   - apps
   resources:
   - deployments
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - update
-  - watch
-- apiGroups:
-  - apps
-  resources:
   - statefulsets
   verbs:
   - create
@@ -433,12 +535,25 @@ rules:
 - apiGroups:
   - batch
   resources:
+  - cronjobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - batch
+  resources:
   - jobs
   verbs:
   - create
   - delete
   - get
   - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - cert-manager.io
@@ -456,15 +571,37 @@ rules:
   - cert-manager.io
   resources:
   - clusterissuers
-  - issuers
   verbs:
   - get
   - list
   - watch
 - apiGroups:
+  - cert-manager.io
+  resources:
+  - issuers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - cilium.io
   resources:
   - ciliumnetworkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
   verbs:
   - create
   - delete
@@ -508,11 +645,32 @@ rules:
   - update
   - watch
 - apiGroups:
+  - gitdb.hyperspike.io
+  resources:
+  - nodesets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gitdb.hyperspike.io
+  resources:
+  - nodesets/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - hyperspike.io
   resources:
   - auths
   - backups
   - forges
+  - haganes
   - migraterepoes
   - oauthapps
   - orgs
@@ -538,6 +696,8 @@ rules:
   - forgeagents/finalizers
   - forges/finalizers
   - gitea/finalizers
+  - haganerunnerscalesets/finalizers
+  - haganes/finalizers
   - migraterepoes/finalizers
   - oauthapps/finalizers
   - orgs/finalizers
@@ -556,6 +716,8 @@ rules:
   - forgeagents/status
   - forges/status
   - gitea/status
+  - haganerunnerscalesets/status
+  - haganes/status
   - migraterepoes/status
   - oauthapps/status
   - orgs/status
@@ -573,6 +735,7 @@ rules:
   resources:
   - forgeagents
   - gitea
+  - haganerunnerscalesets
   verbs:
   - get
   - list
@@ -664,11 +827,13 @@ rules:
   - rbac.authorization.k8s.io
   resources:
   - clusterrolebindings
+  - clusterroles
   verbs:
   - create
   - delete
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io

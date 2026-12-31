@@ -60,6 +60,43 @@ tests:
           15 minutes: it is at spec.autoscaling.maxRunners, or its pods aren't
           starting (its Ready condition says which).
 
+- interval: 10m
+  input_series:
+  # A token that expires at 30 days and is never rotated; rotation fails
+  # at 30h, 30h10m and 30h20m.
+  - series: forge_operator_hagane_credential_expiry_timestamp_seconds{namespace="a",name="s"}
+    values: 2592000x3400
+  - series: forge_operator_hagane_credential_rotation_failures_total{namespace="a",name="s"}
+    values: 0x179 1 2 3x1000
+  alert_rule_test:
+  - eval_time: 30h
+    alertname: HaganeCredentialRotationFailing
+  - eval_time: 30h20m
+    alertname: HaganeCredentialRotationFailing
+    exp_alerts:
+    - exp_labels: {namespace: a, name: s, severity: warning}
+      exp_annotations:
+        summary: The Hagane token of HaganeRunnerScaleSet a/s won't rotate.
+        description: >-
+          Rotating the scale set's Hagane token failed more than twice in an
+          hour. It keeps working on its token, which lives 30 days and is
+          rotated daily; its CredentialRotated condition
+          (kubectl describe hrss -n a s)
+          says why and when the token expires.
+  - eval_time: 551h
+    alertname: HaganeCredentialExpiringSoon
+  - eval_time: 553h
+    alertname: HaganeCredentialExpiringSoon
+    exp_alerts:
+    - exp_labels: {namespace: a, name: s, severity: critical}
+      exp_annotations:
+        summary: The Hagane token of HaganeRunnerScaleSet a/s expires within 7 days.
+        description: >-
+          It hasn't rotated for 23 days. When it expires the scale set stops
+          starting runners. Check its CredentialRotated condition and
+          CredentialRotationFailed events, and the failed Jobs of its
+          token rotation CronJob.
+
 - interval: 1h
   input_series:
   # Made at 0 and never rotated.
