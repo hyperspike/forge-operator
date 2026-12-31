@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	gitea.dev v1.28.0-dev.0.20261217191701-e8593fc0200c
 	hyperspike.io/forge-operator/anvil v0.0.0
-	xorm.io/xorm v1.6.0
+	xorm.io/xorm v1.7.1
 )
 
 require (
@@ -138,7 +138,7 @@ require (
 	github.com/google/gnostic-models v0.7.3 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
-	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
+	github.com/google/pprof v0.0.0-20261226191747-6a9d7e0fa8d5 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gopherjs/gopherjs v0.0.0-20190910122728-9d188e94fb99 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
@@ -154,7 +154,7 @@ require (
 	github.com/jackc/pglogrepl v0.0.0-20261204222550-53adf47f3b05 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/pgx/v5 v5.11.0 // indirect
+	github.com/jackc/pgx/v5 v5.14.1 // indirect
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51 // indirect
