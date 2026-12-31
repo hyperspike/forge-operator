@@ -293,6 +293,11 @@ func haganeServerPod(h *hyperv1.Hagane, hash string) corev1.PodTemplateSpec {
 	env = append(env, haganeGraphEnv(h)...)
 	env = append(env, haganeMailEnv(h)...)
 	env, mounts, volumes = haganeTrustCA(h, env, mounts, volumes)
+	if len(h.Spec.WebhookHosts) > 0 {
+		// Delivered by serve's webhook worker; never the blanket
+		// HAGANE_WEBHOOK_ALLOW_PRIVATE.
+		env = append(env, corev1.EnvVar{Name: "HAGANE_WEBHOOK_ALLOWED_HOSTS", Value: strings.Join(h.Spec.WebhookHosts, ",")})
+	}
 	env = haganeOperatorEnv(env, h.Spec.Env)
 	c := corev1.Container{
 		Name:    haganeApp,

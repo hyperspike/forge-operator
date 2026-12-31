@@ -2666,6 +2666,23 @@ spec:
                 minLength: 1
                 pattern: ^[0-9A-Za-z][0-9A-Za-z.+_-]*$
                 type: string
+              webhookHosts:
+                description: |-
+                  webhookHosts are hosts Hagane's webhooks may deliver to even when
+                  they resolve to private addresses, such as an in-cluster Argo CD:
+                  <service>.<namespace>.svc, with an optional :port. They are matched
+                  exactly, ignoring case, against the webhook URL's host, so a name
+                  that resolves to the same address isn't admitted. Other private
+                  addresses stay refused. It sets HAGANE_WEBHOOK_ALLOWED_HOSTS on
+                  hagane serve, which delivers webhooks; changing it rolls Hagane.
+                items:
+                  maxLength: 253
+                  minLength: 1
+                  pattern: ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
             required:
             - gitdb
             type: object

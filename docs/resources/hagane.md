@@ -26,6 +26,7 @@ spec:
     replicas: 3              # nodes; 1 runs gitdb's single-node profile
     storage: {size: 100Gi}
   # signing: {format: ssh}  # gitdb signs merges and web edits; openpgp by default
+  # webhookHosts: [argocd-server.argocd.svc]   # private webhook targets
   secrets:
     bao:                     # unset: a development key; see below
       address: https://bao.vault.svc:8200
@@ -199,6 +200,26 @@ reads the token at start, so a new token rolls its pods. With the default
 on, or changing its format, restarts gitdb's pods (a `Pod` install's one
 pod). Rotating the key isn't built yet; the file names and the ConfigMap
 are per key version, so a rotated key's old commits will keep verifying.
+
+## Webhooks
+
+Hagane refuses to deliver webhooks to private addresses, so an in-cluster
+target such as Argo CD's API server needs naming in `spec.webhookHosts`:
+
+```yaml
+spec:
+  webhookHosts:
+    - argocd-server.argocd.svc
+    - hooks.internal:8443   # a port, when the URL has one
+```
+
+The operator sets `HAGANE_WEBHOOK_ALLOWED_HOSTS` on `hagane serve`, which
+delivers the webhooks (and on the search nodes, which are serve). Each
+entry matches the webhook URL's host exactly, ignoring case, and admits it
+whatever address it resolves to; other private addresses stay refused. It
+never sets `HAGANE_WEBHOOK_ALLOW_PRIVATE`, which admits every private
+address. It needs a Hagane release that reads `HAGANE_WEBHOOK_ALLOWED_HOSTS`;
+an older one ignores it. Changing it rolls Hagane.
 
 ## Storage
 

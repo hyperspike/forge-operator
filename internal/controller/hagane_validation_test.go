@@ -104,6 +104,15 @@ var _ = Describe("Hagane validation", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Signing = &hyperv1.HaganeSigning{Format: "x509"} })).NotTo(Succeed())
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Signing = &hyperv1.HaganeSigning{Disabled: true} })).To(Succeed())
 	})
+	It("takes webhookHosts that are hosts, with an optional port", func() {
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.WebhookHosts = []string{"argocd-server.argocd.svc", "Hooks.Internal:8443", "10.0.0.7"}
+		})).To(Succeed())
+		for _, bad := range []string{"https://argocd", "argocd/path", "*.svc", "", "a.svc:port"} {
+			Expect(create(func(h *hyperv1.Hagane) { h.Spec.WebhookHosts = []string{bad} })).NotTo(Succeed(), bad)
+		}
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.WebhookHosts = []string{"a.svc", "a.svc"} })).NotTo(Succeed(), "a set")
+	})
 	It("needs blobs for more than one replica", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Replicas = new(int32(2)) })).NotTo(Succeed())
 		Expect(create(func(h *hyperv1.Hagane) {

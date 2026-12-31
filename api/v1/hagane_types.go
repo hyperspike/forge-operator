@@ -208,6 +208,21 @@ type HaganeSpec struct {
 	// +optional
 	Spiffe *HaganeSpiffeSpec `json:"spiffe,omitempty"`
 
+	// webhookHosts are hosts Hagane's webhooks may deliver to even when
+	// they resolve to private addresses, such as an in-cluster Argo CD:
+	// <service>.<namespace>.svc, with an optional :port. They are matched
+	// exactly, ignoring case, against the webhook URL's host, so a name
+	// that resolves to the same address isn't admitted. Other private
+	// addresses stay refused. It sets HAGANE_WEBHOOK_ALLOWED_HOSTS on
+	// hagane serve, which delivers webhooks; changing it rolls Hagane.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`
+	WebhookHosts []string `json:"webhookHosts,omitempty"`
+
 	// env adds environment variables to Hagane's pods, such as
 	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
 	// sets keeps the operator's value.

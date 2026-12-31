@@ -2220,6 +2220,11 @@ func (in *HaganeSpec) DeepCopyInto(out *HaganeSpec) {
 		*out = new(HaganeSpiffeSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.WebhookHosts != nil {
+		in, out := &in.WebhookHosts, &out.WebhookHosts
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Env != nil {
 		in, out := &in.Env, &out.Env
 		*out = make([]corev1.EnvVar, len(*in))

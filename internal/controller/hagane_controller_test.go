@@ -867,6 +867,18 @@ var _ = Describe("Hagane install", func() {
 		Expect(env).To(HaveKeyWithValue("HAGANE_TRUSTED_PROXIES", "10.0.0.0/8"))
 	})
 
+	It("admits spec.webhookHosts' private hosts to Hagane's webhooks, and no others", func() {
+		Expect(envOf(haganeServerPod(h, "x").Spec.Containers[0])).NotTo(HaveKey("HAGANE_WEBHOOK_ALLOWED_HOSTS"))
+		h.Spec.WebhookHosts = []string{"argocd-server.argocd.svc", "hooks.internal:8443"}
+		h.Spec.Env = []corev1.EnvVar{{Name: "HAGANE_WEBHOOK_ALLOWED_HOSTS", Value: "*"}}
+		h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+		for what, pod := range map[string]corev1.PodTemplateSpec{"serve": haganeServerPod(h, "x"), "search": haganeSearchPod(h, "x")} {
+			env := envOf(pod.Spec.Containers[0])
+			Expect(env).To(HaveKeyWithValue("HAGANE_WEBHOOK_ALLOWED_HOSTS", "argocd-server.argocd.svc,hooks.internal:8443"), what)
+			Expect(env).NotTo(HaveKey("HAGANE_WEBHOOK_ALLOW_PRIVATE"), what)
+		}
+	})
+
 	It("mounts only the CA's certificate from CloudNativePG's CA Secret", func() {
 		for _, v := range haganeServerPod(h, "x").Spec.Volumes {
 			if v.Secret != nil && v.Secret.SecretName == "hg-db-ca" {
