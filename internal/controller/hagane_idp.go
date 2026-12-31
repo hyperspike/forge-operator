@@ -46,7 +46,7 @@ const (
 	conditionIdentityProvidersReady = "IdentityProvidersReady"
 	idpComponent                    = "hagane-idp"
 	idpContainer                    = "idp"
-	idpSecretDir                    = "/etc/hagane/idp"
+	idpSecretDir                    = "/etc/hagane/idp" // #nosec G101 -- a path, not a credential
 )
 
 // idpAddHash is the hash of what Hagane keeps from idp add: the issuer,

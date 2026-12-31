@@ -43,7 +43,7 @@ const (
 	// last one keeps working an hour after.
 	operatorTokenRotate = 20 * 24 * time.Hour
 
-	operatorTokenMintedAt = "hyperspike.io/minted-at"
+	operatorTokenMintedAt = "hyperspike.io/minted-at" // #nosec G101 -- an annotation name, not a credential
 	fieldEnterprise       = "enterprise"
 	fieldURL              = "url"
 )

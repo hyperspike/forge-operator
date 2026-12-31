@@ -35,15 +35,15 @@ import (
 const (
 	// SpiffeTokenFilesCommand is the manager's subcommand that keeps a
 	// sandbox's token files, as its sidecar.
-	SpiffeTokenFilesCommand = "spiffe-token-files"
+	SpiffeTokenFilesCommand = "spiffe-token-files" // #nosec G101 -- a name, not a credential
 
 	spiffeRoleSandbox = "sandbox"
 
 	workloadAPIVolume   = "spiffe-workload-api"
 	workloadAPIDir      = "/spiffe-workload-api"
-	tokenFilesVolume    = "spiffe-token-files"
-	tokenFilesDir       = "/spiffe-token-files"
-	tokenFilesContainer = "spiffe-token-files"
+	tokenFilesVolume    = "spiffe-token-files"  // #nosec G101 -- a name, not a credential
+	tokenFilesDir       = "/spiffe-token-files" // #nosec G101 -- a path, not a credential
+	tokenFilesContainer = "spiffe-token-files"  // #nosec G101 -- a name, not a credential
 	spiffeSocketEnv     = "SPIFFE_ENDPOINT_SOCKET"
 
 	reasonSandboxIdentity = "SandboxIdentityRefused"

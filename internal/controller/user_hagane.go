@@ -50,7 +50,7 @@ const (
 	haganeTokenLife   = 30 * 24 * time.Hour
 	haganeTokenRotate = 20 * 24 * time.Hour
 
-	haganeTokenIDAnnotation = "hyperspike.io/hagane-token-id"
+	haganeTokenIDAnnotation = "hyperspike.io/hagane-token-id" // #nosec G101 -- an annotation name, not a credential
 
 	reasonLoginNameRequired         = "LoginNameRequired"
 	reasonManagedByIdentityProvider = "ManagedByIdentityProvider"

@@ -54,12 +54,12 @@ const (
 	// The token's annotations: which token they describe (a hash), when it
 	// expires and was made, and whether the one it replaced is still to
 	// be revoked.
-	haganeTokenFingerprintAnnotation = "hyperspike.io/hagane-token-fingerprint"
-	haganeTokenExpiresAnnotation     = "hyperspike.io/hagane-token-expires-at"
-	haganeTokenRotatedAnnotation     = "hyperspike.io/hagane-token-rotated-at"
-	haganeTokenRevokeAnnotation      = "hyperspike.io/hagane-token-revoke-previous"
+	haganeTokenFingerprintAnnotation = "hyperspike.io/hagane-token-fingerprint"     // #nosec G101 -- an annotation name, not a credential
+	haganeTokenExpiresAnnotation     = "hyperspike.io/hagane-token-expires-at"      // #nosec G101 -- an annotation name, not a credential
+	haganeTokenRotatedAnnotation     = "hyperspike.io/hagane-token-rotated-at"      // #nosec G101 -- an annotation name, not a credential
+	haganeTokenRevokeAnnotation      = "hyperspike.io/hagane-token-revoke-previous" // #nosec G101 -- an annotation name, not a credential
 
-	conditionCredentialRotated = "CredentialRotated"
+	conditionCredentialRotated = "CredentialRotated" // #nosec G101 -- a name, not a credential
 	reasonRotated              = "Rotated"
 	reasonRotationFailing      = "RotationFailing"
 	reasonSuperseded           = "Superseded"

@@ -34,7 +34,7 @@ import (
 const (
 	conditionScimTokenReady = "ScimTokenReady"
 	scimTokenContainer      = "scim-token"
-	scimTokenComponent      = "hagane-scim-token"
+	scimTokenComponent      = "hagane-scim-token" // #nosec G101 -- a name, not a credential
 	scimTokenHolder         = "forge-operator"
 	fieldProvider           = "provider"
 )

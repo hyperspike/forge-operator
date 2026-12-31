@@ -132,7 +132,9 @@ func writeAtomic(path, content string) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	// The job's container reads it as whatever user its image runs as; the
+	// directory is its own, mounted read-only, and the token lasts minutes.
+	if err := tmp.Chmod(0o644); err != nil { // #nosec G302 -- see above
 		_ = tmp.Close()
 		return err
 	}

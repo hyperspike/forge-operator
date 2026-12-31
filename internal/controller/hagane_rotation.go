@@ -44,7 +44,7 @@ import (
 // the other backs off (ErrHaganeRotationBusy). The new token is stored
 // only while the Secret still holds the old one and the lease.
 const (
-	haganeTokenRotatingAnnotation = "hyperspike.io/hagane-token-rotating"
+	haganeTokenRotatingAnnotation = "hyperspike.io/hagane-token-rotating" // #nosec G101 -- an annotation name, not a credential
 	// haganeRotationLease is how long a claim holds: longer than a rotation
 	// takes, so a holder that died doesn't block the next for long.
 	haganeRotationLease    = 10 * time.Minute
