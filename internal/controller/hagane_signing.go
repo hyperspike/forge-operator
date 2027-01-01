@@ -88,7 +88,7 @@ const (
 	signingInit = "gitdb-signing-key"
 
 	// The node shared Secret's copies of the Transit token and CA.
-	sharedBaoToken = "signing-bao-token"
+	sharedBaoToken = "signing-bao-token" // #nosec G101 -- a Secret key name, not a credential
 	sharedBaoCA    = "signing-bao-ca.crt"
 
 	// signingHashAnnotation rolls gitdb's pods when what they sign with
@@ -771,18 +771,20 @@ func pgpFingerprintHex(k gitdbKey) string {
 const (
 	pgpAlgoEdDSA  = 22
 	pgpHashSHA512 = 10
+	// pgpEd25519OIDLen is the OID's length, in its array type.
+	pgpEd25519OIDLen = 9
 )
 
 // pgpEd25519OID is the curve's OID, 1.3.6.1.4.1.11591.15.1.
-var pgpEd25519OID = []byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x0f, 0x01}
+var pgpEd25519OID = [pgpEd25519OIDLen]byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x0f, 0x01}
 
 func pgpKeyBody(k gitdbKey) []byte {
 	var b bytes.Buffer
 	b.WriteByte(4)
 	_ = binary.Write(&b, binary.BigEndian, uint32(k.created.Unix())) // #nosec G115 -- times after 1970, checked
 	b.WriteByte(pgpAlgoEdDSA)
-	b.WriteByte(byte(len(pgpEd25519OID)))
-	b.Write(pgpEd25519OID)
+	b.WriteByte(pgpEd25519OIDLen)
+	b.Write(pgpEd25519OID[:])
 	b.Write(pgpMPI(append([]byte{0x40}, k.public...)))
 	return b.Bytes()
 }
