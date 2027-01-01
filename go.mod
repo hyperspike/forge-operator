@@ -32,7 +32,7 @@ require (
 	github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring v0.96.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/spiffe/go-spiffe/v2 v2.10.0
+	github.com/spiffe/go-spiffe/v2 v2.11.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/zalando/postgres-operator/v2 v2.0.3
 	go.yaml.in/yaml/v3 v3.0.6
