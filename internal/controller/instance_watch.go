@@ -91,6 +91,18 @@ func readiness(obj client.Object) string {
 	case *hyperv1.Runner:
 		// ForgeAgents read the address runners reach the forge at.
 		return fmt.Sprint(readyStatus(o.Status.Conditions), o.Status.URL)
+	case *hyperv1.Hagane:
+		// OAuthApps connect as the operator once its credential is ready.
+		sp := ""
+		if o.Status.Spiffe != nil {
+			sp = string(o.Status.Spiffe.Credential)
+		}
+		c := meta.FindStatusCondition(o.Status.Conditions, conditionOperatorTokenReady)
+		tok := ""
+		if c != nil {
+			tok = string(c.Status)
+		}
+		return fmt.Sprint(readyStatus(o.Status.Conditions), tok, sp, o.Status.Enterprise)
 	case *hyperv1.Woodpecker:
 		// Agents read the server's address and agent secret from status.
 		return fmt.Sprint(o.Status.GRPCAddress, o.Status.AgentSecretName, readyStatus(o.Status.Conditions))
@@ -310,7 +322,18 @@ func oauthAppsOnGitea(c client.Client) handler.EventHandler {
 		key := client.ObjectKeyFromObject(obj)
 		apps := &hyperv1.OAuthAppList{}
 		return requestsFor(ctx, c, apps, func() []hyperv1.OAuthApp { return apps.Items }, func(a *hyperv1.OAuthApp) bool {
-			return instanceKey(a.Spec.Instance, a.Namespace) == key
+			return !onHagane(a.Spec.Instance) && instanceKey(a.Spec.Instance, a.Namespace) == key
+		})
+	})
+}
+
+// oauthAppsOnHagane requeues the OAuthApps on a Hagane.
+func oauthAppsOnHagane(c client.Client) handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		key := client.ObjectKeyFromObject(obj)
+		apps := &hyperv1.OAuthAppList{}
+		return requestsFor(ctx, c, apps, func() []hyperv1.OAuthApp { return apps.Items }, func(a *hyperv1.OAuthApp) bool {
+			return onHagane(a.Spec.Instance) && instanceKey(a.Spec.Instance, a.Namespace) == key
 		})
 	})
 }

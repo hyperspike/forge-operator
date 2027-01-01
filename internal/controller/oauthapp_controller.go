@@ -77,8 +77,8 @@ type oauthAppSync struct {
 // +kubebuilder:rbac:groups=hyperspike.io,resources=oauthapps/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=hyperspike.io,resources=oauthapps/finalizers,verbs=update
 
-// Reconcile registers the OAuthApp's application in its Gitea instance,
-// keeps it in line with the spec and its credentials in the Secret, and
+// Reconcile registers the OAuthApp's application in its Gitea or Hagane
+// instance, keeps it in line with the spec and its credentials in the Secret, and
 // deletes it when the OAuthApp is deleted. The status is built in memory and
 // written once, at the end.
 func (r *OAuthAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -86,12 +86,12 @@ func (r *OAuthAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if onHagane(app.Spec.Instance) {
-		return refusedOnHagane(ctx, r.Client, app, &app.Status.Conditions, oauthAppFinalizer,
-			"An OAuth application for other services", "a service signs in to Hagane through its identity providers")
-	}
 	before := app.DeepCopy()
-	res, err := r.reconcileApp(ctx, app)
+	reconcile := r.reconcileApp
+	if onHagane(app.Spec.Instance) {
+		reconcile = r.reconcileAppOnHagane
+	}
+	res, err := reconcile(ctx, app)
 	app.Status.ObservedGeneration = app.Generation
 	changed := !equality.Semantic.DeepEqual(before.Status, app.Status)
 	return finishStatus(ctx, r.Client, app, before, changed, res, err)
@@ -366,7 +366,12 @@ func (r *OAuthAppReconciler) writeSecret(ctx context.Context, app *hyperv1.OAuth
 		if secret.Annotations == nil {
 			secret.Annotations = map[string]string{}
 		}
-		secret.Annotations[oauthApplicationIDAnnotation] = strconv.FormatInt(id, 10)
+		if id != 0 {
+			secret.Annotations[oauthApplicationIDAnnotation] = strconv.FormatInt(id, 10)
+		} else {
+			// A Hagane's app has no numeric id; the Secret's clientID names it.
+			delete(secret.Annotations, oauthApplicationIDAnnotation)
+		}
 		applySecretLabels(secret, app.Spec.SecretLabels)
 		secret.Type = corev1.SecretTypeOpaque
 		secret.Data = data
@@ -488,5 +493,6 @@ func (r *OAuthAppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// The credentials Secret: deleting it regenerates the client secret.
 		Owns(&corev1.Secret{}).
 		Watches(&hyperv1.Forge{}, oauthAppsOnGitea(mgr.GetClient()), readinessChanged).
+		Watches(&hyperv1.Hagane{}, oauthAppsOnHagane(mgr.GetClient()), readinessChanged).
 		Complete(r)
 }

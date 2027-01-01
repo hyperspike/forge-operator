@@ -1,6 +1,6 @@
 # OAuth2 applications
 
-Gitea and Forgejo are OAuth2 and OpenID Connect providers, so other tools,
+Gitea, Forgejo and Hagane are OAuth2 and OpenID Connect providers, so other tools,
 such as Argo CD, Grafana, Harbor, Vault or Backstage, can sign their users in
 through the forge. An `OAuthApp` registers one of those tools with the forge
 and writes its client credentials, and the forge's endpoints, to a Secret
@@ -148,6 +148,117 @@ env:
 
 Environment variables are read at start, so restart Grafana after the client
 secret is regenerated.
+
+## On a Hagane
+
+Hagane is an OAuth 2.0 and OpenID Connect provider too. An OAuthApp whose
+`instance` has `kind: Hagane` registers one of the **enterprise's own** OAuth
+apps in the Hagane's enterprise, made by the operator's bot, and writes the
+same Secret as on Gitea.
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: OAuthApp
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  instance:
+    kind: Hagane
+    name: hagane
+    namespace: hagane
+  redirectURIs:
+  - https://argocd.example.com/auth/callback
+  skipSecondaryAuthorization: true
+  secretLabels:
+    app.kubernetes.io/part-of: argocd
+```
+
+What differs from Gitea:
+
+- **`skipSecondaryAuthorization`** makes the app *trusted*: people signed in
+  to Hagane aren't asked to let it in. Only the enterprise's own apps may be
+  trusted, which is why the OAuthApp makes one of those and not an org's.
+- **The client ID** is a UUID Hagane generates. It is in `status.clientID`
+  and the Secret; `status.applicationID` stays 0, since Hagane's apps have no
+  numeric id.
+- **The issuer** is Hagane's external URL, `https://<spec.ingress.host>` or
+  `https://<spec.gateway.host>`, with no trailing slash. The endpoints come
+  from Hagane's discovery document when the operator can read it in-cluster
+  and it lists them; otherwise they are the issuer's
+  `/login/oauth/authorize`, `/login/oauth/token` and `/login/oauth/userinfo`.
+- **A public client** (`confidential: false`) has no secret on Hagane, so its
+  Secret has no `clientSecret` key. On Gitea it has one, which a public
+  client doesn't use.
+- **`ca.crt`** is the one cert-manager wrote with the Certificate the
+  operator requested through the Hagane's `spec.ingress.certificate` or
+  `spec.gateway.certificate`. `spec.trustCA` is what Hagane trusts of
+  others, not what signs Hagane, so it isn't used.
+
+### Its client secret
+
+Hagane updates an app without touching its secret, and makes a new one
+only when asked. So:
+
+- **Changing `name`, `redirectURIs` or `skipSecondaryAuthorization`**, or
+  someone editing them in Hagane, updates the app. The client ID and the
+  client secret stay the same.
+- **Deleting the Secret**, or it losing its `clientSecret`, regenerates the
+  client secret. The client ID stays the same.
+- **Changing `confidential`** deletes the app and makes it again, since
+  Hagane can't change it on an app: the client ID changes, and the new one is
+  written to the Secret. A Recreated event records it.
+- **Deleting the app in Hagane** makes a new one, with a new client ID.
+
+An OAuthApp with no app recorded yet (a new one, or one whose first
+reconcile stopped before it recorded the app) first looks for one of the
+enterprise's own apps of its name, and adopts it, with a new client secret,
+since the old one can't be read back; an Adopted event records it. More than
+one app of that name is an error until all but one are deleted. Deleting the
+OAuthApp deletes only the app it recorded.
+
+### Groups
+
+Hagane's `groups` claim, in the ID token and from userinfo, is the person's
+org logins and their teams as `<org>:<team>`, as on Gitea, so the same RBAC
+rules work on either. Ask for the `groups` scope.
+
+### Argo CD
+
+With the OAuthApp above, in Argo CD's namespace:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  url: https://argocd.example.com
+  oidc.config: |
+    name: Hagane
+    issuer: https://hagane.example.com   # the Secret's issuer: no trailing slash
+    clientID: $argocd-oauth-client:clientID
+    clientSecret: $argocd-oauth-client:clientSecret
+    requestedScopes: [openid, profile, email, groups]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.csv: |
+    g, acme:platform, role:admin
+```
+
+`acme:platform` is the team `platform` of the org `acme`. With a private CA,
+give `oidc.config` the Secret's `ca.crt` as `rootCA`.
+
+The OAuthApp waits, with a `HaganeNotFound` or `HaganeNotReady` reason, for
+its Hagane and the operator's credential there; the Hagane is watched, so it
+goes on once they are ready. Deleting it deletes the app; a Hagane that is
+gone, or an OAuthApp that never made an app, doesn't hold up the deletion.
 
 ## Status
 

@@ -83,6 +83,13 @@ type fakeHaganeAPI struct {
 	svidAudience    string
 	// svidRefused refuses every SVID.
 	svidRefused bool
+
+	// oauthApps are the OAuth apps, by client ID; oauthSecrets their
+	// secrets. discovery is the OpenID Connect discovery document, served
+	// without a credential; none when nil.
+	oauthApps    map[string]*hapi.OAuthApp
+	oauthSecrets map[string]string
+	discovery    map[string]string
 }
 
 type fakeInvite struct {
@@ -116,7 +123,7 @@ func newFakeHaganeAPI(token string) *fakeHaganeAPI {
 		imports: map[string]*hapi.Import{}, scim: map[string]*scimUser{}, scimToken: "hgscim_test",
 		people: map[string]bool{}, disabled: map[string]bool{}, invites: map[string]*fakeInvite{}, now: time.Now,
 		trustDomains: map[string]map[string]any{}, orgBots: map[string]map[string]any{}, orgRoles: map[string]string{},
-		botSpiffeScopes: map[string][]string{}}
+		botSpiffeScopes: map[string][]string{}, oauthApps: map[string]*hapi.OAuthApp{}, oauthSecrets: map[string]string{}}
 }
 
 // called lists the calls that changed something, as "METHOD path".
@@ -195,6 +202,14 @@ func (f *fakeHaganeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.URL.Path == "/.well-known/openid-configuration" {
+		if f.discovery == nil {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, f.discovery)
+		return
+	}
 	if auth := r.Header.Get("Authorization"); auth != "Bearer "+f.token && !f.svidOK(strings.TrimPrefix(auth, "Bearer ")) {
 		problem(w, http.StatusUnauthorized, "bad token")
 		return
@@ -240,6 +255,7 @@ func (fakeSVIDs) JWT(_ context.Context, id, aud string) (string, error) {
 //nolint:gocyclo // one handler per route
 func (f *fakeHaganeAPI) routes(mux *http.ServeMux) {
 	const p = "/api/v1"
+	f.oauthAppRoutes(mux, p)
 	mux.HandleFunc("POST "+p+"/enterprises/{e}/orgs", func(w http.ResponseWriter, r *http.Request) {
 		b := decode[hapi.CreateOrganization](r)
 		if _, ok := f.orgs[b.Login]; ok {
@@ -1087,5 +1103,88 @@ func (f *fakeHaganeAPI) orgBotRoutes(mux *http.ServeMux) {
 		}
 		f.orgRoles[key(r)] = role
 		writeJSON(w, http.StatusOK, map[string]any{fieldLogin: r.PathValue(fieldLogin), "role": role})
+	})
+}
+
+// oauthAppRoutes are the enterprise's OAuth apps.
+func (f *fakeHaganeAPI) oauthAppRoutes(mux *http.ServeMux, p string) {
+	apps := p + "/enterprises/{e}/oauth-apps"
+	mux.HandleFunc("GET "+apps, func(w http.ResponseWriter, _ *http.Request) {
+		out := make([]hapi.OAuthApp, 0, len(f.oauthApps))
+		for _, id := range slices.Sorted(maps.Keys(f.oauthApps)) {
+			out = append(out, *f.oauthApps[id])
+		}
+		writeJSON(w, http.StatusOK, page(out))
+	})
+	mux.HandleFunc("POST "+apps, func(w http.ResponseWriter, r *http.Request) {
+		b := decode[hapi.CreateOAuthApp](r)
+		if b.Name == "" || len(b.RedirectUris) == 0 {
+			problem(w, http.StatusBadRequest, "name and redirect_uris are required")
+			return
+		}
+		now := f.now()
+		a := &hapi.OAuthApp{ClientId: uuid.NewString(), Name: b.Name, RedirectUris: b.RedirectUris,
+			Confidential: b.Confidential == nil || *b.Confidential, Trusted: b.Trusted != nil && *b.Trusted,
+			CreatedAt: now, UpdatedAt: now}
+		made := hapi.OAuthAppCreated{ClientId: a.ClientId, Name: a.Name, RedirectUris: a.RedirectUris,
+			Confidential: a.Confidential, Trusted: a.Trusted, CreatedAt: now, UpdatedAt: now}
+		if a.Confidential {
+			sec := "hgoa_" + uuid.NewString()
+			f.oauthSecrets[a.ClientId] = sec
+			a.SecretCreatedAt, made.SecretCreatedAt, made.ClientSecret = &now, &now, &sec
+		}
+		f.oauthApps[a.ClientId] = a
+		writeJSON(w, http.StatusCreated, made)
+	})
+	app := func(w http.ResponseWriter, r *http.Request) *hapi.OAuthApp {
+		a := f.oauthApps[r.PathValue("id")]
+		if a == nil {
+			problem(w, http.StatusNotFound, "no OAuth app")
+		}
+		return a
+	}
+	mux.HandleFunc("GET "+apps+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if a := app(w, r); a != nil {
+			writeJSON(w, http.StatusOK, a)
+		}
+	})
+	mux.HandleFunc("PATCH "+apps+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a := app(w, r)
+		if a == nil {
+			return
+		}
+		b := decode[hapi.UpdateOAuthApp](r)
+		if b.Name != nil {
+			a.Name = *b.Name
+		}
+		if b.RedirectUris != nil {
+			a.RedirectUris = *b.RedirectUris
+		}
+		if b.Trusted != nil {
+			a.Trusted = *b.Trusted
+		}
+		a.UpdatedAt = f.now()
+		writeJSON(w, http.StatusOK, a)
+	})
+	mux.HandleFunc("DELETE "+apps+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if a := app(w, r); a != nil {
+			delete(f.oauthApps, a.ClientId)
+			delete(f.oauthSecrets, a.ClientId)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("POST "+apps+"/{id}/secret", func(w http.ResponseWriter, r *http.Request) {
+		a := app(w, r)
+		if a == nil {
+			return
+		}
+		if !a.Confidential {
+			problem(w, http.StatusBadRequest, "a public app has no secret")
+			return
+		}
+		now := f.now()
+		sec := "hgoa_" + uuid.NewString()
+		f.oauthSecrets[a.ClientId], a.SecretCreatedAt = sec, &now
+		writeJSON(w, http.StatusOK, hapi.OAuthAppSecret{ClientId: a.ClientId, ClientSecret: sec, SecretCreatedAt: now})
 	})
 }

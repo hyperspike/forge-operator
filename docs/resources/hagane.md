@@ -419,7 +419,11 @@ providers instead of listing them:
 The group must have come in through the provider's SCIM; when two
 providers have a group of that name, set `idpGroup.provider`.
 
-Runner, Auth, OAuthApp, Backup and ForgeAgent resources aren't for a
+An OAuthApp on a Hagane is one of the enterprise's own OAuth apps, for a
+tool such as Argo CD to sign people in through Hagane; see
+[OAuth2 applications](oauthapps.md#on-a-hagane).
+
+Runner, Auth, Backup and ForgeAgent resources aren't for a
 Hagane: on one they are Ready False with reason `NotSupported`, which says
 what to use instead (a `HaganeRunnerScaleSet`, `spec.identityProviders`,
 ...). A Repo or MigrateRepo owned by a User is refused the same way:

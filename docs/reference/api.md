@@ -2202,7 +2202,7 @@ _Appears in:_
 
 
 
-OAuthApp is an OAuth2 and OpenID Connect application in a Gitea instance,
+OAuthApp is an OAuth2 and OpenID Connect application in a Gitea or Hagane,
 with its credentials and the forge's endpoints written to a Secret.
 Deleting it deletes the application.
 
@@ -2233,12 +2233,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `instance` _[InstanceType](#instancetype)_ | instance is the Gitea the application is registered in. The<br />application belongs to the admin account the operator uses. |  | Required: \{\} <br /> |
+| `instance` _[InstanceType](#instancetype)_ | instance is the Gitea or Hagane the application is registered in. On<br />a Gitea the application belongs to the admin account the operator<br />uses; on a Hagane (kind: Hagane) it is one of the enterprise's own<br />OAuth apps, made by the operator's bot. |  | Required: \{\} <br /> |
 | `name` _string_ | name of the application in the forge, which the forge shows users<br />when it asks them to authorize it. Defaults to metadata.name. |  | MaxLength: 255 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `redirectURIs` _string array_ | redirectURIs are the URIs the forge may send users back to after they<br />sign in, such as https://argocd.example.com/auth/callback. |  | MaxItems: 32 <br />MinItems: 1 <br />items:MaxLength: 2048 <br />items:MinLength: 1 <br />Required: \{\} <br /> |
-| `confidential` _boolean_ | confidential makes the application a confidential client, which<br />authenticates with its client secret. Set it to false for a public<br />client, such as a CLI or a single-page app, which can't keep a secret<br />and uses PKCE instead. Defaults to true. | true | Optional: \{\} <br /> |
-| `skipSecondaryAuthorization` _boolean_ | skipSecondaryAuthorization signs users in without asking them to<br />authorize the application, for a tool the forge's users trust. Only<br />Gitea 1.23 and later have it; Forgejo and older Gitea ignore it. |  | Optional: \{\} <br /> |
-| `secretName` _string_ | secretName is the Secret the application's credentials are written<br />to. It holds clientID and clientSecret; issuer, discoveryURL,<br />authorizationURL, tokenURL and userinfoURL from the forge's OpenID<br />Connect discovery document; and ca.crt when the forge is served with<br />a private CA the operator knows. The Secret belongs to the OAuthApp.<br />Defaults to "<name>-oauth-client". Deleting it, or changing the<br />application, regenerates the client secret; the client ID stays the<br />same. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `confidential` _boolean_ | confidential makes the application a confidential client, which<br />authenticates with its client secret. Set it to false for a public<br />client, such as a CLI or a single-page app, which can't keep a secret<br />and uses PKCE instead. Defaults to true. Hagane can't change it on an<br />app it has made, so changing it on a Hagane deletes the app and<br />makes it again, with a new client ID. | true | Optional: \{\} <br /> |
+| `skipSecondaryAuthorization` _boolean_ | skipSecondaryAuthorization signs users in without asking them to<br />authorize the application, for a tool the forge's users trust. Only<br />Gitea 1.23 and later have it; Forgejo and older Gitea ignore it. On a<br />Hagane it makes the app trusted. |  | Optional: \{\} <br /> |
+| `secretName` _string_ | secretName is the Secret the application's credentials are written<br />to. It holds clientID and clientSecret; issuer, discoveryURL,<br />authorizationURL, tokenURL and userinfoURL from the forge's OpenID<br />Connect discovery document; and ca.crt when the forge is served with<br />a private CA the operator knows. A public client on a Hagane has no<br />clientSecret. The Secret belongs to the OAuthApp. Defaults to<br />"<name>-oauth-client". Deleting it regenerates the client secret, as<br />does changing the application on a Gitea; the client ID stays the<br />same. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 | `secretLabels` _object (keys:string, values:string)_ | secretLabels are labels put on the Secret, such as<br />app.kubernetes.io/part-of: argocd for Argo CD to read it. They are set<br />again whenever the Secret is written, including when it is created<br />again after being deleted, and removed once the spec drops them.<br />Other labels on the Secret are left alone. |  | MaxProperties: 32 <br />Optional: \{\} <br /> |
 
 
@@ -2256,11 +2256,11 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | observedGeneration is the metadata.generation the controller last<br />reconciled; the conditions describe that spec. It is behind<br />metadata.generation while a spec change hasn't been reconciled yet. |  | Optional: \{\} <br /> |
-| `applicationID` _integer_ | applicationID is the id of the application in the forge. |  | Optional: \{\} <br /> |
+| `applicationID` _integer_ | applicationID is the id of the application in a Gitea. A Hagane's<br />apps have none, so it is 0 there; clientID names the app. |  | Optional: \{\} <br /> |
 | `clientID` _string_ | clientID is the application's client ID. |  | MaxLength: 255 <br />Optional: \{\} <br /> |
 | `issuer` _string_ | issuer is the forge's OpenID Connect issuer URL. |  | MaxLength: 2048 <br />Optional: \{\} <br /> |
 | `secretName` _string_ | secretName is the Secret the credentials were written to. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the application's state. "Ready" is True once the<br />application exists in the forge, matches the spec and its credentials<br />are in the Secret, and False, with a reason, while it waits for its<br />Gitea instance or the last attempt failed. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | conditions report the application's state. "Ready" is True once the<br />application exists in the forge, matches the spec and its credentials<br />are in the Secret, and False, with a reason, while it waits for its<br />Gitea or Hagane instance or the last attempt failed. |  | Optional: \{\} <br /> |
 
 
 #### ObjectSpec

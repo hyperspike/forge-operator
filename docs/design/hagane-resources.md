@@ -76,7 +76,7 @@ that is an owner of `spec.enterprise`**, `forge-operator`.
 | **MigrateRepo** | Yes, into an Org | Hagane's org imports from GitHub, GitLab or Gitea/Forgejo when `service` names one and `authToken` is set: an import connection named for the MigrateRepo, `createImport` for the one repository, `startImport` and `finishImport` as its state moves, then the connection is deleted. Without a token, or for plain Git: a pull mirror, which a one-time migration deletes once its first sync is `ok`, and `mirror: true` keeps. A failed import is `MigrationFailed` and isn't retried. Deleting the MigrateRepo cancels an import and deletes the repository. Into a User: `NotSupported`. |
 | **Runner** | No | `HaganeRunnerScaleSet` is Hagane's. A Runner on a Hagane is `NotSupported`, naming it. Its `agent` sandbox moved to the scale set: `spec.agent` (a RuntimeClass, `maxDurationMinutes`, egress to the Hagane, cluster DNS, the model gateway, `cidrs` and, on Cilium, `fqdns`), with `dockerInDocker: false`. The pod's deadline counts its idle wait, so an agent scale set recycles idle pods past `idleTimeout` even when `minRunners` needs them. |
 | **Auth** | No | Login sources are the Hagane's `spec.identityProviders`, and a group sync is a team's `idpGroup`. `NotSupported`, naming them. |
-| **OAuthApp** | No | Hagane has no OAuth apps for other services. `NotSupported`. |
+| **OAuthApp** | Yes, the enterprise's | `createEnterpriseOAuthApp` as the operator's bot: `name` (or metadata.name), `redirectURIs`, `confidential`, and `skipSecondaryAuthorization` → `trusted`. Keyed on the client ID Hagane generates (`status.clientID`; `status.applicationID` stays 0). Drift in name, redirect URIs or trust → `updateEnterpriseOAuthApp`, which keeps the secret; a Secret without it → `regenerateEnterpriseOAuthAppSecret`. `confidential` is fixed once made, so a change deletes the app and makes it again, with a new client ID. With no client ID recorded, one of the enterprise's own apps of its name is adopted, with a new secret. The Secret has Gitea's keys, without `clientSecret` for a public app; the issuer is Hagane's external URL. See [OAuth2 applications](../resources/oauthapps.md#on-a-hagane). |
 | **Backup** | No | Hagane's backups are its own (`hagane backup`, base backups and drills). A `Backup` has no conditions, so one of a Hagane goes to phase `Failed` with a `NotSupported:` message, until a design maps them. |
 | **ForgeAgent** | No | Hagane has agents of its own (agent tasks, WAG), which people create in Hagane. `NotSupported`. Hagane lets only users create agents, since an agent holds a role only as far as its human does, and the operator is a bot. |
 
@@ -213,11 +213,12 @@ policy says to keep it. The enterprise and its owners are never deleted.
 | Phase | Repo | What |
 | --- | --- | --- |
 | **R1** | Hagane | `hagane operator-token`, migration 00730 (an enterprise bot may create orgs), and the `client` module. Built on branch `operator-token`. |
-| **R2** | forge-operator | `instance.kind`; the default enterprise; the token Job and rotation; `NotSupported` for Runner, Auth, OAuthApp, Backup and ForgeAgent. Built. |
+| **R2** | forge-operator | `instance.kind`; the default enterprise; the token Job and rotation; `NotSupported` for Runner, Auth, OAuthApp (until OA1), Backup and ForgeAgent. Built. |
 | **R3** | forge-operator | Org, with teams and webhooks. Built. |
 | **R4** | forge-operator | Repo. Built. |
 | **R5** | forge-operator, Hagane | Users: bots and their tokens, people through SCIM (Hagane 00731, holder tokens, `scim-token --holder --out`); MigrateRepo; teams' `idpGroup`; the agent sandbox on `HaganeRunnerScaleSet`. Built. |
 | **LA4** | forge-operator | People as local accounts on a Hagane with no identity provider: invitations, the `<user>-invite` Secret, `status.localAccount`, invited again when expired or withdrawn unused; the account's state from `getLocalAccount`; on delete, the invitation revoked or the account disabled. Built against Hagane main b6337f65 (LA1–LA5 and the service-account exemption). |
+| **OA1** | forge-operator, Hagane | OAuthApps as the enterprise's OAuth apps (Hagane's `/enterprises/{enterprise}/oauth-apps`), with the Hagane watched. Built against Hagane branch `feat/oauth-apps`. |
 
 ## Decided (Dan, 2026-12-29)
 

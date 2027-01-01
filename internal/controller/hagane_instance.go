@@ -76,6 +76,8 @@ type haganeConn struct {
 	hagane     *hyperv1.Hagane
 	enterprise string
 	api        *hapi.ClientWithResponses
+	// base is where the operator reaches the API, .../api/v1.
+	base string
 }
 
 // haganeFor connects to the Hagane inst names. With no error and no
@@ -102,13 +104,14 @@ func haganeConnFor(ctx context.Context, c client.Client, h *hyperv1.Hagane) (*ha
 	if sp := h.Status.Spiffe; sp != nil && sp.Credential == hyperv1.HaganeCredentialSPIFFE {
 		// The operator's JWT-SVID, once its bot is bound to it (§3).
 		id, aud := sp.OperatorID, sp.Audience
-		api, err := newHaganeAPI(haganeAPIBase(h, &corev1.Secret{}), func(ctx context.Context) (string, error) {
+		base := haganeAPIBase(h, &corev1.Secret{})
+		api, err := newHaganeAPI(base, func(ctx context.Context) (string, error) {
 			return operatorSVIDs.JWT(ctx, id, aud)
 		})
 		if err != nil {
 			return nil, "", "", err
 		}
-		return &haganeConn{hagane: h, enterprise: h.Status.Enterprise, api: api}, "", "", nil
+		return &haganeConn{hagane: h, enterprise: h.Status.Enterprise, api: api, base: base}, "", "", nil
 	}
 	sec := &corev1.Secret{}
 	err := c.Get(ctx, client.ObjectKey{Name: haganeOperatorToken(h), Namespace: h.Namespace}, sec)
@@ -119,11 +122,12 @@ func haganeConnFor(ctx context.Context, c client.Client, h *hyperv1.Hagane) (*ha
 		return nil, "", "", err
 	}
 	token := strings.TrimSpace(string(sec.Data[fieldToken]))
-	api, err := newHaganeAPI(haganeAPIBase(h, sec), func(context.Context) (string, error) { return token, nil })
+	base := haganeAPIBase(h, sec)
+	api, err := newHaganeAPI(base, func(context.Context) (string, error) { return token, nil })
 	if err != nil {
 		return nil, "", "", err
 	}
-	return &haganeConn{hagane: h, enterprise: string(sec.Data[fieldEnterprise]), api: api}, "", "", nil
+	return &haganeConn{hagane: h, enterprise: string(sec.Data[fieldEnterprise]), api: api, base: base}, "", "", nil
 }
 
 // newHaganeAPI is Hagane's generated client at base, authenticating with

@@ -86,7 +86,7 @@ spec:
 
 ## Non-goals
 
-- Users, Orgs, Repos, Runners and OAuthApps on Hagane. Those controllers use Gitea's SDK. Hagane support needs an interface over a generated Hagane client, in a later design.
+- Users, Orgs, Repos, Runners and OAuthApps on Hagane. Those controllers use Gitea's SDK. Hagane support needs an interface over a generated Hagane client, in a later design: since built in [hagane-resources.md](hagane-resources.md), with Runners replaced by `HaganeRunnerScaleSet`.
 - Zalando Postgres, and external databases.
 - Hagane's backups and restore, which are Hagane's own (base-backup catalogs, `restore reconcile`). The upgrade check refuses an upgrade with no recent restorable cut, which is the guard `Forge`'s pre-upgrade backup is.
 - Codeboard as its own deployment. `serve` runs the graph workers in-process.
