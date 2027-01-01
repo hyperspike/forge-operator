@@ -134,6 +134,39 @@ Until it does, `Ready` is False with `PipelineNamespaceNotAllowed`, and the
 operator looks again every minute. Removing the agents' namespace from
 the annotation removes their Role and RoleBinding there.
 
+An agent that registers with a `Woodpecker` in another namespace gets a
+copy of the server's shared agent secret in its own, so the `Woodpecker`
+has to admit the agent's namespace in `allowedAgents`: `Same` (the
+default, its own namespace only), `All`, or `Selector` with a
+`namespaceSelector` over namespace labels:
+
+```yaml
+apiVersion: hyperspike.io/v1
+kind: Woodpecker
+metadata:
+  name: ci
+  namespace: ci-system
+spec:
+  # ...
+  allowedAgents:
+    from: Selector
+    namespaceSelector:
+      matchLabels:
+        ci.example.com/agents: "true"
+```
+
+Until it does, the agent's `Ready` is False with `WoodpeckerNotAllowed`
+and the operator looks again every minute. An agent that is no longer
+admitted is stopped: its StatefulSet, its copy of the secret and its
+pipeline Role and RoleBinding are deleted. The agents that ran still know
+the secret, so rotate it on the server to lock them out.
+
+The operator only changes or deletes a ServiceAccount, Secret, StatefulSet,
+Role or RoleBinding of an agent's names that the agent controls (in a
+pipeline namespace of its own, one with its `hyperspike.io/woodpecker-agent`
+label). If one of those names is taken by something else, `Ready` is False
+with the object named; rename the agent or remove the object.
+
 `labels` are offered to workflows, which pick agents with their `labels`
 section:
 

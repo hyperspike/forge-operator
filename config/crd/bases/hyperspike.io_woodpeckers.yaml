@@ -67,6 +67,77 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: set
+              allowedAgents:
+                description: |-
+                  allowedAgents says which namespaces' WoodpeckerAgents may register
+                  with the server through its shared agent secret, which the operator
+                  copies into each agent's namespace. Defaults to the Woodpecker's own
+                  namespace. An agent in a namespace that isn't allowed is stopped and
+                  its copy of the secret deleted.
+                properties:
+                  from:
+                    default: Same
+                    description: |-
+                      from is Same (the Woodpecker's namespace), All or Selector. Defaults
+                      to Same.
+                    enum:
+                    - Same
+                    - All
+                    - Selector
+                    type: string
+                  namespaceSelector:
+                    description: |-
+                      namespaceSelector selects the namespaces whose agents may register,
+                      when from is Selector. The operator reads the namespaces' labels
+                      again every minute.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: namespaceSelector is set exactly when from is Selector
+                  rule: (has(self.from) && self.from == 'Selector') == has(self.namespaceSelector)
               gateway:
                 description: |-
                   gateway exposes the server's web UI and API at url's host through an
