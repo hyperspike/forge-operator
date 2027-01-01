@@ -4,8 +4,8 @@ go 1.27.0
 
 require (
 	github.com/bmatcuk/doublestar/v4 v4.10.9
-	github.com/corazawaf/coraza-coreruleset/crs/tests/v4 v4.31.0
-	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0
+	github.com/corazawaf/coraza-coreruleset/crs/tests/v4 v4.32.0
+	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.32.0
 	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/coreruleset/albedo v0.3.0
 	github.com/coreruleset/go-ftw/v2 v2.8.0
