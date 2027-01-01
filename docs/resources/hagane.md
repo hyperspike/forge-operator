@@ -79,12 +79,13 @@ spec:
 
 ## One pod
 
-A new `Hagane` whose spec sets no counts (`replicas`, `gitdb.replicas` and
-`gitdb.routers` unset or 1, no `search`, no `registry`) is one pod:
+A new `Hagane` whose spec sets no counts (`replicas`, `gitdb.replicas`,
+`gitdb.routers` and `registry.replicas` unset or 1, no `search`) is one pod:
 `status.topology: Pod`. The StatefulSet `<name>` runs one pod, `<name>-0`,
 with four containers: `hagane serve`, and gitdb's node (`<name>-pod-0`,
 its repos on the pod's volume `data-<name>-0`, from `gitdb.storage`), router
-and reconciler, in gitdb's single-node profile. There is no gitdb-operator,
+and reconciler, in gitdb's single-node profile. With `spec.registry`, a
+fifth runs distribution (see [Registry](#registry)). There is no gitdb-operator,
 `NodeSet` or Deployment; the operator makes the node's login itself (the
 Job `<name>-gitdb-node-login`). Until Hagane has its gitdb account the pod
 runs gitdb alone, for the bootstrap, and then restarts with Hagane.
@@ -298,6 +299,15 @@ spec:
 ```
 
 `RegistryReady` says whether the door and distribution are available.
+
+On [one pod](#one-pod) there is no door and no distribution Deployment:
+`hagane serve` answers `/v2/` and `/api/registry/token` itself, as it
+always can, and distribution is a container of `<name>-0`, which serve
+reaches on `127.0.0.1:5000`. Its volume is still the claim
+`<name>-distribution`. The pod's template gets serve and distribution
+together, once the keys are printed, so a new install starts Hagane
+once. A change to the keys restarts the pod, as every change to it does.
+`registry.replicas` above 1 makes a new install a cell.
 
 ## The code graph
 

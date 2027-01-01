@@ -37,6 +37,8 @@ import (
 // One pod (docs/design/hagane-single-pod.md): a StatefulSet <name> of one
 // replica running hagane serve beside gitdb's node, router and reconciler,
 // with the node's disk from its claim template, and no gitdb-operator.
+// With spec.registry, distribution is a container of the pod too, and
+// serve is the registry's door.
 
 const (
 	topologyPod  = "Pod"
@@ -67,9 +69,11 @@ const (
 func haganePod(h *hyperv1.Hagane) bool { return h.Status.Topology == topologyPod }
 
 // haganeWantsCell is whether the spec asks for more than one pod holds.
+// One pod holds the registry: serve is its door, and distribution runs
+// beside it, so only more than one door needs a cell.
 func haganeWantsCell(h *hyperv1.Hagane) bool {
 	return haganeReplicas(h) > 1 || h.Spec.Gitdb.Replicas > 1 || h.Spec.Gitdb.Routers > 1 ||
-		h.Spec.Search != nil || h.Spec.Registry != nil
+		h.Spec.Search != nil || haganeRegistryReplicas(h) > 1
 }
 
 // decideTopology sets status.topology once: Pod for a new install whose
@@ -86,8 +90,8 @@ func (r *HaganeReconciler) decideTopology(h *hyperv1.Hagane) {
 	}
 	if haganePod(h) && haganeWantsCell(h) {
 		r.mark(h, conditionGrowing, metav1.ConditionFalse, "NotSupported",
-			"the spec asks for more than one pod holds (replicas, gitdb.replicas or gitdb.routers above 1, "+
-				"search or the registry), but growing one pod into a cell isn't built yet: it stays one pod")
+			"the spec asks for more than one pod holds (replicas, gitdb.replicas, gitdb.routers or "+
+				"registry.replicas above 1, or search), but growing one pod into a cell isn't built yet: it stays one pod")
 		return
 	}
 	markCondition(h, &h.Status.Conditions, conditionGrowing, metav1.ConditionFalse, "NotAsked", "the install is "+h.Status.Topology)
@@ -282,6 +286,15 @@ func haganePodTemplate(h *hyperv1.Hagane, withHagane bool, hash, gitdbVersion st
 	return t
 }
 
+// withPodDistribution adds distribution to the pod's template, with the
+// hash of its config and JWKS, which rolls the pod when they change.
+func withPodDistribution(t *corev1.PodTemplateSpec, h *hyperv1.Hagane, hash string) {
+	c, vols := podDistributionContainer(h, hash)
+	t.Spec.Containers = append(t.Spec.Containers, c)
+	t.Spec.Volumes = append(t.Spec.Volumes, vols...)
+	t.Annotations[podDistributionHash] = hash
+}
+
 // podHasHagane is whether the StatefulSet's pod runs hagane serve.
 func podHasHagane(sts *appsv1.StatefulSet) bool {
 	for _, c := range sts.Spec.Template.Spec.Containers {
@@ -433,12 +446,25 @@ func (r *HaganeReconciler) reconcileGitdbPod(ctx context.Context, h *hyperv1.Hag
 }
 
 // upsertHaganeInPod is Hagane's part of the pod: the pod with hagane serve
-// in it, at the image Hagane is migrated for. It returns whether it is
-// ready with that template.
+// in it, at the image Hagane is migrated for, and distribution with the
+// registry. It returns whether it is ready with that template.
 func (r *HaganeReconciler) upsertHaganeInPod(ctx context.Context, h *hyperv1.Hagane, hash string,
 	signer *gitdbSigner) (bool, error) {
+	// distribution reads the JWKS only at start, so serve and distribution
+	// join the pod together once there is one: one restart, not two. A
+	// finished registry-jwks Job wakes the reconcile.
+	distHash, _, err := r.podRegistry(ctx, h)
+	if err != nil {
+		return false, err
+	}
 	sts, err := r.upsertHaganePodSet(ctx, h, func(*appsv1.StatefulSet) *corev1.PodTemplateSpec {
+		if haganeRegistryOn(h) && distHash == "" {
+			return nil
+		}
 		t := haganePodTemplate(h, true, hash, podGitdbVersion(h), signer)
+		if distHash != "" {
+			withPodDistribution(&t, h, distHash)
+		}
 		return &t
 	})
 	if err != nil {

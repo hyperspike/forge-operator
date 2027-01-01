@@ -610,8 +610,8 @@ func (r *HaganeReconciler) rolled(ctx context.Context, h *hyperv1.Hagane, u *hyp
 			return false, nil
 		}
 	}
-	// The registry's door last.
-	if haganeRegistryOn(h) {
+	// The registry's door last; in one pod, serve is the door.
+	if haganeRegistryDoorOn(h) {
 		door := &appsv1.Deployment{}
 		if err := r.Get(ctx, client.ObjectKey{Name: haganeRegistry(h), Namespace: h.Namespace}, door); err != nil {
 			return false, client.IgnoreNotFound(err)

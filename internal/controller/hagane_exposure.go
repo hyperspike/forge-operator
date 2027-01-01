@@ -77,11 +77,12 @@ const (
 	registryTokenPath = "/api/registry/token"
 )
 
-// haganeRegistryIngressPaths send the registry's paths to the door.
+// haganeRegistryIngressPaths send the registry's paths to the door: its
+// own in a cell, serve in one pod.
 func haganeRegistryIngressPaths(h *hyperv1.Hagane) []netv1.HTTPIngressPath {
 	prefix, exact := netv1.PathTypePrefix, netv1.PathTypeExact
 	door := netv1.IngressBackend{Service: &netv1.IngressServiceBackend{
-		Name: haganeRegistry(h), Port: netv1.ServiceBackendPort{Name: httpPortName}}}
+		Name: haganeRegistryBackend(h), Port: netv1.ServiceBackendPort{Name: httpPortName}}}
 	return []netv1.HTTPIngressPath{
 		{Path: registryPath, PathType: &prefix, Backend: door},
 		{Path: registryTokenPath, PathType: &exact, Backend: door},
@@ -161,7 +162,7 @@ func haganeHTTPRouteSpec(h *hyperv1.Hagane) gwv1.HTTPRouteSpec {
 				{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &v2}},
 				{Path: &gwv1.HTTPPathMatch{Type: &exact, Value: &token}},
 			},
-			BackendRefs: backend(haganeRegistry(h)),
+			BackendRefs: backend(haganeRegistryBackend(h)),
 		})
 		if rh := haganeRegistryHost(h); rh != "" && hostnames != nil {
 			hostnames = append(hostnames, gwv1.Hostname(rh))
