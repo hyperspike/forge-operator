@@ -80,6 +80,8 @@ A `Gitea` carries its `Forge`'s conditions, and one of its own:
 | `Synced` (True) | Exists in the forge and matches the spec. |
 | `GiteaNotFound` | No `Forge` with the name in `spec.instance`. Created when it appears. |
 | `GiteaNotReady` | The instance isn't `Ready` yet. |
+| `HaganeNotFound` | `spec.instance` has `kind: Hagane` and no `Hagane` has its name. |
+| `HaganeNotReady` | The Hagane hasn't given the operator its credential yet. |
 | `OwnerNotFound`, `OwnerNotReady` | `Repo`, `MigrateRepo`: the `User` or `Org` doesn't exist or isn't ready. |
 | `OrgNotFound` | `Runner`: the `Org` doesn't exist. |
 | `SyncFailed` | The last attempt failed; the message has the forge's error. Retried with backoff. |
