@@ -304,8 +304,8 @@ github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 h1:vzlTzzi4tHLa/JQdIE5LeXw6SEX
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0/go.mod h1:FHXQZnW5pA0txiMr3jApv9uNJzZ+7mYZd+u+PPenCFU=
 github.com/hashicorp/go-version v1.9.0 h1:CeOIz6k+LoN3qX9Z0tyQrPtiB1DFYRPfCIBtaXPSCnA=
 github.com/hashicorp/go-version v1.9.0/go.mod h1:fltr4n8CU8Ke44wwGCBoEymUuxUHl09ZGVZPK5anwXA=
-github.com/hyperspike/hagane/client v0.0.0-20270101055705-ea92934c5afb h1:I9I+TMdWGpl3VD0xyEDX8CfNGGPHmg9nJdhaORK34yw=
-github.com/hyperspike/hagane/client v0.0.0-20270101055705-ea92934c5afb/go.mod h1:g2glTd1o7TAdO/27q9grgCd0TqsbkQSHseQGW7GUeC8=
+github.com/hyperspike/hagane/client v0.2.0 h1:9jKDkAO3BoMtJKayH15ni6bwU43z+HwbCqWaGkMH/yE=
+github.com/hyperspike/hagane/client v0.2.0/go.mod h1:g2glTd1o7TAdO/27q9grgCd0TqsbkQSHseQGW7GUeC8=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/jcchavezs/mergefs v0.1.1 h1:D45R17m6dHnSVZefnhynoeZvcK2Uw0oTrRfoUOQ0S5Y=

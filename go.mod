@@ -25,7 +25,7 @@ require (
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/cloudnative-pg/cloudnative-pg v1.31.0
 	github.com/google/uuid v1.6.0
-	github.com/hyperspike/hagane/client v0.0.0-20270101055705-ea92934c5afb
+	github.com/hyperspike/hagane/client v0.2.0
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.5
