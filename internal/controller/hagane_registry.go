@@ -38,12 +38,15 @@ import (
 	hyperv1 "hyperspike.io/forge-operator/api/v1"
 )
 
-// The OCI registry (Hagane's docs/guides/registry.md): Hagane's door,
-// hagane registry, in front of a CNCF distribution that only Hagane
-// reaches. distribution trusts the tokens the door signs through a JWKS
-// file it reads only at start, which a hagane registry-jwks Job writes to
-// its termination message;
-// the operator keeps it in a Secret and rolls distribution when it changes.
+// The OCI registry (Hagane's docs/guides/registry.md): Hagane's door in
+// front of a CNCF distribution that only Hagane reaches. In a cell the door
+// is hagane registry, a Deployment of its own, and distribution another;
+// in one pod serve is the door, as it always answers /v2/ too, and
+// distribution is a container beside it, reached on localhost.
+// distribution trusts the tokens the door signs through a JWKS file it
+// reads only at start, which a hagane registry-jwks Job writes to its
+// termination message; the operator keeps it in a Secret and rolls
+// distribution (in one pod, the pod) when it changes.
 
 const (
 	conditionRegistryReady = "RegistryReady"
@@ -75,7 +78,28 @@ const (
 func haganeRegistry(h *hyperv1.Hagane) string     { return h.Name + "-registry" }
 func haganeDistribution(h *hyperv1.Hagane) string { return h.Name + "-distribution" }
 func haganeRegistryJWKS(h *hyperv1.Hagane) string { return h.Name + "-registry-jwks" }
-func haganeRegistryOn(h *hyperv1.Hagane) bool     { return h.Spec.Registry != nil && !haganePod(h) }
+func haganeRegistryOn(h *hyperv1.Hagane) bool     { return h.Spec.Registry != nil }
+
+// haganeRegistryDoorOn is whether the registry has a door of its own, the
+// Deployment hagane registry: in a cell. In one pod, serve is the door.
+func haganeRegistryDoorOn(h *hyperv1.Hagane) bool { return haganeRegistryOn(h) && !haganePod(h) }
+
+// haganeRegistryBackend is the Service the registry's paths go to.
+func haganeRegistryBackend(h *hyperv1.Hagane) string {
+	if haganeRegistryDoorOn(h) {
+		return haganeRegistry(h)
+	}
+	return h.Name
+}
+
+// podDistributionHash is the pod annotation that rolls the pod when
+// distribution's config or the JWKS it trusts changes: distribution reads
+// them only at start.
+const podDistributionHash = "hagane.hyperspike.io/distribution-hash"
+
+// podDistributionPortName is distribution's port in the pod: serve's is
+// already http.
+const podDistributionPortName = "distribution"
 
 func haganeRegistryReplicas(h *hyperv1.Hagane) int32 {
 	if r := h.Spec.Registry; r != nil && r.Replicas != nil {
@@ -175,8 +199,12 @@ func haganeRegistryEnv(h *hyperv1.Hagane) []corev1.EnvVar {
 	if !haganeRegistryOn(h) {
 		return nil
 	}
-	env := []corev1.EnvVar{{Name: "HAGANE_REGISTRY_STORAGE_URL",
-		Value: fmt.Sprintf("http://%s.%s.svc:%d", haganeDistribution(h), h.Namespace, distributionPort)}}
+	storage := fmt.Sprintf("http://%s.%s.svc:%d", haganeDistribution(h), h.Namespace, distributionPort)
+	if haganePod(h) {
+		// Beside serve, in the pod.
+		storage = fmt.Sprintf("http://127.0.0.1:%d", distributionPort)
+	}
+	env := []corev1.EnvVar{{Name: "HAGANE_REGISTRY_STORAGE_URL", Value: storage}}
 	if host := h.Spec.Registry.Host; host != "" {
 		env = append(env, corev1.EnvVar{Name: "HAGANE_REGISTRY_URL", Value: "https://" + host})
 	}
@@ -311,6 +339,63 @@ func distributionPod(h *hyperv1.Hagane, jwksHash string) corev1.PodTemplateSpec 
 	}
 }
 
+// podDistributionContainer is distribution as a container of the pod:
+// distributionPod's, with its volumes prefixed (a pod's volume names are
+// its own, across containers), its port named apart from serve's, its
+// probes by number, and Hagane's user, as in a cell. The pod's fsGroup
+// makes its volume writable.
+func podDistributionContainer(h *hyperv1.Hagane, hash string) (corev1.Container, []corev1.Volume) {
+	pod := distributionPod(h, hash)
+	c := pod.Spec.Containers[0]
+	vols := make([]corev1.Volume, 0, len(pod.Spec.Volumes))
+	for _, v := range pod.Spec.Volumes {
+		v.Name = "registry-" + v.Name
+		vols = append(vols, v)
+	}
+	for i := range c.VolumeMounts {
+		c.VolumeMounts[i].Name = "registry-" + c.VolumeMounts[i].Name
+	}
+	c.Ports = []corev1.ContainerPort{{Name: podDistributionPortName, ContainerPort: distributionPort}}
+	for _, p := range []*corev1.Probe{c.ReadinessProbe, c.LivenessProbe} {
+		p.HTTPGet.Port = intstr.FromInt32(distributionPort)
+	}
+	c.SecurityContext.RunAsUser = new(int64(haganeUID))
+	c.SecurityContext.RunAsGroup = new(int64(haganeUID))
+	return c, vols
+}
+
+// podHasDistribution is whether the StatefulSet's pod runs distribution.
+func podHasDistribution(sts *appsv1.StatefulSet) bool {
+	for _, c := range sts.Spec.Template.Spec.Containers {
+		if c.Name == distributionComponent {
+			return true
+		}
+	}
+	return false
+}
+
+// podRegistry readies the registry's part of the pod before serve's
+// template is written: distribution's config and volume, and the JWKS it
+// trusts. It returns the hash that rolls the pod when they change, or ""
+// while registry-jwks hasn't printed the keys yet, and when to look again.
+func (r *HaganeReconciler) podRegistry(ctx context.Context, h *hyperv1.Hagane) (string, time.Duration, error) {
+	if !haganeRegistryOn(h) {
+		return "", 0, nil
+	}
+	if err := r.upsertDistributionInputs(ctx, h); err != nil {
+		return "", 0, err
+	}
+	jwks, wake, err := r.reconcileRegistryJWKS(ctx, h)
+	if err != nil || !jwks {
+		if err == nil {
+			r.wait(h, conditionRegistryReady, reasonProgressing, "waiting for registry-jwks to print the keys distribution trusts")
+		}
+		return "", wake, err
+	}
+	hash, err := r.secretsHash(ctx, h, haganeRegistryJWKS(h), haganeDistribution(h))
+	return hash, wake, err
+}
+
 // jwksDue says whether the JWKS Secret needs printing again.
 func jwksDue(h *hyperv1.Hagane, s *corev1.Secret, now time.Time) (bool, time.Duration) {
 	if len(s.Data[jwksKey]) == 0 || s.Annotations[jwksPrintedImage] != haganeImage(h) {
@@ -406,6 +491,13 @@ func (r *HaganeReconciler) upsertHaganeRegistry(ctx context.Context, h *hyperv1.
 		// are people's images.
 		return false, 0, r.deleteHaganeOwned(ctx, h, door, doorSvc, dist, distSvc)
 	}
+	if haganePod(h) {
+		// serve is the door, and distribution is in the pod.
+		if err := r.deleteHaganeOwned(ctx, h, door, doorSvc, dist, distSvc); err != nil {
+			return false, 0, err
+		}
+		return r.podRegistryReady(ctx, h)
+	}
 	jwks, wake, err := r.reconcileRegistryJWKS(ctx, h)
 	if err != nil {
 		return false, 0, err
@@ -433,40 +525,8 @@ func (r *HaganeReconciler) upsertHaganeRegistry(ctx context.Context, h *hyperv1.
 			return false, 0, err
 		}
 	}
-	if _, err := r.keepSecret(ctx, h, haganeDistribution(h), distributionComponent, func(data map[string][]byte) error {
-		secret := string(data["http-secret"])
-		if secret == "" {
-			var err error
-			if secret, err = randString(32); err != nil {
-				return err
-			}
-			data["http-secret"] = []byte(secret)
-		}
-		cfg, err := distributionConfig(h, secret)
-		data[distributionConfigKey] = cfg
-		return err
-	}); err != nil {
+	if err := r.upsertDistributionInputs(ctx, h); err != nil {
 		return false, 0, err
-	}
-	if h.Spec.Registry.Bucket == nil {
-		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: haganeDistribution(h), Namespace: h.Namespace}}
-		if err := r.upsert(ctx, h, pvc, distributionComponent, func() error {
-			if !pvc.CreationTimestamp.IsZero() {
-				return nil
-			}
-			size, class := haganeSize(nil), ""
-			if s := h.Spec.Registry.Storage; s != nil {
-				size, class = haganeSize(s.Size), s.StorageClassName
-			}
-			pvc.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
-			pvc.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: size}
-			if class != "" {
-				pvc.Spec.StorageClassName = new(class)
-			}
-			return nil
-		}); err != nil {
-			return false, 0, err
-		}
 	}
 	if !jwks {
 		r.wait(h, conditionRegistryReady, reasonProgressing, "waiting for registry-jwks to print the keys distribution trusts")
@@ -502,5 +562,80 @@ func (r *HaganeReconciler) upsertHaganeRegistry(ctx context.Context, h *hyperv1.
 	}
 	r.mark(h, conditionRegistryReady, metav1.ConditionTrue, "Available", "the registry is at "+where+
 		" ("+strconv.Itoa(int(door.Status.AvailableReplicas))+" doors)")
+	return true, wake, nil
+}
+
+// upsertDistributionInputs keeps distribution's config, with the secret
+// its replicas share, and, without a bucket, its volume.
+func (r *HaganeReconciler) upsertDistributionInputs(ctx context.Context, h *hyperv1.Hagane) error {
+	if _, err := r.keepSecret(ctx, h, haganeDistribution(h), distributionComponent, func(data map[string][]byte) error {
+		secret := string(data["http-secret"])
+		if secret == "" {
+			var err error
+			if secret, err = randString(32); err != nil {
+				return err
+			}
+			data["http-secret"] = []byte(secret)
+		}
+		cfg, err := distributionConfig(h, secret)
+		data[distributionConfigKey] = cfg
+		return err
+	}); err != nil {
+		return err
+	}
+	if h.Spec.Registry.Bucket == nil {
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: haganeDistribution(h), Namespace: h.Namespace}}
+		if err := r.upsert(ctx, h, pvc, distributionComponent, func() error {
+			if !pvc.CreationTimestamp.IsZero() {
+				return nil
+			}
+			size, class := haganeSize(nil), ""
+			if s := h.Spec.Registry.Storage; s != nil {
+				size, class = haganeSize(s.Size), s.StorageClassName
+			}
+			pvc.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+			pvc.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: size}
+			if class != "" {
+				pvc.Spec.StorageClassName = new(class)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// podRegistryReady marks the registry in the pod: ready once the pod runs
+// distribution, which podRegistry let its template have. It says when to
+// print the JWKS again.
+func (r *HaganeReconciler) podRegistryReady(ctx context.Context, h *hyperv1.Hagane) (bool, time.Duration, error) {
+	sts := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, client.ObjectKey{Name: h.Name, Namespace: h.Namespace}, sts); err != nil {
+		return false, 0, client.IgnoreNotFound(err)
+	}
+	var wake time.Duration
+	waiting := "waiting for registry-jwks to print the keys distribution trusts"
+	s := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Name: haganeRegistryJWKS(h), Namespace: h.Namespace}, s); err == nil {
+		if len(s.Data[jwksKey]) > 0 {
+			waiting = "waiting for distribution in the pod " + h.Name + "-0"
+		}
+		if due, left := jwksDue(h, s, time.Now()); !due {
+			wake = left
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return false, 0, err
+	}
+	if !podHasDistribution(sts) || !podRolledOut(sts) {
+		r.wait(h, conditionRegistryReady, reasonProgressing, waiting)
+		return false, wake, nil
+	}
+	where := haganeURL(h)
+	if host := h.Spec.Registry.Host; host != "" {
+		where = "https://" + host
+	}
+	r.mark(h, conditionRegistryReady, metav1.ConditionTrue, "Available", "the registry is at "+where+
+		" (served by "+h.Name+"-0)")
 	return true, wake, nil
 }

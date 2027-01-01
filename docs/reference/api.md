@@ -1508,7 +1508,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `host` _string_ | host is the registry's own host, if it has one: clients then find<br />/v2/ only there. Unset, the registry is at Hagane's host. It is<br />added to the Ingress or HTTPRoute, whose certificate must cover it. |  | MaxLength: 253 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
-| `replicas` _integer_ | replicas of the door (hagane registry) and, with a bucket, of<br />distribution; on a volume, distribution runs one. Defaults to 1. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `replicas` _integer_ | replicas of the door (hagane registry) and, with a bucket, of<br />distribution; on a volume, distribution runs one. Defaults to 1.<br />Above 1, a new install is a cell: one pod has serve as its door. |  | Maximum: 64 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `bucket` _[HaganeRegistryBucketSpec](#haganeregistrybucketspec)_ | bucket keeps the bytes in spec.blobs' bucket, under prefix<br />(default registry), rather than on a volume. Needs spec.blobs. |  | Optional: \{\} <br /> |
 | `storage` _[HaganeStorageSpec](#haganestoragespec)_ | storage is distribution's volume, when the bytes aren't in a<br />bucket. Defaults to 10Gi. |  | Optional: \{\} <br /> |
 | `image` _string_ | image is distribution's image, 3.1.5 or later. Defaults to the<br />release this operator is tested with. |  | MaxLength: 512 <br />Optional: \{\} <br /> |
@@ -1734,7 +1734,7 @@ _Appears in:_
 | `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | affinity of Hagane's pods. |  | Optional: \{\} <br /> |
 | `podAnnotations` _object (keys:string, values:string)_ | podAnnotations are added to Hagane's pods. |  | Optional: \{\} <br /> |
 | `search` _[HaganeSearchSpec](#haganesearchspec)_ | search runs Hagane's distributed issue index: the API runs as a<br />StatefulSet of search nodes, each holding some of the index's shards<br />on a volume of its own, in place of the Deployment, and replicas is<br />not used. Unset, Postgres answers issue searches. |  | Optional: \{\} <br /> |
-| `registry` _[HaganeRegistrySpec](#haganeregistryspec)_ | registry serves an OCI registry, container images and Helm charts,<br />at the repos' addresses, through Hagane's registry door in front of<br />a private CNCF distribution that keeps the bytes. Unset, there is<br />none. |  | Optional: \{\} <br /> |
+| `registry` _[HaganeRegistrySpec](#haganeregistryspec)_ | registry serves an OCI registry, container images and Helm charts,<br />at the repos' addresses, through Hagane's registry door in front of<br />a private CNCF distribution that keeps the bytes. On one pod, serve<br />is the door and distribution runs in the pod. Unset, there is none. |  | Optional: \{\} <br /> |
 | `upgrade` _[HaganeUpgradeSpec](#haganeupgradespec)_ | upgrade says how a change of version or image is carried out. Each<br />upgrade first runs the new image's `hagane upgrade check`, which says<br />whether it can go online, needs a maintenance window, or is blocked;<br />a blocked one keeps the running release. |  | Optional: \{\} <br /> |
 
 

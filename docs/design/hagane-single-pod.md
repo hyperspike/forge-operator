@@ -31,7 +31,7 @@ spec:
 
 The pod `hagane-0` runs four containers: `hagane serve`, gitdb's router, its reconciler and one gitdb node. The node's repos live on the pod's volume. There is no Valkey and no gitdb-operator. Migrations and gitdb's bootstrap are still Jobs, which run and finish.
 
-Raising any count (`replicas`, `gitdb.replicas`, `gitdb.routers`) or turning on `search` or `registry` grows it into today's shape: a Deployment of `serve`, a `NodeSet` with its gitdb-operator, router and reconciler Deployments. The pod's node drains into the `NodeSet`'s nodes and the pod goes, with no downtime and no repo copied by hand. Growing is one way.
+Raising any count (`replicas`, `gitdb.replicas`, `gitdb.routers`, `registry.replicas`) or turning on `search` grows it into today's shape: a Deployment of `serve`, a `NodeSet` with its gitdb-operator, router and reconciler Deployments. The pod's node drains into the `NodeSet`'s nodes and the pod goes, with no downtime and no repo copied by hand. Growing is one way.
 
 ## Background
 
@@ -67,7 +67,7 @@ Raising any count (`replicas`, `gitdb.replicas`, `gitdb.routers`) or turning on 
 
 `status.topology` is `Pod` or `Cell`:
 
-- A new install is `Pod` when `replicas`, `gitdb.replicas` and `gitdb.routers` are each unset or 1, and `search` and `registry` are off.
+- A new install is `Pod` when `replicas`, `gitdb.replicas`, `gitdb.routers` and `registry.replicas` are each unset or 1, and `search` is off. The registry fits in the pod (see As built: the registry in the pod).
 - Anything else makes it `Cell`. Once `Cell`, it stays `Cell`.
 - An install that exists before this change and has no `status.topology` is `Cell`.
 
@@ -223,7 +223,7 @@ Nothing else in Hagane changes: `serve` already runs without Valkey and with git
 
 P2 is also U3 for the pod: the driver's upgrade (check, plan, gitdb first, maintenance, migrate, roll) with one restart.
 
-- **Shape:** `status.topology` is decided on the first reconcile and never again. A new install with no count above 1 and no `search` or `registry` is `Pod`. Anything else, and any install with an observed generation from before, is `Cell`. `gitdbNodes` is 1 on a `Pod` install and keeps its old default, 3, on a `Cell`. A `Pod` install asked for more stays one pod with `Growing=False/NotSupported`, and search and the registry stay off, until P4.
+- **Shape:** `status.topology` is decided on the first reconcile and never again. A new install with no count above 1 and no `search` is `Pod`. Anything else, and any install with an observed generation from before, is `Cell`. `gitdbNodes` is 1 on a `Pod` install and keeps its old default, 3, on a `Cell`. A `Pod` install asked for more stays one pod with `Growing=False/NotSupported`, and search stays off, until P4.
 - **The pod** is the StatefulSet `<name>`, service name `<name>-pod`, claim template `data` (`gitdb.storage`), claims kept when the Hagane is deleted. The node is `<name>-pod-0` and advertises `<name>-0.<name>-pod.<ns>.svc`.
 - **Two stages at install.** Until gitdb's bootstrap, the pod runs gitdb's three containers alone, without the routers' authz. Hagane's part writes the template, with `serve` and authz, only after Hagane's migration. From then on, only Hagane's part changes the template, behind the migration gate, so an upgrade changes it once.
 - **Ports.** Containers share the pod's network, so where gitdb's defaults are Hagane's the pod moves gitdb's: the router's API to 9446 (Hagane's authz is 9443), and metrics to 9091 (router), 9092 (reconciler) and 9093 (node), with probes by number. Services name their target ports, so the router Service's `api` reaches 9446 in the pod and 9443 in a Deployment. Volume names are per pod, so each gitdb container's are prefixed (`router-`, `reconciler-`, `node-`).
@@ -233,6 +233,16 @@ P2 is also U3 for the pod: the driver's upgrade (check, plan, gitdb first, maint
 - **Role labels are deferred to P4.** Instead, the router Service selects the pod (`component: hagane-pod`) on a `Pod` install. Adding a label to the existing Deployments' templates would roll every running install's routers for nothing now. P4 needs one Service across both, and decides then.
 - **Network policy:** `<name>-pod` opens the routers' doors and the gitdb processes' metrics, and the node's ports to the pod itself. The serve policy applies too, through `hyperspike.io/hagane-serve`. The authz and node policies take the pod as a peer.
 - **Upgrades.** During the check, gitdb's turn and the drain, the pod's gitdb release is held at `status.gitdbVersion`. gitdb's turn is its migration alone: the step waits for the target release's migrate Job, not the spec's, which is held in the reconcile that accepts the check. Then Hagane's migration runs, with the old pod still serving, and the roll writes both images at once. The pod is rolled out when the StatefulSet has observed its generation, has one updated, ready replica on one revision, and its template carries the target image and gitdb release. `status.gitdbVersion` follows the rolled-out template.
+
+## As built: the registry in the pod
+
+Added 2027-01-01, so that a small install with a registry (pivot's, whose Argo CD pulls its charts from Hagane) is two pods, the pod and its database, rather than a cell of eight.
+
+- **No door of its own.** `hagane serve` answers `/v2/` and `/api/registry/token` whenever `HAGANE_REGISTRY_STORAGE_URL` is set; `hagane registry` only lets pushes scale apart from the API. So on a `Pod` install the Ingress or HTTPRoute sends the registry's paths to serve's Service, and there is no `<name>-registry` Deployment. Only `registry.replicas` above 1 makes a new install a `Cell`.
+- **distribution is a container** of `<name>-0`, on `127.0.0.1:5000`, with its volumes prefixed `registry-` and its port named `distribution` (serve's is `http`). It runs as Hagane's user; the pod's `fsGroup` (gitdb's) makes its volume writable. The pod's network policies select the pod and don't open 5000, so only the pod's own containers reach it.
+- **Its volume stays the claim `<name>-distribution`,** not a claim template: a `Pod` install can turn the registry on after it is made, and a StatefulSet's claim templates can't change.
+- **One restart at install.** distribution reads the JWKS only at start, so the pod's template gets serve and distribution together, once `registry-jwks` (which makes the key itself, and needs only Hagane's migration) has printed it. The pod's annotation `hagane.hyperspike.io/distribution-hash` is the JWKS's and distribution's config's hash, so new keys restart the pod, as every change to it does.
+- **Turning the registry on** for a `Pod` install that runs keeps its template until the keys are printed, then restarts it once with distribution.
 
 ## Open questions
 

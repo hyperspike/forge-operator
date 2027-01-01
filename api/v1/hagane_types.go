@@ -263,8 +263,8 @@ type HaganeSpec struct {
 
 	// registry serves an OCI registry, container images and Helm charts,
 	// at the repos' addresses, through Hagane's registry door in front of
-	// a private CNCF distribution that keeps the bytes. Unset, there is
-	// none.
+	// a private CNCF distribution that keeps the bytes. On one pod, serve
+	// is the door and distribution runs in the pod. Unset, there is none.
 	// +optional
 	Registry *HaganeRegistrySpec `json:"registry,omitempty"`
 
@@ -451,6 +451,7 @@ type HaganeRegistrySpec struct {
 
 	// replicas of the door (hagane registry) and, with a bucket, of
 	// distribution; on a volume, distribution runs one. Defaults to 1.
+	// Above 1, a new install is a cell: one pod has serve as its door.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=64
 	// +optional

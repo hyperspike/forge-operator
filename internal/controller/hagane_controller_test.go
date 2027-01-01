@@ -169,6 +169,20 @@ var _ = Describe("Hagane install", func() {
 		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 		Expect(c.Status().Update(ctx, job)).To(Succeed())
 	}
+	// finishBootstrap finishes gitdb's bootstrap Job, whose pod printed
+	// the root principal's id.
+	finishBootstrap := func() {
+		GinkgoHelper()
+		finishJob("hg-gitdb-bootstrap")
+		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hg-gitdb-bootstrap-x", Namespace: DEFAULT,
+			Labels: map[string]string{"job-name": "hg-gitdb-bootstrap"}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gitdb-admin", Image: "x"}}}})).To(Succeed())
+		pod := &corev1.Pod{}
+		get(pod, "hg-gitdb-bootstrap-x")
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "gitdb-admin",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "gdb_root\n"}}}}
+		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+	}
 	envOf := func(cn corev1.Container) map[string]string {
 		out := map[string]string{}
 		for _, e := range cn.Env {
@@ -360,15 +374,7 @@ var _ = Describe("Hagane install", func() {
 		get(boot, "hg-gitdb-bootstrap")
 		Expect(boot.Spec.Template.Spec.Containers[0].Args[1]).To(ContainSubstring("gitdb-admin bootstrap --name forge-operator"))
 
-		finishJob("hg-gitdb-bootstrap")
-		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hg-gitdb-bootstrap-x", Namespace: DEFAULT,
-			Labels: map[string]string{"job-name": "hg-gitdb-bootstrap"}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gitdb-admin", Image: "x"}}}})).To(Succeed())
-		pod := &corev1.Pod{}
-		get(pod, "hg-gitdb-bootstrap-x")
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "gitdb-admin",
-			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "gdb_root\n"}}}}
-		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		finishBootstrap()
 		reconcileOnce()
 		root := &corev1.Secret{}
 		get(root, "hg-gitdb-root")
@@ -672,15 +678,7 @@ var _ = Describe("Hagane install", func() {
 		sts.Status.ReadyReplicas = 1
 		Expect(c.Status().Update(ctx, sts)).To(Succeed())
 		reconcileOnce()
-		finishJob("hg-gitdb-bootstrap")
-		Expect(c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hg-gitdb-bootstrap-x", Namespace: DEFAULT,
-			Labels: map[string]string{"job-name": "hg-gitdb-bootstrap"}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "gitdb-admin", Image: "x"}}}})).To(Succeed())
-		pod := &corev1.Pod{}
-		get(pod, "hg-gitdb-bootstrap-x")
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "gitdb-admin",
-			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "gdb_root\n"}}}}
-		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		finishBootstrap()
 		reconcileOnce()
 		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-ca", Namespace: DEFAULT},
 			Data: map[string][]byte{caCertKey: []byte("ca")}})).To(Succeed())
@@ -775,6 +773,150 @@ var _ = Describe("Hagane install", func() {
 		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.43.0"))
 		Expect(h.Status.GitdbVersion).To(Equal("0.47.0"))
 		Expect(condition(conditionUpgrading).Reason).To(Equal("Upgraded"))
+	})
+
+	It("runs the registry in the one pod: serve is its door, distribution a container beside it", func() {
+		h.Status.Topology = ""
+		Expect(c.Status().Update(ctx, h)).To(Succeed())
+		h.Spec.Registry = &hyperv1.HaganeRegistrySpec{Host: "cr.example.com"}
+		Expect(c.Update(ctx, h)).To(Succeed())
+		r.RegistryJWKS = fakeJWKS(`{"keys":[{"kty":"EC","kid":"k1"}]}`)
+		sts := &appsv1.StatefulSet{}
+		jobNamed := func(prefix string) string {
+			GinkgoHelper()
+			jobs := &batchv1.JobList{}
+			Expect(c.List(ctx, jobs)).To(Succeed())
+			var names []string
+			for _, j := range jobs.Items {
+				if strings.HasPrefix(j.Name, prefix) {
+					if done, failed := jobDone(&j); !done && !failed {
+						names = append(names, j.Name)
+					}
+				}
+			}
+			Expect(names).To(HaveLen(1), prefix)
+			return names[0]
+		}
+		containers := func() map[string]corev1.Container {
+			GinkgoHelper()
+			get(sts, "hg")
+			out := map[string]corev1.Container{}
+			for _, cn := range sts.Spec.Template.Spec.Containers {
+				out[cn.Name] = cn
+			}
+			return out
+		}
+
+		By("staying one pod with a registry of one door")
+		reconcileOnce()
+		Expect(h.Status.Topology).To(Equal(topologyPod))
+		Expect(condition(conditionGrowing).Reason).To(Equal("NotAsked"))
+
+		cl := &cnpgv1.Cluster{}
+		get(cl, "hg-db")
+		cl.Status.ReadyInstances = 1
+		Expect(c.Status().Update(ctx, cl)).To(Succeed())
+		for _, name := range []string{"hg-gitdb", "hg-hagane-signals", "hg-hagane"} {
+			db := &cnpgv1.Database{}
+			get(db, name)
+			db.Status.Applied = new(true)
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+		}
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-db-app", Namespace: DEFAULT},
+			Data: map[string][]byte{USERNAME: []byte(haganeOwnerRole), PASSWORD: []byte("owner-pw")}})).To(Succeed())
+		reconcileOnce()
+		finishJob(jobNamed("hg-gitdb-migrate-"))
+		haganeMigrate := jobNamed("hg-migrate-")
+		reconcileOnce()
+		finishJob("hg-gitdb-node-login")
+		reconcileOnce()
+		get(sts, "hg")
+		sts.Status.ReadyReplicas = 1
+		Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		reconcileOnce()
+		finishBootstrap()
+		reconcileOnce()
+		Expect(c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hg-ca", Namespace: DEFAULT},
+			Data: map[string][]byte{caCertKey: []byte("ca")}})).To(Succeed())
+		reconcileOnce()
+		finishJob(haganeMigrate)
+
+		By("printing the keys before Hagane joins the pod, so it starts once")
+		reconcileOnce()
+		Expect(containers()).To(HaveLen(3), "distribution reads the keys only at start")
+		Expect(condition(conditionRegistryReady).Message).To(ContainSubstring("registry-jwks"))
+		finishJob(jobNamed("hg-registry-jwks-"))
+		reconcileOnce()
+		cs := containers()
+		Expect(cs).To(HaveLen(5))
+		Expect(cs).To(HaveKey(haganeApp))
+		Expect(cs).To(HaveKey(distributionComponent))
+		Expect(envOf(cs[haganeApp])).To(HaveKeyWithValue("HAGANE_REGISTRY_STORAGE_URL", "http://127.0.0.1:5000"))
+		Expect(envOf(cs[haganeApp])).To(HaveKeyWithValue("HAGANE_REGISTRY_URL", "https://cr.example.com"))
+		Expect(*cs[distributionComponent].SecurityContext.RunAsUser).To(Equal(int64(haganeUID)))
+		Expect(sts.Spec.Template.Annotations).To(HaveKey(podDistributionHash))
+		ports, portNames := map[int32]string{}, map[string]string{}
+		mounts := map[string]bool{}
+		for _, cn := range sts.Spec.Template.Spec.Containers {
+			for _, p := range cn.Ports {
+				Expect(ports).NotTo(HaveKey(p.ContainerPort), fmt.Sprintf("%s and %s both listen on %d", ports[p.ContainerPort], cn.Name, p.ContainerPort))
+				ports[p.ContainerPort] = cn.Name
+				Expect(portNames).NotTo(HaveKey(p.Name), p.Name)
+				portNames[p.Name] = cn.Name
+			}
+			for _, m := range cn.VolumeMounts {
+				mounts[m.Name] = true
+			}
+		}
+		declared := map[string]bool{"data": true}
+		for _, v := range sts.Spec.Template.Spec.Volumes {
+			Expect(declared).NotTo(HaveKey(v.Name), v.Name)
+			declared[v.Name] = true
+		}
+		for m := range mounts {
+			Expect(declared).To(HaveKey(m), "a mount with no volume")
+		}
+		claim := false
+		for _, v := range sts.Spec.Template.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "hg-distribution" {
+				claim = true
+			}
+		}
+		Expect(claim).To(BeTrue(), "distribution keeps its bytes on its own claim")
+		get(&corev1.PersistentVolumeClaim{}, "hg-distribution")
+		for _, name := range []string{"hg-registry", "hg-distribution"} {
+			Expect(apierrors.IsNotFound(c.Get(ctx, nn(name), &appsv1.Deployment{}))).To(BeTrue(), name)
+			Expect(apierrors.IsNotFound(c.Get(ctx, nn(name), &corev1.Service{}))).To(BeTrue(), name)
+		}
+
+		By("sending the registry's paths to serve, on both hosts")
+		ing := &netv1.Ingress{}
+		get(ing, "hg")
+		for _, rule := range ing.Spec.Rules {
+			for _, path := range rule.HTTP.Paths {
+				Expect(path.Backend.Service.Name).To(Equal("hg"), rule.Host+path.Path)
+			}
+		}
+		Expect(ing.Spec.Rules).To(HaveLen(2))
+
+		By("being Ready once the pod runs distribution")
+		get(sts, "hg")
+		sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, UpdatedReplicas: 1,
+			ReadyReplicas: 1, CurrentRevision: "r", UpdateRevision: "r"}
+		Expect(c.Status().Update(ctx, sts)).To(Succeed())
+		res := reconcileOnce()
+		Expect(condition(conditionRegistryReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the keys are printed again within the hour")
+		Expect(res.RequeueAfter).To(BeNumerically("<=", jwksRefresh))
+
+		By("taking distribution out of the pod with the registry")
+		h.Spec.Registry = nil
+		Expect(c.Update(ctx, h)).To(Succeed())
+		reconcileOnce()
+		Expect(containers()).NotTo(HaveKey(distributionComponent))
+		Expect(envOf(containers()[haganeApp])).NotTo(HaveKey("HAGANE_REGISTRY_STORAGE_URL"))
+		Expect(meta.FindStatusCondition(h.Status.Conditions, conditionRegistryReady)).To(BeNil())
 	})
 
 	It("keeps one pod when asked for more, and says growing isn't built", func() {
