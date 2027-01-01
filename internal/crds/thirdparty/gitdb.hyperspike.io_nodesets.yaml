@@ -8,9 +8,13 @@ metadata:
 spec:
   group: gitdb.hyperspike.io
   names:
+    categories:
+    - gitdb
     kind: NodeSet
     listKind: NodeSetList
     plural: nodesets
+    shortNames:
+    - gns
     singular: nodeset
   scope: Namespaced
   versions:
@@ -26,6 +30,14 @@ spec:
       type: integer
     - jsonPath: .status.currentVersion
       name: Version
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Available")].status
+      name: Available
+      priority: 1
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Rolling")].reason
+      name: Rolling
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -67,15 +79,21 @@ spec:
                   duration:
                     type: string
                   issuer:
-                    description: IssuerRef is a cert-manager issuer.
+                    description: |-
+                      Issuer signs each node's mTLS certificate (and its PostgreSQL one, unless Postgres is
+                      set): a CA issuer for the cluster CA.
                     properties:
                       group:
                         default: cert-manager.io
                         type: string
                       kind:
                         default: Issuer
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
                         type: string
                       name:
+                        minLength: 1
                         type: string
                     required:
                     - name
@@ -89,8 +107,12 @@ spec:
                         type: string
                       kind:
                         default: Issuer
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
                         type: string
                       name:
+                        minLength: 1
                         type: string
                     required:
                     - name
@@ -275,8 +297,11 @@ spec:
                       After are Deployments held paused until every node runs Version (the routers): routers
                       call every node RPC, so they go last. The operator unpauses them.
                     items:
+                      maxLength: 253
                       type: string
+                    maxItems: 16
                     type: array
+                    x-kubernetes-list-type: set
                   before:
                     description: |-
                       Before is a Deployment that must have rolled out at Version before any node rolls
@@ -287,13 +312,20 @@ spec:
                       Quorum is write_quorum; a node rolls only while no repo has fewer healthy replicas.
                       Default 2.
                     format: int32
+                    minimum: 1
                     type: integer
                 type: object
               image:
+                description: Image is gitdb-node's image, at Version.
+                minLength: 1
                 type: string
               imagePullPolicy:
                 description: PullPolicy describes a policy for if/when to pull a container
                   image
+                enum:
+                - Always
+                - IfNotPresent
+                - Never
                 type: string
               imagePullSecrets:
                 items:
@@ -1362,12 +1394,30 @@ spec:
                   the client certificate from Certificates.Postgres.
                 properties:
                   database:
+                    minLength: 1
                     type: string
                   hosts:
                     description: |-
                       Hosts is host:port[,host:port...]; with several, target_session_attrs=read-write
                       follows a failover (M2.P1).
+                    minLength: 1
                     type: string
+                  operatorLogin:
+                    description: |-
+                      OperatorLogin is how the operator itself logs in to this set's database, as
+                      gitdb_operator (migration 0022). Unset, it uses its own pg.dsn, if it has one: an
+                      operator that runs several GitDB clusters (installed through OLM, say) needs it set.
+                    properties:
+                      secretName:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      user:
+                        description: User is the login; default gitdb_operator.
+                        type: string
+                    required:
+                    - secretName
+                    type: object
                   params:
                     description: Params are extra DSN parameters, e.g. connect_timeout=5.
                     type: string
@@ -1419,12 +1469,17 @@ spec:
                   Retire names nodes to drain and remove, e.g. before their host is decommissioned. A
                   replacement is created at once, since a retiring node doesn't count towards Replicas.
                 items:
+                  maxLength: 63
                   type: string
+                maxItems: 64
                 type: array
+                x-kubernetes-list-type: set
               serviceName:
                 description: |-
                   ServiceName is the headless Service that gives each pod <id>.<service>.<namespace>.svc,
                   the address peers dial (control_advertise, bulk_advertise).
+                maxLength: 63
+                minLength: 1
                 type: string
               sharedSecret:
                 description: |-
@@ -1451,6 +1506,7 @@ spec:
                   Version is the release the pods run (the image's version). Nodes roll to a new version
                   one at a time, only after the gating Deployment (Gates.Before) has rolled out at it, and
                   only while no repo is below quorum.
+                maxLength: 128
                 minLength: 1
                 type: string
             required:
@@ -1474,6 +1530,7 @@ spec:
                 format: int32
                 type: integer
               conditions:
+                description: 'Conditions: Available, DatabaseReachable and Rolling.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1552,6 +1609,10 @@ spec:
                       description: |-
                         Phase: Active, Retiring (draining; removed once its replicas have moved) or Lost
                         (marked dead; its replicas are being replaced, and it is removed).
+                      enum:
+                      - Active
+                      - Retiring
+                      - Lost
                       type: string
                     ready:
                       type: boolean
@@ -1574,6 +1635,9 @@ spec:
                   - phase
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
               observedGeneration:
                 format: int64
                 type: integer
@@ -1591,6 +1655,13 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'a NodeSet''s name is at most 52 characters: its node ids, <name>-<serial>,
+            are pod hostnames'
+          rule: size(self.metadata.name) <= 52
+        - message: spec.retire names nodes of this set, <name>-<serial>
+          rule: '!has(self.spec.retire) || self.spec.retire.all(id, id.startsWith(self.metadata.name
+            + ''-''))'
     served: true
     storage: true
     subresources:

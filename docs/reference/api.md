@@ -1242,6 +1242,11 @@ _Appears in:_
 Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
 asked for, Valkey.
 
+Its name is at most 41 characters: its gitdb NodeSet is
+<name>-gitdb-node, which gitdb caps at 52 so its node ids, the NodeSet's
+name and a serial, fit in pod hostnames. The rule holds for new
+Haganes only, so one made before it can still be updated.
+
 
 
 

@@ -13,7 +13,7 @@ metadata:
   name: hagane
   namespace: git
 spec:
-  version: 0.1.0             # ghcr.io/hyperspike/hagane:<version>; or image:
+  version: 0.2.0             # ghcr.io/hyperspike/hagane:<version>; or image:
   ingress:
     host: git.example.com
     certificate:
@@ -22,7 +22,7 @@ spec:
   #   host: git.example.com
   #   parentRefs: [{name: public, namespace: gateways, sectionName: https}]
   gitdb:
-    version: 0.2.3           # ghcr.io/hyperspike/gitdb-<part>:<version>
+    version: 0.3.0           # ghcr.io/hyperspike/gitdb-<part>:<version>
     replicas: 3              # nodes; 1 runs gitdb's single-node profile
     storage: {size: 100Gi}
   # signing: {format: ssh}  # gitdb signs merges and web edits; openpgp by default
@@ -44,9 +44,11 @@ spec:
   with `spec.valkey`. Until each is there, `Ready` is False with
   `PostgresOperatorMissing`, `CertManagerMissing` or
   `ValkeyOperatorMissing`.
-- gitdb's `NodeSet` CRD, which the operator applies at start with its own.
-  The OLM bundle doesn't ship it: install it from gitdb's chart there, or
-  `Ready` stays False with `GitdbCRDMissing`.
+- gitdb's `NodeSet` CRD, which the operator applies at start with its own
+  (gitdb 0.3.0's). The OLM bundle doesn't ship it: install it from gitdb's
+  chart there, or `Ready` stays False with `GitdbCRDMissing`.
+- A name of at most 41 characters. gitdb caps a NodeSet's name at 52, and
+  the Hagane's is `<name>-gitdb-node`.
 - The operator creates a ClusterRole for each `Hagane`'s gitdb-operator, to
   read nodes and persistent volumes, and deletes it with the `Hagane`.
 

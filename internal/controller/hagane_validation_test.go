@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -54,6 +55,21 @@ var _ = Describe("Hagane validation", func() {
 
 	It("takes the sample", func() {
 		Expect(create(func(*hyperv1.Hagane) {})).To(Succeed())
+	})
+	It("takes a name of at most 41 characters, gitdb's NodeSet's 52 less -gitdb-node", func() {
+		for name, ok := range map[string]bool{strings.Repeat("h", 41): true, strings.Repeat("h", 42): false} {
+			h := haganeSample(name)
+			err := k8sClient.Create(ctx, h)
+			if !ok {
+				Expect(err).To(MatchError(ContainSubstring("at most 41 characters")))
+				continue
+			}
+			Expect(err).To(Succeed())
+			Expect(gitdbName(h, "node")).To(HaveLen(52))
+			h.Spec.Replicas = new(int32(1))
+			Expect(k8sClient.Update(ctx, h)).To(Succeed(), "the rule doesn't block updates")
+			Expect(k8sClient.Delete(ctx, h)).To(Succeed())
+		}
 	})
 	It("needs one SPIFFE mode and one bundle source", func() {
 		spiffe := func(m func(*hyperv1.HaganeSpiffeSpec)) func(*hyperv1.Hagane) {
