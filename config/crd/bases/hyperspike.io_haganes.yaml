@@ -37,6 +37,11 @@ spec:
         description: |-
           Hagane is a Hagane forge: Hagane, its gitdb, their Postgres and, when
           asked for, Valkey.
+
+          Its name is at most 41 characters: its gitdb NodeSet is
+          <name>-gitdb-node, which gitdb caps at 52 so its node ids, the NodeSet's
+          name and a serial, fit in pod hostnames. The rule holds for new
+          Haganes only, so one made before it can still be updated.
         properties:
           apiVersion:
             description: |-
@@ -2973,6 +2978,11 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'a Hagane''s name is at most 41 characters: its gitdb NodeSet,
+            <name>-gitdb-node, is at most 52'
+          optionalOldSelf: true
+          rule: oldSelf.hasValue() || size(self.metadata.name) <= 41
     served: true
     storage: true
     subresources:
