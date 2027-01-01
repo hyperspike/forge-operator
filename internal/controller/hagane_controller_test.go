@@ -406,6 +406,8 @@ var _ = Describe("Hagane install", func() {
 		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_AUTHZ_PROVIDER_ADDR", "hg-authz.default.svc:9443"))
 		Expect(condition(conditionGitdbReady).Status).To(Equal(metav1.ConditionTrue))
 		Expect(condition(conditionReady).Reason).To(Equal("CacheNotReady"))
+		Expect(envOf(router.Spec.Template.Spec.Containers[0])).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
+		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonProgressing), "the routers haven't rolled")
 
 		vk.Status.Ready = true
 		Expect(c.Status().Update(ctx, vk)).To(Succeed())
@@ -723,10 +725,16 @@ var _ = Describe("Hagane install", func() {
 		get(&netv1.NetworkPolicy{}, "hg-pod")
 		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionFalse))
 
-		By("being Ready once the pod runs it")
+		Expect(envOf(cs["node"])).To(HaveKeyWithValue("GITDB_SIGNING_KEYS", "file:/etc/gitdb/signing"))
+		Expect(sts.Spec.Template.Spec.InitContainers).To(BeEmpty(), "gitdb 0.2.4 and later read the key's .created file")
+		Expect(condition(conditionSigningReady).Reason).To(Equal(reasonProgressing))
+
+		By("being Ready, and signing, once the pod runs it")
 		rollPod()
 		reconcileOnce()
 		Expect(condition(conditionReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionSigningReady).Status).To(Equal(metav1.ConditionTrue))
+		get(&corev1.ConfigMap{}, "hg-signing-key-public")
 		Expect(h.Status.GitdbVersion).To(Equal("0.46.0"))
 		Expect(h.Status.Image).To(Equal("ghcr.io/hyperspike/hagane:0.42.0"))
 
@@ -857,6 +865,18 @@ var _ = Describe("Hagane install", func() {
 		env := envOf(haganeServerPod(h, "x").Spec.Containers[0])
 		Expect(env).To(HaveKeyWithValue("HAGANE_BASE_URL", "https://git.example.com"))
 		Expect(env).To(HaveKeyWithValue("HAGANE_TRUSTED_PROXIES", "10.0.0.0/8"))
+	})
+
+	It("admits spec.webhookHosts' private hosts to Hagane's webhooks, and no others", func() {
+		Expect(envOf(haganeServerPod(h, "x").Spec.Containers[0])).NotTo(HaveKey("HAGANE_WEBHOOK_ALLOWED_HOSTS"))
+		h.Spec.WebhookHosts = []string{"argocd-server.argocd.svc", "hooks.internal:8443"}
+		h.Spec.Env = []corev1.EnvVar{{Name: "HAGANE_WEBHOOK_ALLOWED_HOSTS", Value: "*"}}
+		h.Spec.Search = &hyperv1.HaganeSearchSpec{}
+		for what, pod := range map[string]corev1.PodTemplateSpec{"serve": haganeServerPod(h, "x"), "search": haganeSearchPod(h, "x")} {
+			env := envOf(pod.Spec.Containers[0])
+			Expect(env).To(HaveKeyWithValue("HAGANE_WEBHOOK_ALLOWED_HOSTS", "argocd-server.argocd.svc,hooks.internal:8443"), what)
+			Expect(env).NotTo(HaveKey("HAGANE_WEBHOOK_ALLOW_PRIVATE"), what)
+		}
 	})
 
 	It("mounts only the CA's certificate from CloudNativePG's CA Secret", func() {

@@ -112,6 +112,7 @@ type HaganeReconciler struct {
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;delete;patch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="";events.k8s.io,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;delete
@@ -462,6 +463,7 @@ func (r *HaganeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Owns(&netv1.NetworkPolicy{}).
@@ -504,6 +506,9 @@ func (r *HaganeReconciler) haganesReading(ctx context.Context, secret client.Obj
 		h := &list.Items[i]
 		names := append(haganeInputSecrets(h), haganeDBCluster(h)+"-app")
 		names = append(names, haganeMailSecrets(h)...)
+		if sg := h.Spec.Signing; sg != nil && sg.TokenSecret != nil {
+			names = append(names, sg.TokenSecret.Name)
+		}
 		for _, p := range h.Spec.IdentityProviders {
 			if p.ClientSecret != nil {
 				names = append(names, p.ClientSecret.Name)

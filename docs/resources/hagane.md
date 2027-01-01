@@ -25,6 +25,8 @@ spec:
     version: 0.2.3           # ghcr.io/hyperspike/gitdb-<part>:<version>
     replicas: 3              # nodes; 1 runs gitdb's single-node profile
     storage: {size: 100Gi}
+  # signing: {format: ssh}  # gitdb signs merges and web edits; openpgp by default
+  # webhookHosts: [argocd-server.argocd.svc]   # private webhook targets
   secrets:
     bao:                     # unset: a development key; see below
       address: https://bao.vault.svc:8200
@@ -129,6 +131,95 @@ operator generates in `<name>-secrets-key`, and `SecretsReady` is False
 with `DevelopmentKey`. That's for trying Hagane out: anyone who can read
 the Secret can open every sealed value. Set `spec.secrets.bao` for
 anything else.
+
+## Commit signing
+
+gitdb signs the commits and tags Hagane's API writes: merges, squashes,
+web edits, cherry-picks and tags. Commits users push keep their own
+signatures. It is on by default, in OpenPGP, so that tools that check
+signatures with gpg, such as Argo CD's source integrity, can verify what
+Hagane merged:
+
+```yaml
+spec:
+  signing:
+    format: openpgp          # or ssh (git's gpg.format=ssh); the key is the same
+    # disabled: true         # write them unsigned
+    # tokenSecret: {name: gitdb-bao, key: token}   # with secrets.bao: gitdb's own token
+```
+
+gitdb's nodes sign, and its routers list the public keys (gitdb's
+`AdminService.ListSigningKeys`, which Hagane serves). The operator puts the
+public key in the ConfigMap `<name>-signing-key-public`:
+
+| Key | What |
+|-----|------|
+| `signing-key.gpg` | The armored OpenPGP public key, user ID `gitdb`, for `gpg --import` or Argo CD's GnuPG keys. |
+| `signing-key.pub` | The same key as an SSH public key, for an allowed-signers file. |
+| `fingerprints` | Each key version's OpenPGP and SSH fingerprints. |
+
+```sh
+kubectl get configmap hagane-signing-key-public -o jsonpath='{.data.signing-key\.gpg}' | gpg --import
+```
+
+**Without `spec.secrets.bao`** the operator generates an Ed25519 key once
+into the Secret `<name>-signing-key` (`gitdb-signing.1.key`, the seed, and
+`gitdb-signing.1.created`, its creation time in Unix seconds) and never
+replaces it. The creation time is part of the OpenPGP key, and so of its
+fingerprint. gitdb 0.2.4 and later read it from the `.created` file, so
+the routers and a `Pod` install's node mount the Secret as it is, and a
+`Cell`'s nodes read both files from the shared Secret `<name>-gitdb-node`,
+where the operator copies them.
+
+Before gitdb 0.2.4, gitdb took the creation time from the key file's
+modification time, and a Secret volume's files are as new as the pod. So
+for those releases an init container copies the key into each pod the
+operator builds (the one pod, the routers) with its creation time as its
+mtime. gitdb-operator's nodes can't be given one, so a `Cell` on gitdb
+before 0.2.4 without `secrets.bao` signs only with `format: ssh`, and
+otherwise `SigningReady` is False with `NeedsOpenBao`. A `gitdb.version`
+that isn't a release (a custom build) is taken to be 0.2.4 or later.
+
+**With `spec.secrets.bao`** gitdb signs with the Transit key
+`gitdb-signing` (type `ed25519`) and no private key leaves OpenBao. The
+token, `signing.tokenSecret` or else `secrets.bao.tokenSecret`, needs:
+
+```hcl
+path "transit/sign/gitdb-signing*" { capabilities = ["update"] }
+path "transit/keys/gitdb-signing*" { capabilities = ["read"] }
+# until the key exists, unless you create it yourself:
+path "transit/keys/gitdb-signing"  { capabilities = ["create", "update"] }
+```
+
+The operator makes the key if it is missing and the token may; otherwise
+`SigningReady` is False with `TransitKeyMissing` until you create it. gitdb
+reads the token at start, so a new token rolls its pods. With the default
+`signing_mode`, a write fails, and can be retried, while Transit is down.
+
+`SigningReady` is True once gitdb's pods run with the key. Turning signing
+on, or changing its format, restarts gitdb's pods (a `Pod` install's one
+pod). Rotating the key isn't built yet; the file names and the ConfigMap
+are per key version, so a rotated key's old commits will keep verifying.
+
+## Webhooks
+
+Hagane refuses to deliver webhooks to private addresses, so an in-cluster
+target such as Argo CD's API server needs naming in `spec.webhookHosts`:
+
+```yaml
+spec:
+  webhookHosts:
+    - argocd-server.argocd.svc
+    - hooks.internal:8443   # a port, when the URL has one
+```
+
+The operator sets `HAGANE_WEBHOOK_ALLOWED_HOSTS` on `hagane serve`, which
+delivers the webhooks (and on the search nodes, which are serve). Each
+entry matches the webhook URL's host exactly, ignoring case, and admits it
+whatever address it resolves to; other private addresses stay refused. It
+never sets `HAGANE_WEBHOOK_ALLOW_PRIVATE`, which admits every private
+address. It needs a Hagane release that reads `HAGANE_WEBHOOK_ALLOWED_HOSTS`;
+an older one ignores it. Changing it rolls Hagane.
 
 ## Storage
 

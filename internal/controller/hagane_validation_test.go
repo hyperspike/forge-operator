@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -89,6 +90,28 @@ var _ = Describe("Hagane validation", func() {
 			h.Spec.Version = ""
 			h.Spec.Image = "registry.example.com/hagane:dev"
 		})).To(Succeed())
+	})
+	It("needs secrets.bao for signing.tokenSecret, and takes only openpgp or ssh", func() {
+		tok := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitdb-bao"}, Key: fieldToken}
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Signing = &hyperv1.HaganeSigning{TokenSecret: tok}
+		})).To(MatchError(ContainSubstring("signing.tokenSecret needs secrets.bao")))
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.Signing = &hyperv1.HaganeSigning{TokenSecret: tok}
+			h.Spec.Secrets.Bao = &hyperv1.HaganeBaoSpec{Address: "https://bao:8200",
+				TokenSecret: corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "bao"}, Key: fieldToken}}
+		})).To(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Signing = &hyperv1.HaganeSigning{Format: "x509"} })).NotTo(Succeed())
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Signing = &hyperv1.HaganeSigning{Disabled: true} })).To(Succeed())
+	})
+	It("takes webhookHosts that are hosts, with an optional port", func() {
+		Expect(create(func(h *hyperv1.Hagane) {
+			h.Spec.WebhookHosts = []string{"argocd-server.argocd.svc", "Hooks.Internal:8443", "10.0.0.7"}
+		})).To(Succeed())
+		for _, bad := range []string{"https://argocd", "argocd/path", "*.svc", "", "a.svc:port"} {
+			Expect(create(func(h *hyperv1.Hagane) { h.Spec.WebhookHosts = []string{bad} })).NotTo(Succeed(), bad)
+		}
+		Expect(create(func(h *hyperv1.Hagane) { h.Spec.WebhookHosts = []string{"a.svc", "a.svc"} })).NotTo(Succeed(), "a set")
 	})
 	It("needs blobs for more than one replica", func() {
 		Expect(create(func(h *hyperv1.Hagane) { h.Spec.Replicas = new(int32(2)) })).NotTo(Succeed())

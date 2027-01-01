@@ -55,6 +55,8 @@ const gitdbUID = 10001
 // and principal id, from the Secret <name>-gitdb-forge.
 type gitdbForge struct {
 	secret string
+	// signer is what gitdb signs with; nil writes unsigned.
+	signer *gitdbSigner
 }
 
 // reconcileGitdb deploys gitdb as its chart does, for this install: its
@@ -65,6 +67,11 @@ func (r *HaganeReconciler) reconcileGitdb(ctx context.Context, h *hyperv1.Hagane
 	if err := r.upsertGitdbKeys(ctx, h); err != nil {
 		return nil, ctrl.Result{}, err
 	}
+	signer, err := r.reconcileSigning(ctx, h)
+	if err != nil {
+		return nil, ctrl.Result{}, err
+	}
+	defer r.markSigning(ctx, h, signer)
 	if err := r.upsertGitdbCerts(ctx, h); err != nil {
 		return nil, ctrl.Result{}, err
 	}
@@ -89,11 +96,11 @@ func (r *HaganeReconciler) reconcileGitdb(ctx context.Context, h *hyperv1.Hagane
 	}
 	bootstrapped := err == nil && len(forgeSecret.Data[fieldToken]) > 0
 	if haganePod(h) {
-		ready, err := r.reconcileGitdbPod(ctx, h, bootstrapped)
+		ready, err := r.reconcileGitdbPod(ctx, h, bootstrapped, signer)
 		if err != nil || !ready {
 			return nil, ctrl.Result{}, err
 		}
-	} else if routers, err := r.upsertGitdbCell(ctx, h, bootstrapped); err != nil {
+	} else if routers, err := r.upsertGitdbCell(ctx, h, bootstrapped, signer); err != nil {
 		return nil, ctrl.Result{}, err
 	} else if routers < 1 {
 		r.mark(h, conditionGitdbReady, metav1.ConditionFalse, reasonProgressing,
@@ -105,22 +112,23 @@ func (r *HaganeReconciler) reconcileGitdb(ctx context.Context, h *hyperv1.Hagane
 		return nil, res, err
 	}
 	r.mark(h, conditionGitdbReady, metav1.ConditionTrue, "Running", "gitdb is up and Hagane's service account is set up")
-	return &gitdbForge{secret: forgeSecret.Name}, ctrl.Result{}, nil
+	return &gitdbForge{secret: forgeSecret.Name, signer: signer}, ctrl.Result{}, nil
 }
 
 // upsertGitdbCell is gitdb's cell: the gitdb-operator, the NodeSet, the
 // reconcilers and the routers. It returns the routers available.
-func (r *HaganeReconciler) upsertGitdbCell(ctx context.Context, h *hyperv1.Hagane, bootstrapped bool) (int32, error) {
+func (r *HaganeReconciler) upsertGitdbCell(ctx context.Context, h *hyperv1.Hagane, bootstrapped bool,
+	signer *gitdbSigner) (int32, error) {
 	if err := r.upsertGitdbOperator(ctx, h); err != nil {
 		return 0, err
 	}
-	if err := r.upsertNodeSet(ctx, h); err != nil {
+	if err := r.upsertNodeSet(ctx, h, signer); err != nil {
 		return 0, err
 	}
 	if err := r.upsertGitdbReconciler(ctx, h); err != nil {
 		return 0, err
 	}
-	return r.upsertGitdbRouter(ctx, h, bootstrapped)
+	return r.upsertGitdbRouter(ctx, h, bootstrapped, signer)
 }
 
 // upsertGitdbKeys keeps the keys gitdb's chart expects the deployer to
@@ -357,8 +365,8 @@ func gitdbAdminJob(h *hyperv1.Hagane, s gitdbService, args, command []string, ba
 
 // upsertNodeSet keeps the NodeSet gitdb-operator runs, as gitdb's chart
 // writes it, with the headless Service the nodes reach each other by and
-// their PodDisruptionBudget.
-func (r *HaganeReconciler) upsertNodeSet(ctx context.Context, h *hyperv1.Hagane) error {
+// their PodDisruptionBudget. With signer, the nodes sign.
+func (r *HaganeReconciler) upsertNodeSet(ctx context.Context, h *hyperv1.Hagane, signer *gitdbSigner) error {
 	name := gitdbName(h, "node")
 	sel := map[string]string{appNameLabel: "gitdb-node", "gitdb.hyperspike.io/nodeset": name}
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
@@ -384,7 +392,7 @@ func (r *HaganeReconciler) upsertNodeSet(ctx context.Context, h *hyperv1.Hagane)
 		quorum = 1
 	}
 	env := []any{map[string]any{fieldName: "GITDB_SECRET_FINDING_KEY_FILE", "value": "/etc/gitdb/shared/secret-finding.key"}}
-	for _, e := range gitdbProfileEnv(h) {
+	for _, e := range append(gitdbProfileEnv(h), signer.nodeSetEnv()...) {
 		env = append(env, map[string]any{fieldName: e.Name, "value": e.Value})
 	}
 	storage := map[string]any{"size": sizeString(haganeSize(h.Spec.Gitdb.Storage.Size))}
@@ -393,6 +401,10 @@ func (r *HaganeReconciler) upsertNodeSet(ctx context.Context, h *hyperv1.Hagane)
 	}
 	pod := map[string]any{
 		"labels": map[string]any{appInstanceLabel: h.Name, appPartOfLabel: haganeApp},
+	}
+	if signer != nil {
+		// The nodes read the token at start; a new one rolls them.
+		pod["annotations"] = map[string]any{signingHashAnnotation: signer.hash}
 	}
 	if gitdbNodes(h) > 1 {
 		pod["affinity"] = map[string]any{"podAntiAffinity": map[string]any{
@@ -559,8 +571,9 @@ func gitdbRouterContainer(h *hyperv1.Hagane, withHagane bool) (corev1.Container,
 // Deployment is made paused, as gitdb's chart makes it: gitdb-operator
 // unpauses it once the nodes are up, and pauses it for upgrades, so the
 // operator leaves paused alone after that. It returns the routers
-// available.
-func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hagane, withHagane bool) (int32, error) {
+// available. With signer, the routers list its keys.
+func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hagane, withHagane bool,
+	signer *gitdbSigner) (int32, error) {
 	name := gitdbName(h, "router")
 	c, volumes := gitdbRouterContainer(h, withHagane)
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
@@ -573,6 +586,10 @@ func (r *HaganeReconciler) upsertGitdbRouter(ctx context.Context, h *hyperv1.Hag
 		dep.Spec.Strategy = rollingNoUnavailable()
 		dep.Spec.Template = gitdbPodTemplate(h, "gitdb-router", volumes, c, "")
 		dep.Spec.Template.Spec.TerminationGracePeriodSeconds = new(int64(150))
+		addGitdbSigning(&dep.Spec.Template.Spec, signer, h, gitdbImage(h, "router"), "", "router")
+		if signer != nil {
+			dep.Spec.Template.Annotations[signingHashAnnotation] = signer.hash
+		}
 		return nil
 	}); err != nil {
 		return 0, err

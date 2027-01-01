@@ -34,6 +34,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.enterprise) || has(self.enterprise)",message="the enterprise can't be removed"
 // +kubebuilder:validation:XValidation:rule="!has(self.smtp) || !has(self.smtp.skipVerify) || !self.smtp.skipVerify",message="Hagane always verifies the mail server's certificate"
 // +kubebuilder:validation:XValidation:rule="has(self.blobs) || !has(self.search) || (has(self.search.nodes) && self.search.nodes <= 1)",message="more than one search node (three unless set) needs blobs: an object store they share"
+// +kubebuilder:validation:XValidation:rule="!has(self.signing) || !has(self.signing.tokenSecret) || (has(self.secrets) && has(self.secrets.bao))",message="signing.tokenSecret needs secrets.bao"
 type HaganeSpec struct {
 	// version is the Hagane release to run, such as 0.42.0. It picks the
 	// image ghcr.io/hyperspike/hagane:<version>. Changing it upgrades the
@@ -112,6 +113,21 @@ type HaganeSpec struct {
 	// keeps, signing keys).
 	// +optional
 	Secrets HaganeSecretsSpec `json:"secrets,omitempty"`
+
+	// signing is how gitdb signs the commits and tags Hagane's API writes:
+	// merges, squashes, web edits, cherry-picks and tags. Pushed commits keep
+	// their own signatures. Unset, they are signed in format openpgp; set
+	// signing.disabled to write them unsigned. Without secrets.bao the
+	// operator generates an Ed25519 key, once, into the Secret
+	// <name>-signing-key. A Cell install on gitdb before 0.2.4 signs in
+	// format openpgp only with secrets.bao (SigningReady says so), as its
+	// nodes can't keep a file key's creation time. With secrets.bao the
+	// key is the Transit key gitdb-signing, which the operator or gitdb
+	// makes, if the token may. The public key
+	// is in the ConfigMap <name>-signing-key-public, key signing-key.gpg
+	// (armored, for gpg --import or Argo CD) and signing-key.pub (SSH).
+	// +optional
+	Signing *HaganeSigning `json:"signing,omitempty"`
 
 	// blobs is the object store for attachments, LFS, releases, packages
 	// and Actions artifacts. Unset, they are kept on a volume of
@@ -192,6 +208,21 @@ type HaganeSpec struct {
 	// +optional
 	Spiffe *HaganeSpiffeSpec `json:"spiffe,omitempty"`
 
+	// webhookHosts are hosts Hagane's webhooks may deliver to even when
+	// they resolve to private addresses, such as an in-cluster Argo CD:
+	// <service>.<namespace>.svc, with an optional :port. They are matched
+	// exactly, ignoring case, against the webhook URL's host, so a name
+	// that resolves to the same address isn't admitted. Other private
+	// addresses stay refused. It sets HAGANE_WEBHOOK_ALLOWED_HOSTS on
+	// hagane serve, which delivers webhooks; changing it rolls Hagane.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`
+	WebhookHosts []string `json:"webhookHosts,omitempty"`
+
 	// env adds environment variables to Hagane's pods, such as
 	// HAGANE_TRUSTED_PROXIES or HAGANE_SMTP_URL. A variable the operator
 	// sets keeps the operator's value.
@@ -243,6 +274,32 @@ type HaganeSpec struct {
 	// a blocked one keeps the running release.
 	// +optional
 	Upgrade HaganeUpgradeSpec `json:"upgrade,omitempty"`
+}
+
+// HaganeSigning is how gitdb signs what Hagane's API writes.
+type HaganeSigning struct {
+	// disabled writes merges, squashes and web edits unsigned. The key is
+	// kept, so turning signing back on signs with it again.
+	// +optional
+	Disabled bool `json:"disabled,omitempty"`
+
+	// format of the signatures: openpgp, which gpg, git's default and Argo
+	// CD verify, or ssh (git's gpg.format=ssh). The key is the same in
+	// both, so a change signs only new commits in the new format, and old
+	// ones keep verifying. Defaults to openpgp.
+	// +kubebuilder:validation:Enum=openpgp;ssh
+	// +kubebuilder:default:=openpgp
+	// +optional
+	Format string `json:"format,omitempty"`
+
+	// tokenSecret is the key of a Secret holding gitdb's OpenBao token, with
+	// secrets.bao. It must be allowed to update on
+	// <transitMount>/sign/gitdb-signing* and to read on
+	// <transitMount>/keys/gitdb-signing*, and, until the key is made, to
+	// create on <transitMount>/keys/gitdb-signing. gitdb reads it at start,
+	// so a change rolls gitdb. Defaults to secrets.bao.tokenSecret.
+	// +optional
+	TokenSecret *corev1.SecretKeySelector `json:"tokenSecret,omitempty"`
 }
 
 // HaganeValkeySpec is Hagane's Valkey. It has no settings yet.
@@ -709,9 +766,10 @@ type HaganeStatus struct {
 
 	// conditions of the install. "Ready" is True once every part is up and Hagane's API
 	// is available. "DatabaseReady", "CacheReady", "GitdbReady",
-	// "Migrated" and "InstanceReady" follow each part, and
+	// "Migrated" and "InstanceReady" follow each part,
 	// "SecretsReady" is False with reason DevelopmentKey without
-	// secrets.bao.
+	// secrets.bao, and "SigningReady" says whether gitdb signs what the
+	// API writes.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
