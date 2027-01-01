@@ -54,7 +54,7 @@ var haganeDiscoveryClient = &http.Client{Timeout: 10 * time.Second}
 // document doesn't say.
 const (
 	haganeAuthorizePath = "/login/oauth/authorize"
-	haganeTokenPath     = "/login/oauth/token"
+	haganeTokenPath     = "/login/oauth/token" // #nosec G101 -- a URL path, not a credential
 	haganeUserinfoPath  = "/login/oauth/userinfo"
 )
 
