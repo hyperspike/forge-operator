@@ -225,10 +225,14 @@ func (r *UserReconciler) reconcileHaganeBot(ctx context.Context, user *hyperv1.U
 		return ctrl.Result{RequeueAfter: spiffeRecheck}, err
 	}
 
-	wake, err := r.syncHaganeTokens(ctx, conn, user)
+	wake, invalid, err := r.syncHaganeTokens(ctx, conn, user)
 	if err != nil {
 		r.userNotReady(user, reasonSyncFailed, err.Error())
 		return ctrl.Result{}, err
+	}
+	if invalid != nil {
+		r.userNotReady(user, invalid.reason, invalid.message)
+		return ctrl.Result{RequeueAfter: wake}, nil
 	}
 	r.userReady(user, "the bot exists in the Hagane "+conn.hagane.Name+"'s enterprise "+conn.enterprise)
 	return ctrl.Result{RequeueAfter: wake}, nil
@@ -252,16 +256,19 @@ func haganeTokenFamily(tokens []hapi.WorkloadToken, name string) []hapi.Workload
 // syncHaganeTokens keeps one live token per spec token, in its Secret,
 // replacing it when its scopes or repositories change, when its Secret is
 // gone and when it is due, and revoking the one replaced once its grace
-// period is over. It returns when to look again.
-func (r *UserReconciler) syncHaganeTokens(ctx context.Context, conn *haganeConn, user *hyperv1.User) (time.Duration, error) {
+// period is over. It returns when to look again, and the tokens whose
+// secretTemplate is invalid, which are left as they are.
+func (r *UserReconciler) syncHaganeTokens(ctx context.Context, conn *haganeConn, user *hyperv1.User) (time.Duration, *missingCapability, error) {
 	login := user.Name
 	if len(user.Spec.Tokens) == 0 && len(user.Status.Tokens) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	list, err := conn.api.ListEnterpriseBotTokensWithResponse(ctx, conn.enterprise, login)
 	if err := haganeErr("listing "+login+"'s tokens", list, err, http.StatusOK); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
+	url := haganeURL(conn.hagane)
+	var invalid []string
 	now := r.clock()
 	var wake time.Duration
 	soon := func(d time.Duration) {
@@ -277,9 +284,17 @@ func (r *UserReconciler) syncHaganeTokens(ctx context.Context, conn *haganeConn,
 	statuses := make([]hyperv1.AccessTokenStatus, 0, len(user.Spec.Tokens))
 	for i := range user.Spec.Tokens {
 		t := &user.Spec.Tokens[i]
-		st, after, err := r.syncHaganeToken(ctx, conn, user, t, haganeTokenFamily(list.JSON200.Items, t.Name), now, revoke)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("token %s: %w", t.Name, err))
+		var st hyperv1.AccessTokenStatus
+		var after time.Duration
+		if err := checkTokenTemplate(t, url); err != nil {
+			// The token stays as it is: a rotated one would leave the
+			// template's keys holding the old token.
+			invalid = append(invalid, t.Name+": "+err.Error())
+		} else {
+			st, after, err = r.syncHaganeToken(ctx, conn, user, t, haganeTokenFamily(list.JSON200.Items, t.Name), now, url, revoke)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("token %s: %w", t.Name, err))
+			}
 		}
 		if st.HaganeID != "" {
 			statuses = append(statuses, st)
@@ -308,13 +323,17 @@ func (r *UserReconciler) syncHaganeTokens(ctx context.Context, conn *haganeConn,
 		statuses = nil
 	}
 	user.Status.Tokens = statuses
-	return wake, errors.Join(errs...)
+	var bad *missingCapability
+	if len(invalid) > 0 {
+		bad = tokenTemplatesInvalid(invalid)
+	}
+	return wake, bad, errors.Join(errs...)
 }
 
 // syncHaganeToken keeps one spec token, returning its status and when it
 // next needs looking at.
 func (r *UserReconciler) syncHaganeToken(ctx context.Context, conn *haganeConn, user *hyperv1.User, t *hyperv1.AccessToken,
-	family []hapi.WorkloadToken, now time.Time, revoke func(uuid.UUID) error) (hyperv1.AccessTokenStatus, time.Duration, error) {
+	family []hapi.WorkloadToken, now time.Time, url string, revoke func(uuid.UUID) error) (hyperv1.AccessTokenStatus, time.Duration, error) {
 	secretName := tokenSecretName(user, t)
 	scopes, err := haganeScopes(t.Scopes)
 	if err != nil {
@@ -354,12 +373,14 @@ func (r *UserReconciler) syncHaganeToken(ctx context.Context, conn *haganeConn, 
 			return hyperv1.AccessTokenStatus{}, 0, err
 		}
 		tok := made.JSON201
-		if err := r.writeHaganeTokenSecret(ctx, user, secretName, tok, t); err != nil {
+		if err := r.writeHaganeTokenSecret(ctx, user, secretName, tok, t, url); err != nil {
 			// Don't leave a token no Secret holds.
 			return hyperv1.AccessTokenStatus{}, 0, errors.Join(err, revoke(tok.Id))
 		}
 		family = append(family, hapi.WorkloadToken{Id: tok.Id, Name: tok.Name, CreatedAt: now})
 		current = &family[len(family)-1]
+	} else if err := r.refreshTokenSecret(ctx, user, secret, t, url); err != nil {
+		return hyperv1.AccessTokenStatus{}, 0, fmt.Errorf("writing secret %s: %w", secretName, err)
 	}
 	// The ones current replaced work for the grace period, then go.
 	var errs []error
@@ -384,7 +405,7 @@ func (r *UserReconciler) syncHaganeToken(ctx context.Context, conn *haganeConn, 
 }
 
 func (r *UserReconciler) writeHaganeTokenSecret(ctx context.Context, user *hyperv1.User, name string,
-	tok *hapi.NewWorkloadToken, t *hyperv1.AccessToken) error {
+	tok *hapi.NewWorkloadToken, t *hyperv1.AccessToken, url string) error {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: user.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.CreationTimestamp.IsZero() {
@@ -402,8 +423,9 @@ func (r *UserReconciler) writeHaganeTokenSecret(ctx context.Context, user *hyper
 		} else {
 			delete(secret.Annotations, tokenRepositoriesAnnotation)
 		}
-		secret.Type = corev1.SecretTypeOpaque
-		secret.Data = map[string][]byte{"token": []byte(tok.Token), "username": []byte(user.Name)}
+		if err := applyTokenSecret(secret, user, t, tokenValues{token: tok.Token, username: user.Name, url: url}); err != nil {
+			return err
+		}
 		return controllerutil.SetControllerReference(user, secret, r.Scheme)
 	})
 	return err

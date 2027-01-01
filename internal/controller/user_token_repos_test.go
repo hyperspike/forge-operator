@@ -174,7 +174,7 @@ var _ = Describe("User tokens limited to repositories", func() {
 		held := &g.AccessToken{ID: 5, Name: limited, Token: "broad"}
 		r := &UserReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		Expect(r.writeTokenSecret(ctx, u, secretKey(limited).Name, held,
-			&hyperspikeiov1.AccessToken{Name: limited, Scopes: scopes})).To(Succeed())
+			&hyperspikeiov1.AccessToken{Name: limited, Scopes: scopes}, "")).To(Succeed())
 		u.Status.Tokens = []hyperspikeiov1.AccessTokenStatus{{Name: limited, ID: 5, SecretName: secretKey(limited).Name}}
 
 		f := newFakeGitea(map[string]fakeResponse{

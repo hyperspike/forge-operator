@@ -56,6 +56,26 @@ _Appears in:_
 | `repositories` _string array_ | repositories limits the token to these repositories, each<br />"owner/name": it can't reach private repositories outside the list,<br />and can only read public ones. Only Forgejo v15 and later can limit<br />a token this way:<br />on Gitea, or older Forgejo, the token isn't created, one created<br />before is revoked, and the User reports TokenRepositoriesUnsupported.<br />A limited token can only have the read:issue, write:issue,<br />read:repository and write:repository scopes. Changing the list<br />replaces the token. |  | MaxItems: 64 <br />items:MaxLength: 201 <br />items:Pattern: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$` <br />Optional: \{\} <br /> |
 | `rotateAfterHours` _integer_ | rotateAfterHours replaces the token with a new one once it is this<br />old. The Secret is updated in place, and the old token stays valid<br />for gracePeriodMinutes more. The token's name in the forge gets the<br />Unix time it was created as a suffix, such as agent-1796572800.<br />Unset never rotates. |  | Maximum: 8760 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `gracePeriodMinutes` _integer_ | gracePeriodMinutes is how long a replaced token stays valid, so that<br />jobs and pods holding it can finish: set it longer than the longest<br />job that uses the token. It applies when the token is rotated or its<br />scopes or repositories change, but not when its Secret is deleted,<br />which revokes the token at once. Defaults to 60 with<br />rotateAfterHours; without either, a replaced token is revoked at<br />once. Like rotateAfterHours, it gives the token's name in the forge<br />a time suffix. |  | Maximum: 10080 <br />Minimum: 0 <br />Optional: \{\} <br /> |
+| `secretTemplate` _[AccessTokenSecretTemplate](#accesstokensecrettemplate)_ | secretTemplate shapes the token's Secret for a consumer that wants<br />the credential in a Secret of its own form, such as an Argo CD<br />repository Secret: labels, annotations and data keys rendered from<br />the token. It is applied on every write of the Secret, so a rotated<br />token updates the rendered keys too, and editing the template<br />rewrites the Secret without replacing the token. |  | Optional: \{\} <br /> |
+
+
+#### AccessTokenSecretTemplate
+
+
+
+AccessTokenSecretTemplate adds labels, annotations and data keys to an
+access token's Secret.
+
+
+
+_Appears in:_
+- [AccessToken](#accesstoken)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `labels` _object (keys:string, values:string)_ | labels added to the Secret, such as argocd.argoproj.io/secret-type:<br />repository. Keys and values must be Kubernetes label keys and<br />values: the API server checks their lengths, and the operator their<br />syntax, reporting SecretTemplateInvalid. The operator's own labels (app.kubernetes.io/name, instance,<br />component and part-of) and keys under hyperspike.io/ are refused. |  | MaxProperties: 32 <br />Optional: \{\} <br /> |
+| `annotations` _object (keys:string, values:string)_ | annotations added to the Secret. Keys must be Kubernetes annotation<br />keys, as for labels; keys under hyperspike.io/ are the operator's and<br />are refused. |  | MaxProperties: 32 <br />Optional: \{\} <br /> |
+| `data` _object (keys:string, values:string)_ | data are keys added to the Secret, whose values are Go text/template<br />templates rendered with \{\{ .Token \}\}, the token, \{\{ .Username \}\}, the<br />user's name, and \{\{ .URL \}\}, the forge's or Hagane's external<br />address, such as https://git.example.com. Only text/template's<br />built-in functions are available, and naming anything else is an<br />error. Keys are a Secret's: letters, digits, '-', '_' and '.'. The<br />keys token and username are the operator's and are refused. A template that doesn't render leaves the token as it is<br />(it isn't created or rotated) and marks the User not Ready with<br />SecretTemplateInvalid. |  | MaxProperties: 32 <br />Optional: \{\} <br /> |
 
 
 #### AccessTokenStatus

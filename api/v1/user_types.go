@@ -248,6 +248,54 @@ type AccessToken struct {
 	// +kubebuilder:validation:Maximum=10080
 	// +optional
 	GracePeriodMinutes *int32 `json:"gracePeriodMinutes,omitempty"`
+
+	// secretTemplate shapes the token's Secret for a consumer that wants
+	// the credential in a Secret of its own form, such as an Argo CD
+	// repository Secret: labels, annotations and data keys rendered from
+	// the token. It is applied on every write of the Secret, so a rotated
+	// token updates the rendered keys too, and editing the template
+	// rewrites the Secret without replacing the token.
+	// +optional
+	SecretTemplate *AccessTokenSecretTemplate `json:"secretTemplate,omitempty"`
+}
+
+// AccessTokenSecretTemplate adds labels, annotations and data keys to an
+// access token's Secret.
+type AccessTokenSecretTemplate struct {
+	// labels added to the Secret, such as argocd.argoproj.io/secret-type:
+	// repository. Keys and values must be Kubernetes label keys and
+	// values: the API server checks their lengths, and the operator their
+	// syntax, reporting SecretTemplateInvalid. The operator's own labels (app.kubernetes.io/name, instance,
+	// component and part-of) and keys under hyperspike.io/ are refused.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) <= 317 && size(self[k]) <= 63)",message="label keys must be at most 317 characters and values at most 63"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('hyperspike.io/') && !(k in ['app.kubernetes.io/name', 'app.kubernetes.io/instance', 'app.kubernetes.io/component', 'app.kubernetes.io/part-of']))",message="the app.kubernetes.io labels the operator sets and keys under hyperspike.io/ are the operator's"
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// annotations added to the Secret. Keys must be Kubernetes annotation
+	// keys, as for labels; keys under hyperspike.io/ are the operator's and
+	// are refused.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) <= 317 && size(self[k]) <= 4096)",message="annotation keys must be at most 317 characters and values at most 4096"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.startsWith('hyperspike.io/'))",message="keys under hyperspike.io/ are the operator's"
+	// +optional
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// data are keys added to the Secret, whose values are Go text/template
+	// templates rendered with {{ .Token }}, the token, {{ .Username }}, the
+	// user's name, and {{ .URL }}, the forge's or Hagane's external
+	// address, such as https://git.example.com. Only text/template's
+	// built-in functions are available, and naming anything else is an
+	// error. Keys are a Secret's: letters, digits, '-', '_' and '.'. The
+	// keys token and username are the operator's and are refused. A template that doesn't render leaves the token as it is
+	// (it isn't created or rotated) and marks the User not Ready with
+	// SecretTemplateInvalid.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) <= 253 && size(self[k]) <= 4096)",message="data keys must be at most 253 characters and templates at most 4096"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['token', 'username']))",message="the keys token and username are the operator's"
+	// +optional
+	Data map[string]string `json:"data,omitempty"`
 }
 
 // AccessTokenStatus is an access token the operator created.
