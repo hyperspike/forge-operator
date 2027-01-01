@@ -23,8 +23,10 @@ import (
 // OAuthAppSpec is an OAuth2 application in a forge, which other tools, such
 // as Argo CD, Grafana or Vault, sign their users in through.
 type OAuthAppSpec struct {
-	// instance is the Gitea the application is registered in. The
-	// application belongs to the admin account the operator uses.
+	// instance is the Gitea or Hagane the application is registered in. On
+	// a Gitea the application belongs to the admin account the operator
+	// uses; on a Hagane (kind: Hagane) it is one of the enterprise's own
+	// OAuth apps, made by the operator's bot.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="has(self.connection) || has(self.name)",message="set name or connection"
 	Instance InstanceType `json:"instance"`
@@ -49,14 +51,17 @@ type OAuthAppSpec struct {
 	// confidential makes the application a confidential client, which
 	// authenticates with its client secret. Set it to false for a public
 	// client, such as a CLI or a single-page app, which can't keep a secret
-	// and uses PKCE instead. Defaults to true.
+	// and uses PKCE instead. Defaults to true. Hagane can't change it on an
+	// app it has made, so changing it on a Hagane deletes the app and
+	// makes it again, with a new client ID.
 	// +kubebuilder:default:=true
 	// +optional
 	Confidential *bool `json:"confidential,omitempty"`
 
 	// skipSecondaryAuthorization signs users in without asking them to
 	// authorize the application, for a tool the forge's users trust. Only
-	// Gitea 1.23 and later have it; Forgejo and older Gitea ignore it.
+	// Gitea 1.23 and later have it; Forgejo and older Gitea ignore it. On a
+	// Hagane it makes the app trusted.
 	// +optional
 	SkipSecondaryAuthorization bool `json:"skipSecondaryAuthorization,omitempty"`
 
@@ -64,9 +69,10 @@ type OAuthAppSpec struct {
 	// to. It holds clientID and clientSecret; issuer, discoveryURL,
 	// authorizationURL, tokenURL and userinfoURL from the forge's OpenID
 	// Connect discovery document; and ca.crt when the forge is served with
-	// a private CA the operator knows. The Secret belongs to the OAuthApp.
-	// Defaults to "<name>-oauth-client". Deleting it, or changing the
-	// application, regenerates the client secret; the client ID stays the
+	// a private CA the operator knows. A public client on a Hagane has no
+	// clientSecret. The Secret belongs to the OAuthApp. Defaults to
+	// "<name>-oauth-client". Deleting it regenerates the client secret, as
+	// does changing the application on a Gitea; the client ID stays the
 	// same.
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
@@ -91,7 +97,8 @@ type OAuthAppStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// applicationID is the id of the application in the forge.
+	// applicationID is the id of the application in a Gitea. A Hagane's
+	// apps have none, so it is 0 there; clientID names the app.
 	// +optional
 	ApplicationID int64 `json:"applicationID,omitempty"`
 
@@ -113,7 +120,7 @@ type OAuthAppStatus struct {
 	// conditions report the application's state. "Ready" is True once the
 	// application exists in the forge, matches the spec and its credentials
 	// are in the Secret, and False, with a reason, while it waits for its
-	// Gitea instance or the last attempt failed.
+	// Gitea or Hagane instance or the last attempt failed.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -123,7 +130,7 @@ type OAuthAppStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 
-// OAuthApp is an OAuth2 and OpenID Connect application in a Gitea instance,
+// OAuthApp is an OAuth2 and OpenID Connect application in a Gitea or Hagane,
 // with its credentials and the forge's endpoints written to a Secret.
 // Deleting it deletes the application.
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=="Ready")].status`

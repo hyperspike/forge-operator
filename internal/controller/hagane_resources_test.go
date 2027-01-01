@@ -304,15 +304,6 @@ var _ = Describe("Resources on a Hagane", func() {
 		Expect(ready(runner.Status.Conditions).Message).To(ContainSubstring("HaganeRunnerScaleSet"))
 		Expect(runner.Finalizers).To(BeEmpty())
 
-		app := &hyperv1.OAuthApp{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: DEFAULT},
-			Spec: hyperv1.OAuthAppSpec{Instance: onH}}
-		Expect(c.Create(ctx, app)).To(Succeed())
-		_, err = (&OAuthAppReconciler{Client: c, Scheme: c.Scheme()}).Reconcile(ctx,
-			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
-		Expect(ready(app.Status.Conditions).Reason).To(Equal(reasonNotSupported))
-
 		b := &hyperv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: DEFAULT},
 			Spec: hyperv1.BackupSpec{Instance: onH}}
 		Expect(c.Create(ctx, b)).To(Succeed())
