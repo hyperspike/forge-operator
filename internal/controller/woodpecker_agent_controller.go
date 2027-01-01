@@ -129,6 +129,24 @@ type agentServer struct {
 }
 
 func (r *WoodpeckerAgentReconciler) reconcileAgent(ctx context.Context, agent *hyperv1.WoodpeckerAgent) (ctrl.Result, error) {
+	admitted, err := r.woodpeckerAdmits(ctx, agent)
+	if err != nil {
+		markReadyCondition(agent, &agent.Status.Conditions, err, "", "", "")
+		return ctrl.Result{}, err
+	}
+	if !admitted {
+		// Agents admitted before the Woodpecker withdrew its consent stop,
+		// and their copy of its agent secret goes.
+		if err := r.revokeAgents(ctx, agent); err != nil {
+			markReadyCondition(agent, &agent.Status.Conditions, err, "", "", "")
+			return ctrl.Result{}, err
+		}
+		agent.Status.Server = ""
+		markCondition(agent, &agent.Status.Conditions, conditionReady, metav1.ConditionFalse, "WoodpeckerNotAllowed",
+			fmt.Sprintf("Woodpecker %s doesn't admit agents from namespace %s in its allowedAgents", woodpeckerKey(agent), agent.Namespace))
+		// A selector reads namespace labels, which aren't watched.
+		return ctrl.Result{RequeueAfter: pipelineNamespacePollInterval}, nil
+	}
 	srv, ok, err := r.resolveServer(ctx, agent)
 	if err != nil {
 		markReadyCondition(agent, &agent.Status.Conditions, err, "", "", "")
@@ -190,6 +208,91 @@ func (r *WoodpeckerAgentReconciler) pipelineNamespaceAllowed(ctx context.Context
 	return false, nil
 }
 
+// woodpeckerKey is the key of the Woodpecker an agent registers with.
+func woodpeckerKey(agent *hyperv1.WoodpeckerAgent) types.NamespacedName {
+	ref := agent.Spec.Woodpecker
+	return types.NamespacedName{Name: ref.Name, Namespace: refNamespace(ref.Namespace, agent.Namespace)}
+}
+
+// woodpeckerAdmits reports whether the Woodpecker the agent registers with
+// admits the agent's namespace in its allowedAgents. The operator copies the
+// Woodpecker's shared agent secret into the agent's namespace, so without
+// that, anyone who can create a WoodpeckerAgent could read any Woodpecker's
+// secret and register agents with it. Agents with spec.server, and those
+// whose Woodpecker isn't there yet, are admitted: resolveServer reports the
+// latter.
+func (r *WoodpeckerAgentReconciler) woodpeckerAdmits(ctx context.Context, agent *hyperv1.WoodpeckerAgent) (bool, error) {
+	if agent.Spec.Woodpecker == nil {
+		return true, nil
+	}
+	key := woodpeckerKey(agent)
+	if key.Namespace == agent.Namespace {
+		return true, nil
+	}
+	wp := &hyperv1.Woodpecker{}
+	if err := r.Get(ctx, key, wp); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	from, sel := string(hyperv1.AllowedAgentsSame), (*metav1.LabelSelector)(nil)
+	if a := wp.Spec.AllowedAgents; a != nil {
+		from, sel = string(a.From), a.NamespaceSelector
+	}
+	return namespaceAdmitted(ctx, r.Client, from, sel, wp.Namespace, agent.Namespace)
+}
+
+// revokeAgents stops the agents of a Woodpecker that no longer admits
+// them: their StatefulSet, the copy of the agent secret and their pipeline
+// RBAC go. The agents that ran keep the secret they read; rotate it on the
+// server to lock them out.
+func (r *WoodpeckerAgentReconciler) revokeAgents(ctx context.Context, agent *hyperv1.WoodpeckerAgent) error {
+	for _, obj := range []client.Object{
+		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: agentSecretName(agent), Namespace: agent.Namespace}},
+	} {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if !metav1.IsControlledBy(obj, agent) || !obj.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Delete(ctx, obj)); err != nil {
+			return err
+		}
+	}
+	if err := r.collectLeftovers(ctx, agent); err != nil {
+		return err
+	}
+	return r.deletePipelineRBAC(ctx, agent, "")
+}
+
+// agentSecretName names the agent's copy of its Woodpecker's agent secret.
+func agentSecretName(agent *hyperv1.WoodpeckerAgent) string {
+	return agent.Name + "-secret"
+}
+
+// errNotControlled is returned for an object of the name the agent would
+// use that exists and isn't the agent's: the operator neither adopts,
+// changes nor deletes what someone else made.
+func errNotControlled(kind string, obj client.Object) error {
+	return fmt.Errorf("%s %s/%s exists and isn't controlled by the WoodpeckerAgent: rename or remove it",
+		kind, obj.GetNamespace(), obj.GetName())
+}
+
+// mustControl fails with errNotControlled when obj, as CreateOrUpdate read
+// it, exists and isn't controlled by the agent.
+func mustControl(agent *hyperv1.WoodpeckerAgent, kind string, obj client.Object) error {
+	if obj.GetResourceVersion() != "" && !metav1.IsControlledBy(obj, agent) {
+		return errNotControlled(kind, obj)
+	}
+	return nil
+}
+
 // resolveServer finds what the agents connect with. ok is false, with the
 // Ready condition saying why, while it isn't there yet; what it waits on is
 // watched.
@@ -220,8 +323,7 @@ func (r *WoodpeckerAgentReconciler) resolveServer(ctx context.Context, agent *hy
 		return srv, true, nil
 	}
 
-	ref := agent.Spec.Woodpecker
-	key := types.NamespacedName{Name: ref.Name, Namespace: refNamespace(ref.Namespace, agent.Namespace)}
+	key := woodpeckerKey(agent)
 	wp := &hyperv1.Woodpecker{}
 	if err := r.Get(ctx, key, wp); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -243,8 +345,11 @@ func (r *WoodpeckerAgentReconciler) resolveServer(ctx context.Context, agent *hy
 	if err != nil {
 		return agentServer{}, false, err
 	}
-	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: agent.Name + "-secret", Namespace: agent.Namespace}}
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: agentSecretName(agent), Namespace: agent.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, s, func() error {
+		if err := mustControl(agent, "secret", s); err != nil {
+			return err
+		}
 		s.Labels = woodpeckerLabels(agent.Name)
 		s.Data = map[string][]byte{woodpeckerAgentSecretKey: []byte(value)}
 		return controllerutil.SetControllerReference(agent, s, r.Scheme)
@@ -300,6 +405,9 @@ func pipelineRBACName(agent *hyperv1.WoodpeckerAgent) string {
 func (r *WoodpeckerAgentReconciler) upsertAgent(ctx context.Context, agent *hyperv1.WoodpeckerAgent, srv agentServer) (replacing bool, err error) {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
+		if err := mustControl(agent, "service account", sa); err != nil {
+			return err
+		}
 		sa.Labels = woodpeckerLabels(agent.Name)
 		return controllerutil.SetControllerReference(agent, sa, r.Scheme)
 	}); err != nil {
@@ -316,6 +424,9 @@ func (r *WoodpeckerAgentReconciler) upsertAgent(ctx context.Context, agent *hype
 	existing := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace}}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(existing), existing); client.IgnoreNotFound(err) != nil {
 		return false, fmt.Errorf("statefulset: %w", err)
+	}
+	if err := mustControl(agent, "statefulset", existing); err != nil {
+		return false, err
 	}
 	if len(existing.Spec.VolumeClaimTemplates) > 0 || !existing.DeletionTimestamp.IsZero() {
 		// Agents used to keep agent.conf on a volume, and claim templates
@@ -348,11 +459,18 @@ func (r *WoodpeckerAgentReconciler) upsertAgent(ctx context.Context, agent *hype
 
 // upsertPipelineRBAC grants the agents' ServiceAccount the pipeline Role.
 // In another namespace they can't be owned, so they are labelled and
-// removed by the finalizer.
+// removed by the finalizer; there, one that exists without the agent's
+// label isn't the agent's.
 func (r *WoodpeckerAgentReconciler) upsertPipelineRBAC(ctx context.Context, agent *hyperv1.WoodpeckerAgent) error {
 	ns := pipelineNamespace(agent)
 	name := pipelineRBACName(agent)
-	label := func(obj client.Object) error {
+	claim := func(kind string, obj client.Object) error {
+		if obj.GetResourceVersion() != "" {
+			if ns == agent.Namespace && !metav1.IsControlledBy(obj, agent) ||
+				ns != agent.Namespace && obj.GetLabels()[woodpeckerAgentOwnerLabel] != agentOwner(agent) {
+				return errNotControlled(kind, obj)
+			}
+		}
 		l := woodpeckerLabels(agent.Name)
 		l[woodpeckerAgentOwnerLabel] = agentOwner(agent)
 		obj.SetLabels(l)
@@ -363,19 +481,29 @@ func (r *WoodpeckerAgentReconciler) upsertPipelineRBAC(ctx context.Context, agen
 	}
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
+		if err := claim("role", role); err != nil {
+			return err
+		}
 		role.Rules = woodpeckerPipelineRules()
-		return label(role)
+		return nil
 	}); err != nil {
 		return err
 	}
 	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, rb, func() error {
-		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: agent.Name, Namespace: agent.Namespace}}
-		if rb.CreationTimestamp.IsZero() {
-			// The role reference is immutable.
-			rb.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		if err := claim("role binding", rb); err != nil {
+			return err
 		}
-		return label(rb)
+		ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		if rb.CreationTimestamp.IsZero() {
+			rb.RoleRef = ref
+		} else if rb.RoleRef != ref {
+			// The role reference is immutable, and binding the agents to
+			// another role would grant them what it does.
+			return fmt.Errorf("role binding %s/%s binds %s %s, not the pipeline Role", ns, name, rb.RoleRef.Kind, rb.RoleRef.Name)
+		}
+		rb.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: agent.Name, Namespace: agent.Namespace}}
+		return nil
 	})
 	if err != nil {
 		return err

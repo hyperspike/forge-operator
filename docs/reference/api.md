@@ -213,6 +213,44 @@ _Appears in:_
 | `env` _string_ | env names an environment variable of the runner container set to<br />path, such as ANTHROPIC_IDENTITY_TOKEN_FILE. |  | MaxLength: 253 <br />Pattern: `^[A-Za-z_][A-Za-z0-9_]*$` <br />Optional: \{\} <br /> |
 
 
+#### AllowedAgents
+
+
+
+AllowedAgents says which namespaces' WoodpeckerAgents may register with
+a Woodpecker.
+
+
+
+_Appears in:_
+- [WoodpeckerSpec](#woodpeckerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `from` _[AllowedAgentsFrom](#allowedagentsfrom)_ | from is Same (the Woodpecker's namespace), All or Selector. Defaults<br />to Same. | Same | Enum: [Same All Selector] <br />Optional: \{\} <br /> |
+| `namespaceSelector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#labelselector-v1-meta)_ | namespaceSelector selects the namespaces whose agents may register,<br />when from is Selector. The operator reads the namespaces' labels<br />again every minute. |  | Optional: \{\} <br /> |
+
+
+#### AllowedAgentsFrom
+
+_Underlying type:_ _string_
+
+AllowedAgentsFrom is where WoodpeckerAgents may register with a
+Woodpecker from.
+
+_Validation:_
+- Enum: [Same All Selector]
+
+_Appears in:_
+- [AllowedAgents](#allowedagents)
+
+| Field | Description |
+| --- | --- |
+| `Same` | AllowedAgentsSame admits agents in the Woodpecker's namespace.<br /> |
+| `All` | AllowedAgentsAll admits agents in every namespace.<br /> |
+| `Selector` | AllowedAgentsSelector admits agents in the namespaces<br />namespaceSelector selects.<br /> |
+
+
 #### AllowedRepos
 
 
@@ -3575,7 +3613,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ | name of the Woodpecker. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
-| `namespace` _string_ | namespace of the Woodpecker. Defaults to the agent's namespace. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
+| `namespace` _string_ | namespace of the Woodpecker. Defaults to the agent's namespace. A<br />Woodpecker in another namespace must admit the agent's in its<br />allowedAgents. |  | MaxLength: 63 <br />Optional: \{\} <br /> |
 
 
 #### WoodpeckerServer
@@ -3621,6 +3659,7 @@ _Appears in:_
 | `gateway` _[WoodpeckerGateway](#woodpeckergateway)_ | gateway exposes the server's web UI and API at url's host through an<br />HTTPRoute attached to Gateways that already exist, the alternative to<br />ingress. TLS terminates on the Gateways' listener. |  | Optional: \{\} <br /> |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | resources for the server container. |  | Optional: \{\} <br /> |
 | `grpc` _[WoodpeckerGRPC](#woodpeckergrpc)_ | grpc exposes the server's gRPC port, which agents connect to, outside<br />the cluster at host, port 443, over TLS, for agents in other<br />clusters. The server speaks plain gRPC, so TLS terminates on the<br />Ingress or the Gateway. Unset, agents reach it only in the cluster. |  | Optional: \{\} <br /> |
+| `allowedAgents` _[AllowedAgents](#allowedagents)_ | allowedAgents says which namespaces' WoodpeckerAgents may register<br />with the server through its shared agent secret, which the operator<br />copies into each agent's namespace. Defaults to the Woodpecker's own<br />namespace. An agent in a namespace that isn't allowed is stopped and<br />its copy of the secret deleted. |  | Optional: \{\} <br /> |
 
 
 #### WoodpeckerStatus

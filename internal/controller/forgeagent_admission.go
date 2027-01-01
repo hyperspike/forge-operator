@@ -72,21 +72,28 @@ func reposListing(ctx context.Context, c client.Reader, key types.NamespacedName
 }
 
 // agentAdmits reports whether agent's allowedRepos admits a Repo in the
-// namespace ns. A Selector reads the namespace's labels.
+// namespace ns.
 func agentAdmits(ctx context.Context, c client.Reader, agent *hyperv1.ForgeAgent, ns string) (bool, error) {
-	allowed := agent.Spec.AllowedRepos
-	from := hyperv1.AllowedReposSame
-	if allowed != nil && allowed.From != "" {
-		from = allowed.From
+	from, sel := string(hyperv1.AllowedReposSame), (*metav1.LabelSelector)(nil)
+	if allowed := agent.Spec.AllowedRepos; allowed != nil {
+		from, sel = string(allowed.From), allowed.NamespaceSelector
 	}
+	return namespaceAdmitted(ctx, c, from, sel, agent.Namespace, ns)
+}
+
+// namespaceAdmitted reports whether an allow list of the form of
+// allowedRepos and allowedAgents, on an object in the namespace own, admits
+// the namespace ns: from is Same (or empty), All or Selector, which reads
+// ns's labels.
+func namespaceAdmitted(ctx context.Context, c client.Reader, from string, selector *metav1.LabelSelector, own, ns string) (bool, error) {
 	switch from {
-	case hyperv1.AllowedReposAll:
+	case "All":
 		return true, nil
-	case hyperv1.AllowedReposSelector:
-		if allowed.NamespaceSelector == nil {
+	case "Selector":
+		if selector == nil {
 			return false, nil
 		}
-		sel, err := metav1.LabelSelectorAsSelector(allowed.NamespaceSelector)
+		sel, err := metav1.LabelSelectorAsSelector(selector)
 		if err != nil {
 			return false, err
 		}
@@ -96,7 +103,7 @@ func agentAdmits(ctx context.Context, c client.Reader, agent *hyperv1.ForgeAgent
 		}
 		return sel.Matches(k8slabels.Set(namespace.Labels)), nil
 	default:
-		return ns == agent.Namespace, nil
+		return ns == own, nil
 	}
 }
 

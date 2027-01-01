@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -531,6 +532,7 @@ var _ = Describe("WoodpeckerAgent", func() {
 	ctx := context.Background()
 	key := types.NamespacedName{Name: "agents", Namespace: DEFAULT}
 	const pipelines = "wp-pipelines"
+	const remote = "grpc.example.com:443"
 	tokenRef := corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "agent-token"}, Key: runnerTokenKey}
 	reconciler := func() *WoodpeckerAgentReconciler {
 		return &WoodpeckerAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(100)}
@@ -556,6 +558,10 @@ var _ = Describe("WoodpeckerAgent", func() {
 		cleanup(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tokenRef.Name, Namespace: DEFAULT}})
 		cleanup(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ci-agent", Namespace: DEFAULT}})
 		cleanup(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+		// envtest collects no garbage, and the next spec's agent, with
+		// another UID, doesn't control what this one's owned.
+		cleanup(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: DEFAULT}})
+		cleanup(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-secret", Namespace: DEFAULT}})
 		for _, ns := range []string{DEFAULT, pipelines} {
 			Expect(k8sClient.DeleteAllOf(ctx, &rbacv1.Role{}, client.InNamespace(ns), client.HasLabels{woodpeckerAgentOwnerLabel})).To(Succeed())
 			Expect(k8sClient.DeleteAllOf(ctx, &rbacv1.RoleBinding{}, client.InNamespace(ns), client.HasLabels{woodpeckerAgentOwnerLabel})).To(Succeed())
@@ -563,12 +569,12 @@ var _ = Describe("WoodpeckerAgent", func() {
 	})
 
 	It("validates its spec", func() {
-		server := &hyperspikeiov1.WoodpeckerServer{Address: "grpc.example.com:443", TokenSecretRef: tokenRef}
+		server := &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef}
 		for spec, msg := range map[*hyperspikeiov1.WoodpeckerAgentSpec]string{
 			{}: "exactly one of woodpecker and server",
 			{Server: server, Woodpecker: &hyperspikeiov1.WoodpeckerRef{Name: "ci"}}: "exactly one of woodpecker and server",
 			{Server: server, Replicas: new(int32(2))}:                               "at most one replica",
-			{Server: &hyperspikeiov1.WoodpeckerServer{Address: "grpc.example.com:443", TokenSecretRef: tokenRef,
+			{Server: &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef,
 				CASecretRef: &tokenRef}}: "caSecretRef needs secure",
 		} {
 			err := k8sClient.Create(ctx, &hyperspikeiov1.WoodpeckerAgent{
@@ -581,7 +587,7 @@ var _ = Describe("WoodpeckerAgent", func() {
 		Expect(k8sClient.Create(ctx, &hyperspikeiov1.WoodpeckerAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 			Spec: hyperspikeiov1.WoodpeckerAgentSpec{
-				Server:       &hyperspikeiov1.WoodpeckerServer{Address: "grpc.example.com:443", TokenSecretRef: tokenRef, Secure: true},
+				Server:       &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef, Secure: true},
 				Labels:       map[string]string{"zone": "b", "cluster": "east"},
 				MaxWorkflows: new(int32(3)),
 				Pipelines:    &hyperspikeiov1.WoodpeckerPipelines{Namespace: pipelines, ReadWriteMany: new(false)},
@@ -618,7 +624,7 @@ var _ = Describe("WoodpeckerAgent", func() {
 		for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
 			env[e.Name] = e.Value
 		}
-		Expect(env).To(HaveKeyWithValue("WOODPECKER_SERVER", "grpc.example.com:443"))
+		Expect(env).To(HaveKeyWithValue("WOODPECKER_SERVER", remote))
 		Expect(env).To(HaveKeyWithValue("WOODPECKER_GRPC_SECURE", "true"))
 		Expect(env).To(HaveKeyWithValue("WOODPECKER_GRPC_SKIP_VERIFY", "false"))
 		Expect(env).To(HaveKeyWithValue("WOODPECKER_AGENT_LABELS", "cluster=east,zone=b"))
@@ -667,7 +673,7 @@ var _ = Describe("WoodpeckerAgent", func() {
 		agent := &hyperspikeiov1.WoodpeckerAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 			Spec: hyperspikeiov1.WoodpeckerAgentSpec{
-				Server: &hyperspikeiov1.WoodpeckerServer{Address: "grpc.example.com:443", TokenSecretRef: tokenRef},
+				Server: &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef},
 			},
 		}
 		Expect(k8sClient.Create(ctx, agent)).To(Succeed())
@@ -690,6 +696,7 @@ var _ = Describe("WoodpeckerAgent", func() {
 				},
 			},
 		}
+		Expect(controllerutil.SetControllerReference(agent, old, k8sClient.Scheme())).To(Succeed())
 		Expect(k8sClient.Create(ctx, old)).To(Succeed())
 
 		r := reconciler()
@@ -709,6 +716,103 @@ var _ = Describe("WoodpeckerAgent", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, sts)).To(Succeed())
 		Expect(sts.Spec.VolumeClaimTemplates).To(BeEmpty())
+	})
+
+	It("leaves objects of its names that it doesn't control alone", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: tokenRef.Name, Namespace: DEFAULT},
+			Data:       map[string][]byte{runnerTokenKey: []byte("t")},
+		})).To(Succeed())
+		agent := &hyperspikeiov1.WoodpeckerAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec: hyperspikeiov1.WoodpeckerAgentSpec{
+				Server: &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef},
+			},
+		}
+		Expect(k8sClient.Create(ctx, agent)).To(Succeed())
+		// Someone else's StatefulSet of the agent's name, with volumes like
+		// the agents' old one: it must not be replaced.
+		l := map[string]string{"component": "db"}
+		db := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: l},
+			Spec: appsv1.StatefulSetSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: l},
+				VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
+					ObjectMeta: metav1.ObjectMeta{Name: dataVolume},
+					Spec: corev1.PersistentVolumeClaimSpec{
+						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("64Mi")}},
+					},
+				}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: l},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "db", Image: "postgres"}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace,
+			Labels: map[string]string{"component": "db"}}}
+		Expect(k8sClient.Create(ctx, sa)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, sa) })
+
+		r := reconciler()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("isn't controlled by the WoodpeckerAgent")))
+		Expect(k8sClient.Get(ctx, key, sa)).To(Succeed())
+		Expect(sa.OwnerReferences).To(BeEmpty())
+		Expect(sa.Labels).To(Equal(map[string]string{"component": "db"}))
+		Expect(k8sClient.Delete(ctx, sa)).To(Succeed())
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("statefulset default/agents exists and isn't controlled")))
+		Expect(k8sClient.Get(ctx, key, db)).To(Succeed())
+		Expect(db.DeletionTimestamp.IsZero()).To(BeTrue(), "someone else's StatefulSet is kept")
+		Expect(db.OwnerReferences).To(BeEmpty())
+		Expect(db.Spec.Template.Spec.Containers[0].Image).To(Equal("postgres"))
+		Expect(k8sClient.Get(ctx, key, agent)).To(Succeed())
+		ready := meta.FindStatusCondition(agent.Status.Conditions, conditionReady)
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Message).To(ContainSubstring("isn't controlled"))
+	})
+
+	It("doesn't grant pipeline RBAC through a Role or RoleBinding it didn't make", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: tokenRef.Name, Namespace: DEFAULT},
+			Data:       map[string][]byte{runnerTokenKey: []byte("t")},
+		})).To(Succeed())
+		agent := &hyperspikeiov1.WoodpeckerAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec: hyperspikeiov1.WoodpeckerAgentSpec{
+				Server:    &hyperspikeiov1.WoodpeckerServer{Address: remote, TokenSecretRef: tokenRef},
+				Pipelines: &hyperspikeiov1.WoodpeckerPipelines{Namespace: pipelines},
+			},
+		}
+		Expect(k8sClient.Create(ctx, agent)).To(Succeed())
+		allowPipelines(DEFAULT)
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: pipelineRBACName(agent), Namespace: pipelines}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		DeferCleanup(func() { cleanup(ctx, role) })
+
+		r := reconciler()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("role wp-pipelines/" + role.Name + " exists and isn't controlled")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(role), role)).To(Succeed())
+		Expect(role.Rules).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, role)).To(Succeed())
+
+		// A binding with the agent's label but another role isn't reused.
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: pipelineRBACName(agent), Namespace: pipelines,
+				Labels: map[string]string{woodpeckerAgentOwnerLabel: agentOwner(agent)}},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		}
+		Expect(k8sClient.Create(ctx, rb)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("not the pipeline Role")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rb), rb)).To(Succeed())
+		Expect(rb.Subjects).To(BeEmpty())
 	})
 
 	It("deletes what agents that are gone left in the pipeline namespace", func() {
@@ -831,6 +935,68 @@ var _ = Describe("WoodpeckerAgent", func() {
 			Expect(isWorkflowVolume(claim, "42")).To(BeFalse(), claim)
 		}
 		Expect(isWorkflowVolume("wp-"+ulid+"--default", "")).To(BeFalse())
+	})
+
+	It("registers with a Woodpecker in another namespace only when it admits the agent's", func() {
+		const serverNS = "wp-server"
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: serverNS}}))).To(Succeed())
+		wp := &hyperspikeiov1.Woodpecker{ObjectMeta: metav1.ObjectMeta{Name: "ci", Namespace: serverNS},
+			Spec: hyperspikeiov1.WoodpeckerSpec{URL: testWoodpeckerURL, Instance: &hyperspikeiov1.InstanceType{Name: "wp-forge"}}}
+		Expect(k8sClient.Create(ctx, wp)).To(Succeed())
+		shared := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "ci-agent", Namespace: serverNS},
+			Data:       map[string][]byte{woodpeckerAgentSecretKey: []byte("shared")},
+		}
+		Expect(k8sClient.Create(ctx, shared)).To(Succeed())
+		DeferCleanup(func() {
+			cleanup(ctx, wp)
+			cleanup(ctx, shared)
+		})
+		wp.Status.GRPCAddress = "ci.wp-server.svc:9000"
+		wp.Status.AgentSecretName = shared.Name
+		Expect(k8sClient.Status().Update(ctx, wp)).To(Succeed())
+
+		Expect(k8sClient.Create(ctx, &hyperspikeiov1.WoodpeckerAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec:       hyperspikeiov1.WoodpeckerAgentSpec{Woodpecker: &hyperspikeiov1.WoodpeckerRef{Name: "ci", Namespace: serverNS}},
+		})).To(Succeed())
+		copyKey := types.NamespacedName{Name: key.Name + "-secret", Namespace: DEFAULT}
+		r := reconciler()
+		agent := &hyperspikeiov1.WoodpeckerAgent{}
+		notAllowed := func() {
+			GinkgoHelper()
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.RequeueAfter).To(Equal(pipelineNamespacePollInterval))
+			Expect(k8sClient.Get(ctx, key, agent)).To(Succeed())
+			Expect(meta.FindStatusCondition(agent.Status.Conditions, conditionReady).Reason).To(Equal("WoodpeckerNotAllowed"))
+			Expect(agent.Status.Server).To(BeEmpty())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, copyKey, &corev1.Secret{}))).To(BeTrue(), "the agent secret isn't copied")
+			sts := &appsv1.StatefulSet{}
+			err = k8sClient.Get(ctx, key, sts)
+			Expect(apierrors.IsNotFound(err) || !sts.DeletionTimestamp.IsZero()).To(BeTrue(), "no agents run")
+		}
+		// By default a Woodpecker admits only its own namespace's agents.
+		notAllowed()
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wp), wp)).To(Succeed())
+		wp.Spec.AllowedAgents = &hyperspikeiov1.AllowedAgents{From: hyperspikeiov1.AllowedAgentsAll}
+		Expect(k8sClient.Update(ctx, wp)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		copied := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, copyKey, copied)).To(Succeed())
+		Expect(copied.Data).To(HaveKeyWithValue(woodpeckerAgentSecretKey, []byte("shared")))
+		Expect(k8sClient.Get(ctx, key, &appsv1.StatefulSet{})).To(Succeed())
+
+		// A selector the agent's namespace doesn't match withdraws the
+		// consent: the agents stop and the copy goes.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(wp), wp)).To(Succeed())
+		wp.Spec.AllowedAgents = &hyperspikeiov1.AllowedAgents{From: hyperspikeiov1.AllowedAgentsSelector,
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"ci": "trusted"}}}
+		Expect(k8sClient.Update(ctx, wp)).To(Succeed())
+		notAllowed()
 	})
 
 	It("registers with a managed Woodpecker through its agent secret", func() {

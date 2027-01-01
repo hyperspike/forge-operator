@@ -93,6 +93,46 @@ type WoodpeckerSpec struct {
 	// Ingress or the Gateway. Unset, agents reach it only in the cluster.
 	// +optional
 	GRPC *WoodpeckerGRPC `json:"grpc,omitempty"`
+
+	// allowedAgents says which namespaces' WoodpeckerAgents may register
+	// with the server through its shared agent secret, which the operator
+	// copies into each agent's namespace. Defaults to the Woodpecker's own
+	// namespace. An agent in a namespace that isn't allowed is stopped and
+	// its copy of the secret deleted.
+	// +optional
+	AllowedAgents *AllowedAgents `json:"allowedAgents,omitempty"`
+}
+
+// AllowedAgentsFrom is where WoodpeckerAgents may register with a
+// Woodpecker from.
+// +kubebuilder:validation:Enum=Same;All;Selector
+type AllowedAgentsFrom string
+
+const (
+	// AllowedAgentsSame admits agents in the Woodpecker's namespace.
+	AllowedAgentsSame AllowedAgentsFrom = "Same"
+	// AllowedAgentsAll admits agents in every namespace.
+	AllowedAgentsAll AllowedAgentsFrom = "All"
+	// AllowedAgentsSelector admits agents in the namespaces
+	// namespaceSelector selects.
+	AllowedAgentsSelector AllowedAgentsFrom = "Selector"
+)
+
+// AllowedAgents says which namespaces' WoodpeckerAgents may register with
+// a Woodpecker.
+// +kubebuilder:validation:XValidation:rule="(has(self.from) && self.from == 'Selector') == has(self.namespaceSelector)",message="namespaceSelector is set exactly when from is Selector"
+type AllowedAgents struct {
+	// from is Same (the Woodpecker's namespace), All or Selector. Defaults
+	// to Same.
+	// +kubebuilder:default:=Same
+	// +optional
+	From AllowedAgentsFrom `json:"from,omitempty"`
+
+	// namespaceSelector selects the namespaces whose agents may register,
+	// when from is Selector. The operator reads the namespaces' labels
+	// again every minute.
+	// +optional
+	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
 }
 
 // WoodpeckerGRPC exposes a Woodpecker server's gRPC port through an Ingress
@@ -353,7 +393,9 @@ type WoodpeckerRef struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +required
 	Name string `json:"name"`
-	// namespace of the Woodpecker. Defaults to the agent's namespace.
+	// namespace of the Woodpecker. Defaults to the agent's namespace. A
+	// Woodpecker in another namespace must admit the agent's in its
+	// allowedAgents.
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
