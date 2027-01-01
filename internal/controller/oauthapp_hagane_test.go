@@ -127,7 +127,7 @@ var _ = Describe("An OAuthApp on a Hagane", func() {
 			oauthKeyIssuer:       []byte(issuer),
 			oauthKeyDiscovery:    []byte(issuer + "/.well-known/openid-configuration"),
 			oauthKeyAuthorize:    []byte(issuer + "/login/oauth/authorize"),
-			oauthKeyToken:        []byte(issuer + "/oauth/token"),
+			oauthKeyToken:        []byte(issuer + "/login/oauth/token"),
 			oauthKeyUserinfo:     []byte(issuer + "/login/oauth/userinfo"),
 			oauthKeyCA:           []byte("the CA"),
 		}))

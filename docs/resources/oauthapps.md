@@ -186,7 +186,7 @@ What differs from Gitea:
   `https://<spec.gateway.host>`, with no trailing slash. The endpoints come
   from Hagane's discovery document when the operator can read it in-cluster
   and it lists them; otherwise they are the issuer's
-  `/login/oauth/authorize`, `/oauth/token` and `/login/oauth/userinfo`.
+  `/login/oauth/authorize`, `/login/oauth/token` and `/login/oauth/userinfo`.
 - **A public client** (`confidential: false`) has no secret on Hagane, so its
   Secret has no `clientSecret` key. On Gitea it has one, which a public
   client doesn't use.

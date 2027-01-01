@@ -54,7 +54,7 @@ var haganeDiscoveryClient = &http.Client{Timeout: 10 * time.Second}
 // document doesn't say.
 const (
 	haganeAuthorizePath = "/login/oauth/authorize"
-	haganeTokenPath     = "/oauth/token"
+	haganeTokenPath     = "/login/oauth/token"
 	haganeUserinfoPath  = "/login/oauth/userinfo"
 )
 
